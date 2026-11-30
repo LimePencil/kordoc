@@ -588,17 +588,23 @@ export function findTwoColumnProseCutX(items: ClusterItem[]): number | null {
   const lo = minX + (maxX - minX) * 0.3
   const hi = minX + (maxX - minX) * 0.7
   const step = Math.max(2, (hi - lo) / 400)
-  let cutX = 0
-  let bestCover = Infinity
+  let cutX: number | null = null
+  let bestCover = Math.floor(lines.length * 0.15) + 1
   for (let x = lo; x <= hi; x += step) {
     let cover = 0
     for (const line of lines) {
-      if (line.items.some(i => i.x < x && i.x + i.w > x)) cover++
+      if (line.items.some(i => i.x < x && i.x + i.w > x)) {
+        cover++
+        if (cover >= bestCover) break
+      }
     }
-    if (cover < bestCover) { bestCover = cover; cutX = x }
+    if (cover < bestCover) {
+      bestCover = cover
+      cutX = x
+      if (cover === 0) break
+    }
   }
-  // 빈 띠를 15% 넘는 줄이 가로지르면 2단 아님
-  if (bestCover / lines.length > 0.15) return null
+  if (cutX === null) return null
 
   // 줄 다수(55%+)가 컷 양쪽에 모두 텍스트를 가져야 함 (한쪽 들여쓰기 문서 배제).
   // 55%: 상단 1/3이 전폭 목차인 속기록 1면(57%)까지 포함하는 값 — 코퍼스 전수에서

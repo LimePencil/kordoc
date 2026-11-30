@@ -37,7 +37,15 @@ interface CutInfo {
   gap: number
 }
 
-interface WrapBand { top: number; bottom: number; sources: { item: NormItem; state: NormItem }[] }
+function snapshotWrapItem(item: NormItem) {
+  return {
+    item, text: item.text, x: item.x, y: item.y, w: item.w, h: item.h, fontSize: item.fontSize,
+    fontName: item.fontName, isHidden: item.isHidden, hasSpaceBefore: item.hasSpaceBefore,
+    syntheticSpace: item.syntheticSpace, strike: item.strike, underline: item.underline, seq: item.seq, rotated: item.rotated,
+  }
+}
+
+interface WrapBand { top: number; bottom: number; sources: ReturnType<typeof snapshotWrapItem>[] }
 
 /** Geometrically confirmed wrap boundaries in the parent reading region. Keys are
  * original items in a leaf; row grouping retains their identity. Metadata expires
@@ -262,11 +270,13 @@ function mergeCrossLayoutGroups(groups: NormItem[][], cross: NormItem[]): NormIt
 function validWrapBands(items: NormItem[], bands: WrapBand[]): WrapBand[] {
   if (!bands.length) return []
   const present = new Set(items)
-  return bands.filter(b => b.sources.every(({ item: a, state: s }) => present.has(a) &&
-    a.text === s.text && a.x === s.x && a.y === s.y && a.w === s.w && a.h === s.h &&
-    a.fontSize === s.fontSize && a.fontName === s.fontName && a.isHidden === s.isHidden &&
-    a.hasSpaceBefore === s.hasSpaceBefore && a.syntheticSpace === s.syntheticSpace &&
-    a.strike === s.strike && a.underline === s.underline && a.seq === s.seq && a.rotated === s.rotated))
+  return bands.filter(b => b.sources.every(s => {
+    const a = s.item
+    return present.has(a) && a.text === s.text && a.x === s.x && a.y === s.y && a.w === s.w && a.h === s.h &&
+      a.fontSize === s.fontSize && a.fontName === s.fontName && a.isHidden === s.isHidden &&
+      a.hasSpaceBefore === s.hasSpaceBefore && a.syntheticSpace === s.syntheticSpace &&
+      a.strike === s.strike && a.underline === s.underline && a.seq === s.seq && a.rotated === s.rotated
+  }))
 }
 
 /** A second extraction pass may reuse only the same unchanged reading leaf. */
@@ -347,16 +357,24 @@ function wrappedLineBands(items: NormItem[], inherited: WrapBand[], lex?: WrapLe
   // Reuse the paragraph assembler's width, pitch, font and new-item guards before
   // cutting a wide line-spacing band (e.g. 30pt pitch in a 10pt body).
   const rows = groupByY(items)
-  const records = tocRecordBoundaries(rows)
+  if (rows.length < 2) return inherited
   const lines = rows.map(row => {
     const box = computeBBox(row, 0)
     return { text: mergeLineSimple(row).replace(/<\/?u>|~~/g, ""), left: box.x, right: box.x + box.width,
-      y: row.reduce((n, i) => n + i.y, 0) / row.length, fontSize: dominantStyle(row)?.fontSize ?? 0,
-      sources: row.map(item => ({ item, state: { ...item } })) }
+      y: row.reduce((n, i) => n + i.y, 0) / row.length, fontSize: dominantStyle(row)?.fontSize ?? 0 }
   })
   const joins = bodyLineJoins(lines, lex)
-  const fresh = lines.slice(0, -1).flatMap((line, i) => joins[i] === "\n" || records.has(i) || line.text.trim() === lines[i + 1].text.trim() ? [] :
-    [{ top: line.y, bottom: lines[i + 1].y, sources: [...line.sources, ...lines[i + 1].sources] }])
+  if (joins.every(join => join === "\n")) return inherited
+  const records = tocRecordBoundaries(rows)
+  const snapshots: WrapBand["sources"][] = []
+  const sources = (i: number) => snapshots[i] ??= rows[i].map(snapshotWrapItem)
+  const fresh: WrapBand[] = []
+  for (let i = 0; i < joins.length; i++) {
+    const line = lines[i], next = lines[i + 1]
+    if (joins[i] === "\n" || records.has(i) || line.text.trim() === next.text.trim()) continue
+    fresh.push({ top: line.y, bottom: next.y, sources: sources(i).concat(sources(i + 1)) })
+  }
+  if (!inherited.length) return fresh.sort((a, b) => b.top - a.top)
   const freshKeys = new Set(fresh.map(b => `${b.top}:${b.bottom}`))
   return [...inherited.filter(b => !freshKeys.has(`${b.top}:${b.bottom}`)), ...fresh].sort((a, b) => b.top - a.top)
 }

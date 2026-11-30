@@ -200,17 +200,20 @@ export function computeBBox(items: NormItem[], pageNum: number): BoundingBox {
 /** 아이템 그룹의 대표 스타일 (최빈 폰트 크기) */
 export function dominantStyle(items: NormItem[]): { fontSize: number; fontName?: string } | undefined {
   if (items.length === 0) return undefined
-  // 최빈 폰트 크기 찾기 — 아이템 수가 아니라 글자·숫자 수로 센다: 큰 "1.8X" 뒤 작은 위첨자 "↑","1" 두 조각이 줄 크기를 뺏던 것,
-  // 목차 리더 점 조각은 세지 않는다
-  const freq = new Map<number, number>()
-  let maxCount = 0, dominantSize = 0
-  for (const i of items) {
-    if (i.fontSize <= 0) continue
-    const count = (freq.get(i.fontSize) || 0) + Math.max(1, i.text.match(/[\p{L}\p{N}]/gu)?.length ?? 0)
-    freq.set(i.fontSize, count)
-    if (count > maxCount) { maxCount = count; dominantSize = i.fontSize }
+  let dominantSize = items[0].fontSize
+  if (!items.every(i => i.fontSize === dominantSize)) {
+    // 큰 "1.8X" 뒤 작은 위첨자 두 조각이 대표 크기를 바꾸지 않도록 글자·숫자로 가중한다.
+    const freq = new Map<number, number>()
+    let maxCount = 0
+    dominantSize = 0
+    for (const i of items) {
+      if (i.fontSize <= 0) continue
+      const count = (freq.get(i.fontSize) || 0) + Math.max(1, i.text.match(/[\p{L}\p{N}]/gu)?.length ?? 0)
+      freq.set(i.fontSize, count)
+      if (count > maxCount) { maxCount = count; dominantSize = i.fontSize }
+    }
   }
-  if (dominantSize === 0) return undefined
+  if (dominantSize <= 0) return undefined
   // 대표 폰트명 (빈 문자열은 undefined로)
   const fontName = items.find(i => i.fontSize === dominantSize)?.fontName || undefined
   return fontName ? { fontSize: dominantSize, fontName } : { fontSize: dominantSize }

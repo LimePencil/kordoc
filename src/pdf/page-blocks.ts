@@ -1400,7 +1400,7 @@ export function extractPageBlocksFallback(items: NormItem[], pageNum: number, fu
   if (imagePanels) return imagePanels.flatMap(group => extractPageBlocksFallback(group, pageNum, false, detectTables, lex))
   // 한 단 위쪽을 그림이 차지하면 글만으로는 거터가 끊겨 보인다 — 그림 사각형을 더해 쪽 전체 거터를 확정한다
   const earlyProseCut = fullPage && detectTables
-    ? findTwoColumnProseCutX(clusterItems) ?? persistentGutter(textRects) ??
+    ? findTwoColumnProseCutX(items) ?? persistentGutter(textRects) ??
       (figures.length > 0 ? detectColumnGutter([...textRects, ...figures]) : null)
     : null
   if (earlyProseCut !== null) {
@@ -1458,7 +1458,7 @@ export function extractPageBlocksFallback(items: NormItem[], pageNum: number, fu
     // 2단계: 레거시 컬럼 감지 (3+ 열)
     // 2단 조판 본문(속기록류)은 들여쓰기 x-피크가 3+ 열로 오인돼 페이지 전체가
     // 행 인터리브 탭 텍스트로 뭉개진다 → 단 분리 경로에 위임
-    let proseCutX = fullPage ? findTwoColumnProseCutX(items) : null
+    let proseCutX = fullPage && !detectTables ? findTwoColumnProseCutX(items) : null
     // 프로즈 전용 검출이 불발하는 2단 지면(시험지 등 — 마커 다량·짧은 선지 줄)은
     // 기하 전용 거터 검출로 보강 (#64)
     if (proseCutX === null && fullPage) {
