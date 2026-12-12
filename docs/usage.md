@@ -84,7 +84,7 @@ if (result.success) {
 
 | 옵션 | CLI | 설명 |
 | --- | --- | --- |
-| `pages` | `-p, --pages` | `"1-3"`·`"1,3,5-7"`·`[1, 5, 10]`·`5`(쪽 하나). 범위는 붙임표(-) 말고 물결표(`"1~3"`)·반각 대시(U+2013)도 되고, 숫자 뒤 "쪽"·"페이지"(`"1-3쪽"`)는 붙여도 됩니다. 그 밖의 글자가 남는 조각(`"1-3abc"`·`"첫쪽"`)은 거절합니다(`success: false`, MCP·CLI·`renderDocument` 도 같은 규칙). PDF·한컴 저장본은 실제 쪽, 조판 캐시 없으면 섹션 근사. DOCX 는 Word 조판 쪽(쪽을 매기지 않은 문서는 거르지 않음) |
+| `pages` | `-p, --pages` | `"1-3"`·`"1,3,5-7"`·`[1, 5, 10]`·`5`(쪽 하나). 범위는 붙임표(-) 말고 물결표(`"1~3"`)·반각 대시(U+2013)도 되고, 숫자 뒤 "쪽"·"페이지"(`"1-3쪽"`)는 붙여도 됩니다. 그 밖의 글자가 남는 조각(`"1-3abc"`·`"첫쪽"`)은 거절합니다(`success: false`, MCP·CLI·`renderDocument` 도 같은 규칙). PDF·한컴 저장본은 실제 쪽, 조판 캐시 없으면 섹션 근사. DOCX 는 Word 조판 쪽(쪽을 매기지 않은 문서는 거르지 않음). XLS·XLSX·CELL은 1부터 시작하는 시트 번호 |
 | `ocr` | `--ocr-mode <mode>` | 기본: 스캔 쪽 + 큰 그림 속 글(모델 캐시 있을 때) · `true`: + 작은 그림·로고까지(모델 ~18MB 자동 다운로드) · `"force"`: 전 쪽 · `false`: 끔 · 함수: 외부 OCR · HWP·HWPX 삽입 그림은 `true`·`"force"`·함수일 때만 읽음(기본은 원문 글만, DOCX 등 다른 형식 그림은 대상 아님) |
 | `ocrLines` | `--ocr-lines` · `--ocr-lines-all` | 내장 OCR 이 읽은 줄(상자·신뢰도)을 결과 `ocrLines` 로(PDF·이미지). `"all"` 은 저신뢰로 버린 줄도 `dropped: true` 로 — 아래 [OCR 줄·모델 선택](#ocr-줄모델-선택) |
 | `ocrLineCandidates` | `--ocr-line-candidates <n>` | `ocrLines` 의 연장 — 줄마다 인식 모델의 상위 읽기 후보 n 개(1~5)를 `candidates: [{ text, probability }]` 로. `ocrLines` 와 함께 — 아래 [OCR 줄·모델 선택](#ocr-줄모델-선택) |
@@ -106,7 +106,7 @@ if (result.success) {
 | `keepTrailingEmptyCols` | `--keep-empty-cols` | 표 오른쪽 끝 빈 열(서식 입력란) 보존 — `patch` 는 편집본이 이 추출에서 나왔는지 표 모양으로 알아서 맞춘다 |
 | `keepEmptyParagraphs` | `--keep-empty-paragraphs` | 빈 문단 보존 — 원문 문단 수 = 줄 수(HWPX) |
 | `includeFieldPlaceholders` | `--include-field-placeholders` | 미기입 누름틀 안내문도 출력(HWPX·HWP5) |
-| `memos` | `--memos` | 메모(한글 메모 넣기)를 문서 끝 "메모" 절로. 메모 목록은 옵션 없이도 결과 `memos`(메모 글·붙은 글·문단·작성자·시각·블록 순번, HWPX·HWP5·DOCX 메모·XLSX 칸 메모·ODT 메모·PPTX 슬라이드 메모) |
+| `memos` | `--memos` | 메모(한글 메모 넣기)를 문서 끝 "메모" 절로. 메모 목록은 옵션 없이도 결과 `memos`(메모 글·붙은 글·문단·작성자·시각·블록 순번, HWPX·HWP5·DOCX 메모·XLSX·CELL 칸 메모·ODT 메모·PPTX 슬라이드 메모) |
 | `dedupeRunningHeaders` | `--dedupe-headers` | HWP5 레이아웃 표의 쪽마다 반복된 러닝 헤더 제거(붙임별 재번호도 지울 수 있어 opt-in) |
 | `inlineImages` | `--inline-images` | 이미지를 base64 data URI 로 인라인(BMP→PNG, HWP5) |
 | `imageFormat` | `--image-format webp` | 그림 형식. 지정하지 않으면 LLM 이 읽는 형식으로 정규화: 주요 LLM API(Claude·OpenAI·Gemini)가 모두 받는 PNG·JPEG·WebP 는 원본 그대로, 그 밖(BMP·GIF·TIFF·AVIF·HEIC·SVG)은 PNG, PDF 는 PNG. 지정하면 모든 그림이 그 형식(파일명·MIME·바이트가 같은 형식, 형식은 바이트로 판정): `"png"` 는 PNG, `"webp"` 는 무손실 WebP(`exact`, PDF 그림 200개 실측 25.5 → 14.8MB·인코딩 CPU 3.25 → 8.6초). EXIF 회전·ICC·CMYK·움직이는 GIF·SVG 는 보이는 그림으로 맞춘다. 바꿀 수 없는 그림(WMF·EMF, 못 읽는 BMP·손상, WebP 16,383px 초과)은 원본 형식으로 내고 경고. 문서 2,782개 실측: png 4,099 → 775MB, webp 4,099 → 504MB. optional dependency `sharp` 필요 |
@@ -117,10 +117,10 @@ if (result.success) {
 | `imageAlt` | `--image-alt` | 그림 설명(대체 텍스트)을 그림 블록 `alt` 와 Markdown 그림 자리 다음 줄 `*그림: 설명*` 으로(표 칸은 `<br>` 뒤). `![image](…)` 꼴은 그대로. 켜도 PowerPoint·Word 자동 생성 설명·경로(`C:\`·`\\`·`/` 로 시작)·그림 파일 이름·숫자만인 설명은 뺌(만든 사람의 사용자 이름·폴더가 새지 않게). 지금은 PPTX·DOCX, `images: false` 여도 냄. 기본 끔(끄면 출력 불변) |
 | `xlsxPercent` | `--xlsx-percent` | XLSX 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 `25%`·`12.34%` 로. 기본 끔(칸의 원래 값 `0.25` 그대로) |
 | `pptxOrder` | `--pptx-order position` | PPTX 슬라이드 안 도형을 읽는 순서. 기본 `"xml"`: 슬라이드 XML 에 저장된 순서(만든 순서). `"position"`: 화면 위 자리로 위→아래·왼→오른쪽, 제목 개체 틀 먼저(그룹·mc:AlternateContent 는 한 덩어리, 위치 없는 개체 틀은 레이아웃·마스터 자리를 물려받음). 겹쳐서 자를 수 없거나 위치를 모르는 도형이 있는 슬라이드·그룹 안은 저장 순서, `layoutTables: "keep"` 에서는 저장 순서 (#316) |
-| `charts` | `--charts` | 차트 값을 표로(캡션 "차트: 제목 (종류)", 첫 열 항목·분산형은 x 값, 그 뒤 계열 열), SmartArt 를 중첩 목록으로. HWP·HWPX·DOCX·PPTX·XLSX. HWP·HWPX 안 엑셀 개체(OLE)도 시트 표로(캡션 "엑셀 개체: 시트 이름"). 기본 끔(끄면 출력 불변), `layoutTables: "keep"` 에서는 내지 않음 |
+| `charts` | `--charts` | 차트 값을 표로(캡션 "차트: 제목 (종류)", 첫 열 항목·분산형은 x 값, 그 뒤 계열 열), SmartArt 를 중첩 목록으로. HWP·HWPX·DOCX·PPTX·XLSX·CELL. HWP·HWPX 안 엑셀 개체(OLE)도 시트 표로(캡션 "엑셀 개체: 시트 이름"). 기본 끔(끄면 출력 불변), `layoutTables: "keep"` 에서는 내지 않음 |
 | `classifyTables` | — | 표를 의미표/레이아웃/불확실로 분류해 `IRTable.classification` 에 |
 | `onProgress` | — | 진행률 콜백 `(current, total)` |
-| `signal` | 없음 | 취소 신호(`AbortSignal`). 읽기 전, 쪽(PDF·OCR)·구역(HWP·HWPX)·시트(XLS·XLSX) 사이, 파서가 끝난 뒤에 보고 취소되면 결과 대신 `signal.reason` 으로 거부합니다. 수식 OCR 한 쪽처럼 쪽 사이가 아닌 일은 끝난 뒤 멈춥니다. `parse()` 전용(형식별 함수는 보지 않음) |
+| `signal` | 없음 | 취소 신호(`AbortSignal`). 읽기 전, 쪽(PDF·OCR)·구역(HWP·HWPX)·시트(XLS·XLSX·CELL) 사이, 파서가 끝난 뒤에 보고 취소되면 결과 대신 `signal.reason` 으로 거부합니다. 수식 OCR 한 쪽이나 Cell8 워커의 추출 작업은 끝난 뒤 취소를 확인합니다. `parse()` 전용(형식별 함수는 보지 않음) |
 
 ### 문서 비교 (신구대조표)
 
@@ -541,7 +541,7 @@ Windows 에서 Claude Desktop 이 `.cmd` 를 못 찾으면 `"command": "cmd", "a
 
 | 도구 | 설명 |
 |------|------|
-| `parse_document` | HWP/HWPX/PDF/XLSX/DOCX/PPTX/ODT → Markdown (메타데이터 포함) |
+| `parse_document` | HWP/HWPX/PDF/XLS/XLSX/CELL/DOCX/PPTX/ODT → Markdown (메타데이터 포함) |
 | `detect_format` | 매직 바이트로 포맷 감지 |
 | `parse_metadata` | 메타데이터만 빠르게 |
 | `parse_pages` | 특정 쪽 범위만 |
@@ -577,11 +577,11 @@ Windows 에서 Claude Desktop 이 `.cmd` 를 못 찾으면 `"command": "cmd", "a
 |------|------|
 | `parse(buffer, options?)` | 포맷 자동 감지 → Markdown + `IRBlock[]` (파일 경로 문자열도 받음) |
 | `parseHwpx` · `parseHwp` · `parseHwp3` · `parseHwpml` | HWPX · HWP 5.x · HWP 3.x(1996~2002) · HWPML 전용 — 모두 `(buffer, options?)` |
-| `parsePdf` · `parseDocx` · `parsePptx` · `parseXlsx` · `parseXls` · `parseOdt` | PDF · DOCX · PPTX · XLSX · XLS(Excel 97~2003, BIFF8) · ODT 전용 |
+| `parsePdf` · `parseDocx` · `parsePptx` · `parseXlsx` · `parseXls` · `parseCell` · `parseOdt` | PDF · DOCX · PPTX · XLSX · XLS(Excel 97~2003, BIFF8) · 한셀 CELL(Cell8) · ODT 전용 |
 | `parseImage(buffer, options?)` | 이미지(PNG/JPG/WebP·TIFF·GIF·BMP·AVIF·HEIC·PCX) 전용 — 내장 OCR 상시 적용 |
 | `detectFormat(buffer)` | 동기 매직 바이트 감지 — 하위 호환을 위해 ZIP 은 `hwpx`, OLE2 는 `hwp` 반환 |
 | `await detectZipFormat(buffer)` | ZIP 내부 구조로 `hwpx`·`xlsx`·`docx`·`pptx`·`odt`·`unknown` 구분 |
-| `detectOle2Format(buffer)` | OLE2 내부 스트림으로 `hwp`·`xls`·`unknown` 구분 |
+| `detectOle2Format(buffer)` | OLE2 내부 구조로 `hwp`·`xls`·`cell`·`unknown` 구분 |
 
 ZIP 종류를 가르려면 `detectFormat()` 이 `hwpx` 일 때 `await detectZipFormat(buffer)` 를 쓰세요.
 
@@ -666,11 +666,28 @@ import type {
 | **HWPML 2.x** (XML HWP) | XML DOM | HeadingType 기반 헤딩, 병합 셀, DoS 방어 |
 | **PDF** | hayro (wasm) | 선·클립·무괘선 표, XY-Cut 읽기 순서, 2단 지면, 헤딩, 각주·미주, 수식 글꼴 복원, OCR, 밑줄·링크, 이미지 추출, 텍스트 품질 신호 |
 | **XLSX** (Excel) | ZIP + XML DOM | 공유 문자열, 병합 셀, 다중 시트, 수식 표시, 날짜 셀 ISO 변환, 대형 시트 스트리밍 |
+| **CELL** (한셀 Cell8) | OLE2 + 내장 Untack WASM | 저장된 셀 값·수식 캐시, 병합, 시트 순서, 메모, 링크, 도형 글 |
 | **XLS** (Excel 97~2003) | OLE2 + BIFF8 | Workbook 스트림, SST 공유 문자열, 셀·시트 추출 |
 | **DOCX** (Word) | ZIP + XML DOM | 스타일 헤딩, 번호 매기기(실제 번호 라벨), 각주, 하이퍼링크, 이미지 추출 |
 | **ODT** (OpenDocument Text) | ZIP + XML DOM | 문단, 제목, 중첩 목록, 링크, 위·아래첨자, 병합·반복 표, 메타데이터. 글상자와 사용자 정의 도형의 글은 본문 앵커 순서로 읽고 각주와 미주 본문도 추출. 쪽 범위·이미지 추출·암호 문서는 지원 범위 밖 |
 | **PPTX** (PowerPoint) | ZIP + XML DOM | 발표 순서(sldIdLst), 슬라이드 = 쪽, 도형은 저장 순서(`pptxOrder: "position"` 이면 화면 위치 순서: 위→아래·왼→오른쪽, 제목 먼저), 구역(섹션) 이름·제목 개체 틀 헤딩, 본문 글머리 목록(2단), 병합 표, 발표자 노트(인용), 수식(OMML → LaTeX, 인라인 `$…$`·단락 `$$…$$`), 이미지 추출, 숨긴 슬라이드 제외. 차트·SmartArt 글은 경고만 |
 | **이미지** (PNG/JPG/WebP·TIFF·GIF·BMP·AVIF·HEIC·PCX) | sharp + 내장 OCR (BMP·PCX 는 내장 디코더, HEIC 는 `npm install libheif-js`) | 스크린샷·스캔·팩스·휴대폰 사진 직접 입력, 멀티페이지 TIFF·DCX 는 페이지마다, 래스터 괘선으로 표 복원. JPEG 2000·PSD 등은 형식 이름을 담아 거절 |
+
+### 한셀 CELL 읽기
+
+`kordoc 장부.cell --pages 2 --memos`는 두 번째 시트와 그 시트의 메모를 출력합니다.
+시트마다 원래 순서에 맞는 페이지 번호를 씁니다. 숨긴 시트·행·열의 저장된 값도 읽습니다.
+수식은 파일에 저장된 결과만 읽습니다. 지원되는 차트의 저장된 글과 값은 `--charts`로 표에 넣습니다. `--keep-layout-tables`와 함께 쓰면 차트는 생략합니다. Excel OOXML 통합 문서에 `.cell` 확장자가 붙은 경우 XLSX로 읽습니다.
+암호로 보호된 Cell8은 `ENCRYPTED`로 반환하고, 지원 범위 밖의 기능이 있으면 `PARTIAL_PARSE`로 알립니다.
+로컬 런타임은 입력당 64 MiB와 시트 선택 후 직렬화한 데이터 16 MiB까지 처리합니다.
+모듈 인스턴스마다 워커를 최대 2개 사용합니다. 대기 중인 요청을 포함해 최대 8건, 입력 합계 128 MiB까지 받습니다. 초과하면 진행 중인 요청이 끝난 뒤 다시 시도하세요.
+워커에서 한 요청이 40초를 넘으면 그 작업을 중단합니다. 대기 시간은 별도입니다. 한 프로세스에서 ESM과 CommonJS를 함께 로드하면 각각 별도의 워커를 사용합니다.
+통합 문서의 `pageCount`는 전체 시트 수입니다. 파싱은 처음 100개 시트까지 지원합니다. 그 뒤의 시트를 요청하면 `PARTIAL_PARSE` 경고에 시트 수 상한을 표시합니다.
+빈 칸이 많아 표가 실제 값이 있는 칸의 64배를 넘거나 통합 문서의 표 칸 예산을 넘으면 칸 글을 문단으로 내고 `TRUNCATED_TABLE`로 알립니다. 이때 시트 칸 문단의 `sourceCell`에 원본 행과 열을 남깁니다(A1은 `{ row: 0, col: 0 }`).
+결과 크기 상한을 넘으면 `OUTPUT_TOO_LARGE`가 반환됩니다. `--pages`로 시트 범위를 줄여 다시 읽을 수 있습니다.
+CLI `--format chunks`는 메모 절 없이 청크 배열만 출력합니다. 마크다운과 청크 출력에서는 경고를 표준 오류로 보내며 `--silent`로 숨길 수 있습니다. 모든 경고는 `--format json`의 `warnings`에서 확인합니다.
+MCP `parse_metadata`는 전체 시트 수와 시트 수 상한 경고를 반환합니다. `parse_pages`와 `parse_table`은 응답 글에 한셀 파싱 경고를 표시합니다.
+`parse_chunks`의 응답 글은 JSON 배열입니다. 경고는 `structuredContent.warnings`에 들어갑니다. 응답 길이 때문에 일부 청크나 경고를 생략하면 각각 `structuredContent.chunksTruncated`와 `structuredContent.warningsTruncated`의 값이 `true`입니다.
 
 ---
 

@@ -8,7 +8,11 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const root = new URL("../", import.meta.url)
 const dist = new URL("dist/", root)
-const wasm = new URL("src/pdf/hayro-pdf.wasm", root)
+const runtimeAssets = [
+  ["src/pdf/hayro-pdf.wasm", "hayro-pdf.wasm"],
+  ["src/cell/untack-worker.mjs", "untack-worker.mjs"],
+  ...["untack.mjs", "spreadsheet.mjs", "untack_markdown.wasm"].map(name => [`src/cell/untack/${name}`, `untack/${name}`]),
+].map(([source, target]) => [new URL(source, root), new URL(target, dist)])
 const pkg = JSON.parse(await readFile(new URL("package.json", root), "utf8"))
 const external = Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies }).filter(name => name !== "cfb")
 const common = {
@@ -35,8 +39,8 @@ const declarations = ["index.d.ts", "index.d.cts"].map(name => ({ file: fileURLT
 
 await rm(dist, { recursive: true, force: true })
 await mkdir(dist, { recursive: true })
-const copyWasm = () => copyFile(wasm, new URL("hayro-pdf.wasm", dist))
-await copyWasm()
+await mkdir(new URL("untack/", dist))
+await Promise.all(runtimeAssets.map(([source, target]) => copyFile(source, target)))
 if (process.argv.includes("--watch")) {
   for (const options of builds) await (await context(options)).watch()
   const watcher = watch({ ...types, output: declarations })
@@ -44,7 +48,9 @@ if (process.argv.includes("--watch")) {
     if (event.code === "ERROR") console.error(event.error)
     if (event.result) void event.result.close()
   })
-  watchFile(wasm, () => { void copyWasm().catch(console.error) })
+  for (const [source, target] of runtimeAssets) {
+    watchFile(source, () => { void copyFile(source, target).catch(console.error) })
+  }
 } else {
   await Promise.all(builds.map(options => build(options)))
   // 소스맵에서 붙여 쓰기 사전 원문은 뺀다 — 수십만 낱말 문자열이라 디버깅에 쓸 데가 없고 맵마다 1MB 넘게 늘린다

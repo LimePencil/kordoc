@@ -7,6 +7,12 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const root = new URL("../", import.meta.url)
 const pkg = JSON.parse(readFileSync(new URL("package.json", root), "utf8"))
+for (const file of ["untack-worker.mjs", "untack/untack.mjs", "untack/spreadsheet.mjs", "untack/untack_markdown.wasm"]) {
+  if (!existsSync(new URL(`dist/${file}`, root))) {
+    console.error(`dist/${file} 가 없습니다. npm run build 를 먼저 하세요.`)
+    process.exit(1)
+  }
+}
 const cli = fileURLToPath(new URL("dist/cli.js", root)), index = fileURLToPath(new URL("dist/index.js", root))
 if (!existsSync(cli) || !existsSync(index)) {
   console.error("dist/ 가 없습니다. npm run build 를 먼저 하세요.")

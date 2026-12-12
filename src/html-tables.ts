@@ -47,9 +47,10 @@ function pipeTablesToHtml(lines: string[]): string[] {
 }
 
 /** HTML 표 한 덩어리 → 태그마다 한 줄, 깊이마다 한 칸 들여쓰기 */
-function prettyTable(html: string): string {
+function prettyTable(html: string, preserveCellWhitespace: boolean): string {
   const out: string[] = []
   let depth = 0
+  let literalCell = false
   for (const tok of html.split(TABLE_TAG)) {
     if (!tok) continue
     if (TABLE_TAG.test(tok)) {
@@ -57,15 +58,18 @@ function prettyTable(html: string): string {
       if (closing) depth = Math.max(0, depth - 1)
       out.push(" ".repeat(depth) + tok)
       if (!closing) depth++
+      literalCell = preserveCellWhitespace && /^<t[dh]\b/i.test(tok)
     } else {
-      const text = tok.replace(/\s*\n\s*/g, " ").trim()
+      const text = literalCell
+        ? tok.replace(/^[ \t](?=[ \t]*$)/, ch => "&#" + ch.charCodeAt(0) + ";")
+        : tok.replace(/\s*\n\s*/g, " ").trim()
       if (text) out.push(" ".repeat(depth) + text)
     }
   }
   return out.join("\n")
 }
 
-export function toHtmlTables(md: string): string {
+export function toHtmlTables(md: string, preserveCellWhitespace = false): string {
   const lines = pipeTablesToHtml(md.split("\n"))
   // 여러 줄에 걸친 HTML 표(<table> … </table>, 중첩 포함)를 한 덩어리로 모아 정렬
   const out: string[] = []
@@ -77,7 +81,7 @@ export function toHtmlTables(md: string): string {
       depth += (lines[j].match(/<table\b/gi) ?? []).length - (lines[j].match(/<\/table>/gi) ?? []).length
       if (depth <= 0) break
     }
-    out.push(prettyTable(buf))
+    out.push(prettyTable(buf, preserveCellWhitespace))
     i = j
   }
   return out.join("\n")

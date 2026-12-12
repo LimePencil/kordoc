@@ -1,6 +1,7 @@
 /** kordoc 공용 유틸리티 */
 
 import { format } from "util"
+import type { ErrorCode } from "./types.js"
 
 /** 빌드 타임에 esbuild define으로 주입되는 버전 */
 declare const __KORDOC_VERSION__: string
@@ -23,7 +24,7 @@ export function toArrayBuffer(buf: Buffer): ArrayBuffer {
  * MCP 에러 정제에서 instanceof로 판별하여 allowlist 패턴 매칭 없이 안전하게 통과.
  */
 export class KordocError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly code?: ErrorCode) {
     super(message)
     this.name = "KordocError"
   }
@@ -382,8 +383,6 @@ export function safeMax(arr: number[]): number {
 
 // ─── 에러 분류 ──────────────────────────────────────
 
-import type { ErrorCode } from "./types.js"
-
 /** 에러를 구조화된 ErrorCode로 분류 — KordocError 메시지 패턴 매칭 */
 /** 선택 의존 설치 실패 안내 꼬리 — 네트워크가 막힌 linux/x64 에서 onnxruntime-node 설치 스크립트가 CUDA 바이너리를 받다 실패하면
  *  npm 이 sharp·@huggingface/tokenizers 까지 선택 의존 설치에서 뺀다(#99). npx 캐시 실행은 npm install 로 못 고친다 */
@@ -393,6 +392,7 @@ export const OPTIONAL_DEP_INSTALL_HINT =
 
 export function classifyError(err: unknown): ErrorCode {
   if (!(err instanceof Error)) return "PARSE_ERROR"
+  if (err instanceof KordocError && err.code) return err.code
   const msg = err.message
   // 입력 파일 없음 — 문서 내용 문제가 아니라 호출자의 경로 문제라 PARSE_ERROR 로 덮지 않는다.
   if (isFileNotFound(err)) return "FILE_NOT_FOUND"

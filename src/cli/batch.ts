@@ -88,7 +88,9 @@ export async function convertParallel(files: string[], opts: OptionValues, jobs:
           // Each worker writes a separate output tree; successful document data stays
           // in the worker, avoiding large IPC copies and buffering the entire batch.
           // 새로 띄운 작업 프로세스도 첫 작업에 입력 목록 전체를 받아 다른 문서의 입력을 덮지 않게 지킨다
-          worker.send({ file: current, opts: { ...opts, output: undefined, silent: true }, ...(firstJob ? { inputs: files } : {}) } satisfies Job, err => {
+          // 진행 표시는 부모가 맡지만 Cell8 경고는 실제 --silent를 준 경우에만 숨긴다.
+          const workerOpts = { ...opts, output: undefined, silent: true, showCellWarnings: !opts.silent }
+          worker.send({ file: current, opts: workerOpts, ...(firstJob ? { inputs: files } : {}) } satisfies Job, err => {
             // 보내기 실패는 작업 프로세스가 이미 죽은 것: close 에서 그 파일을 실패로 적고 다음 파일로 넘어간다
             if (err) worker.kill()
           })
