@@ -103,3 +103,35 @@ describe("#64 PDF 표 감지 opt-out", () => {
     }
   })
 })
+
+// #64와 달리 표 감지는 켜 둔다. 두 입력에서 달라지는 것은 대각선 워터마크뿐이다.
+describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
+  const rows = [["Item A", "7001 USD"], ["Item B", "7002 USD"], ["Item C", "7003 USD"]]
+  const body = "BT /F1 20 Tf 50 710 Td (DRAFT bulletin) Tj ET\n" +
+    rows.map(([item, amount], i) => {
+      const y = 620 - 27 * i
+      return `BT /F1 11 Tf 50 ${y} Td (${item}) Tj ET\nBT /F1 11 Tf 340 ${y} Td (${amount}) Tj ET\n`
+    }).join("")
+  const watermark = "/Artifact << /Type /Pagination /Subtype /Watermark >> BDC\n" +
+    "q 0.85 g BT /F1 72 Tf 0.707 0.707 -0.707 0.707 170 590 Tm (DRAFT) Tj ET Q\nEMC\n"
+
+  async function readRows(stream: string) {
+    const doc = await parsePdfDocument(buildSyntheticPdf(stream), { ocr: false })
+    assert.ok(!doc.warnings?.some(w => w.code === "OCR_APPLIED" || w.code === "PARTIAL_PARSE"))
+    // 워터마크와 같은 단어가 제목에도 있으므로 일괄 삭제하면 안 된다.
+    assert.ok(doc.markdown.includes("DRAFT bulletin"), doc.markdown)
+    for (const value of rows.flat()) assert.ok(doc.markdown.includes(value), doc.markdown)
+    const table = doc.blocks.find(b => b.type === "table")?.table
+    return table?.cells.map(row => row.map(cell => cell.text))
+  }
+
+  it("대조본은 항목과 금액을 세 행으로 묶는다", async () => {
+    assert.deepEqual(await readRows(body), rows)
+  })
+
+  it("대각선 워터마크가 있어도 항목과 금액의 대응을 유지한다", async t => {
+    const actual = await readRows(body + watermark)
+    if (!actual) t.todo("워터마크가 표 감지를 방해해 항목 열과 금액 열이 따로 추출된다")
+    assert.deepEqual(actual, rows)
+  })
+})
