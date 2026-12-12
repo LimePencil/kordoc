@@ -15,7 +15,7 @@
  */
 
 import type { IRBlock } from "./types.js"
-import { assignTableIds, blocksToMarkdown } from "./table/builder.js"
+import { assignTableIds, blocksToMarkdown, type MarkdownOptions } from "./table/builder.js"
 
 export interface DocChunk {
   /** "c0001" 순번 id — 같은 입력이면 같은 출력 (결정적) */
@@ -33,7 +33,7 @@ export interface DocChunk {
   table?: { rows: number; cols: number; cells?: string[][] }
 }
 
-export interface ChunkOptions {
+export interface ChunkOptions extends MarkdownOptions {
   /** 표 청크에 셀 텍스트 행렬 포함 여부 (기본 false) */
   includeTableCells?: boolean
   /**
@@ -41,8 +41,6 @@ export interface ChunkOptions {
    * "block": IRBlock 1개 = 청크 1개
    */
   granularity?: "block" | "section"
-  /** 표 출력 형식 — `ParseOptions.tableFormat` 과 같다. "gfm" 이면 표 id 를 문서 전체 순번으로 붙인 뒤 청크마다 렌더한다 */
-  tableFormat?: "gfm"
 }
 
 /**
@@ -59,7 +57,8 @@ const LIST_MARKER_RE =
 function listDepthOf(block: IRBlock): number | undefined {
   if (block.listDepth !== undefined) return block.listDepth
   if (block.type === "list") return 0
-  if (block.type === "paragraph" && block.text && LIST_MARKER_RE.test(block.text.trim())) return 0
+  // 표 대신 문단으로 나온 시트의 각 칸은 독립 값이다. "- 환불" 아래에 다음 칸이 딸리지 않게 한다.
+  if (block.type === "paragraph" && !block.sourceCell && !block.literalText && block.text && LIST_MARKER_RE.test(block.text.trim())) return 0
   return undefined
 }
 
@@ -70,7 +69,6 @@ function sameBreadcrumb(a: string[], b: string[]): boolean {
 export function blocksToChunks(blocks: IRBlock[], options?: ChunkOptions): DocChunk[] {
   const granularity = options?.granularity ?? "section"
   const includeCells = options?.includeTableCells ?? false
-  const mdOptions = { tableFormat: options?.tableFormat }
   // 청크 단위 렌더가 t1 부터 다시 매기지 않게 문서 전체에서 먼저 (parse 가 이미 붙였으면 그대로)
   if (options?.tableFormat === "gfm") assignTableIds(blocks)
 
@@ -97,13 +95,13 @@ export function blocksToChunks(blocks: IRBlock[], options?: ChunkOptions): DocCh
   let run: { breadcrumb: string[]; blocks: IRBlock[]; start: number; end: number; page?: number } | null = null
   const flushRun = () => {
     if (!run) return
-    push("text", run.breadcrumb, blocksToMarkdown(run.blocks, mdOptions), [run.start, run.end], run.page)
+    push("text", run.breadcrumb, blocksToMarkdown(run.blocks, options), [run.start, run.end], run.page)
     run = null
   }
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]
-    const md = blocksToMarkdown([block], mdOptions)
+    const md = blocksToMarkdown([block], options)
     if (!md) continue // 빈 블록 스킵 — 스택에도 불참
 
     if (block.type === "heading") {
@@ -112,7 +110,8 @@ export function blocksToChunks(blocks: IRBlock[], options?: ChunkOptions): DocCh
       while (headingStack.length && headingStack[headingStack.length - 1].level >= level) headingStack.pop()
       listStack.length = 0 // 새 헤딩 = 리스트 위계 리셋
       push("heading", crumb(), md, [i, i], block.pageNumber)
-      headingStack.push({ level, text: (block.text ?? "").trim() })
+      const title = block.text ?? ""
+      headingStack.push({ level, text: block.literalText ? title : title.trim() })
       continue
     }
 

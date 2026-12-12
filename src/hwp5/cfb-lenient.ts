@@ -41,13 +41,14 @@ interface DirEntry {
 export interface LenientCfbContainer {
   /** 이름 기반 스트림 탐색 */
   findStream(path: string): Buffer | null
+  findRootStreamFirstSectorPrefix(name: string, maxBytes: number): { bytes: Buffer; size: number } | null
   /** 디렉토리 엔트리 목록 */
   entries(): DirEntry[]
 }
 
 // ── 구현 ──
 
-export function parseLenientCfb(data: Buffer): LenientCfbContainer {
+export function parseLenientCfb(data: Buffer, alignedV4Header = false): LenientCfbContainer {
   if (data.length < 512) throw new Error("CFB 파일이 너무 짧습니다 (최소 512바이트)")
   if (!data.subarray(0, 8).equals(CFB_MAGIC)) throw new Error("CFB 매직 바이트 불일치")
 
@@ -56,6 +57,7 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
   const sectorSizeShift = data.readUInt16LE(30)
   if (sectorSizeShift < 7 || sectorSizeShift > 16) throw new Error("유효하지 않은 섹터 크기 시프트: " + sectorSizeShift)
   const sectorSize = 1 << sectorSizeShift  // 보통 512
+  const headerSize = alignedV4Header && data.readUInt16LE(26) === 4 ? sectorSize : 512
   const miniSectorSizeShift = data.readUInt16LE(32)
   if (miniSectorSizeShift > 16) throw new Error("유효하지 않은 미니 섹터 크기 시프트: " + miniSectorSizeShift)
   const miniSectorSize = 1 << miniSectorSizeShift  // 보통 64
@@ -64,7 +66,7 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
   if (headerFatSectorCount > 10000) throw new Error("FAT 섹터 수가 너무 많습니다: " + headerFatSectorCount)
   // 실 파일 크기 sanity — FAT 엔트리는 파일 내 실존 섹터 수를 넘을 수 없다
   // (헤더 카운트 뻥튀기로 인한 fatTable 할당 증폭 방지: ~130KB 파일이 655MB 할당하던 버그)
-  const maxRealSectors = Math.ceil(Math.max(0, data.length - 512) / sectorSize)
+  const maxRealSectors = Math.ceil(Math.max(0, data.length - headerSize) / sectorSize)
   const maxFatSectors = Math.max(1, Math.ceil(maxRealSectors / (sectorSize / 4)))
   const fatSectorCount = Math.min(headerFatSectorCount, maxFatSectors)
   const firstDirSector = data.readUInt32LE(48)
@@ -77,7 +79,7 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
   // ── 유틸 ──
 
   function sectorOffset(id: number): number {
-    return 512 + id * sectorSize
+    return headerSize + id * sectorSize
   }
 
   function readSectorData(id: number): Buffer {
@@ -154,6 +156,18 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
     }
 
     return Buffer.concat(chunks)
+  }
+
+  function chainSector(startSector: number, skip: number): number | null {
+    if (skip >= maxRealSectors || skip > MAX_CHAIN_LENGTH) return null
+    let sector = startSector
+    const visited = new Set<number>()
+    for (let i = 0; i < skip && sector < fatTable.length; i++) {
+      if (visited.has(sector)) return null
+      visited.add(sector)
+      sector = fatTable[sector]
+    }
+    return sector < fatTable.length && fatTable[sector] !== FREE_SECT && !visited.has(sector) ? sector : null
   }
 
   // ── Mini-FAT 테이블 ──
@@ -263,7 +277,7 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
   // ── 경로 기반 탐색 ──
 
   /** 스토리지의 자식 가운데 이름이 같은 엔트리 — 형제 트리를 따라간다 (순환·범위 밖 번호는 건너뛴다) */
-  function findChild(parent: DirEntry, name: string): DirEntry | null {
+  function findChild(parent: DirEntry, name: string, ignoreCase = false): DirEntry | null {
     const pending = [parent.child]
     const visited = new Set<number>()
     while (pending.length) {
@@ -271,7 +285,7 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
       if (id === END_OF_CHAIN || id === FREE_SECT || id >= dirEntries.length || visited.has(id)) continue
       visited.add(id)
       const e = dirEntries[id]
-      if (e.name === name) return e
+      if ((ignoreCase ? e.name.toUpperCase() : e.name) === name) return e
       pending.push(e.left, e.right)
     }
     return null
@@ -308,6 +322,35 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
       if (!entry || entry.type !== 2) return null
       const stream = readStreamData(entry)
       return stream.length > 0 ? stream : null
+    },
+
+    findRootStreamFirstSectorPrefix(name, maxBytes) {
+      const root = dirEntries[0]
+      if (root?.type !== 5) return null
+      const entry = findChild(root, name.toUpperCase(), true)
+      if (entry?.type !== 2 || entry.size === 0) return null
+
+      const length = Math.min(entry.size, maxBytes)
+      let sector: number | null
+      let offset = 0
+      if (entry.size < miniStreamCutoff) {
+        const miniOffset = entry.startSector * miniSectorSize
+        if (length > miniSectorSize || miniSectorSize > sectorSize || miniOffset + length > root.size) return null
+        const miniFatOffset = entry.startSector * 4
+        const fatSkip = Math.floor(miniFatOffset / sectorSize)
+        const miniFatSector = fatSkip < miniFatSectorCount ? chainSector(firstMiniFatSector, fatSkip) : null
+        if (miniFatSector === null) return null
+        const fatPosition = sectorOffset(miniFatSector) + miniFatOffset % sectorSize
+        if (fatPosition + 4 > data.length || data.readUInt32LE(fatPosition) === FREE_SECT) return null
+        sector = chainSector(root.startSector, Math.floor(miniOffset / sectorSize))
+        offset = miniOffset % sectorSize
+      } else {
+        sector = chainSector(entry.startSector, 0)
+      }
+      if (sector === null || offset + length > sectorSize) return null
+      const start = sectorOffset(sector) + offset
+      if (start + length > data.length) return null
+      return { bytes: data.subarray(start, start + length), size: entry.size }
     },
 
     entries(): DirEntry[] {

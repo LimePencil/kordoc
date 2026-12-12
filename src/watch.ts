@@ -5,13 +5,14 @@ import { lookup } from "dns/promises"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 import { basename, dirname, resolve, extname, sep } from "path"
-import { parse, detectFormat } from "./index.js"
+import { parse, detectFormat, detectOle2Format } from "./index.js"
+import { writeParseWarnings } from "./cli/parse-warnings.js"
 import { toArrayBuffer } from "./utils.js"
 import { assertNetworkAllowed } from "./shared/offline.js"
 import { stringifyWithBase64 } from "./shared/bytes-json.js"
 import type { WatchOptions, ParseOptions } from "./types.js"
 
-export const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".hml", ".pdf", ".xls", ".xlsx", ".docx", ".pptx", ".odt"])
+export const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".hml", ".pdf", ".xls", ".xlsx", ".cell", ".docx", ".pptx", ".odt"])
 const DEBOUNCE_MS = 1000
 /** 파일 쓰기 완료 판정: 연속 2회 동일 크기 확인 간격 */
 const STABLE_CHECK_MS = 300
@@ -196,12 +197,17 @@ export async function watchDirectory(options: WatchOptions): Promise<void> {
       const arrayBuffer = toArrayBuffer(buffer)
       // filePath 전달 — 배포용 HWP의 COM fallback에 필요 (CLI와 동일)
       const parseOptions: ParseOptions = { filePath: opened.real }
-      if (pages) parseOptions.pages = pages
+      // 빈 범위를 명시한 경우에만 Cell8 여부를 확인한다. 확장자가 .cell인 XLSX도 있다.
+      if (pages || (pages === "" && detectOle2Format(arrayBuffer) === "cell")) parseOptions.pages = pages
       const result = await parse(arrayBuffer, parseOptions)
 
       if (!result.success) {
         log(`[kordoc watch] 실패: ${fileName} — ${result.error}`)
-        return body({ file: fileName, format: detectFormat(arrayBuffer), success: false, error: result.error })
+        return body({ file: fileName, format: result.fileType === "cell" ? "cell" : detectFormat(arrayBuffer), success: false, error: result.error })
+      }
+
+      if (!silent && format === "markdown" && result.fileType === "cell" && result.warnings?.length) {
+        writeParseWarnings(fileName, result.warnings, "[kordoc watch]")
       }
 
       // 그림 바이트는 base64 로 (CLI --format json 과 같은 직렬화) — 그대로 두면 Uint8Array 가 {"0":137,…} 색인 객체가 된다

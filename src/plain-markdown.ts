@@ -65,11 +65,10 @@ function unbold(s: string): string {
   }, (i, e) => s.slice(i + 2, e - 2))
 }
 
-export function toPlainMarkdown(md: string): string {
+export function toPlainMarkdown(md: string, preserveCellBreaks = false): string {
   const unlinked = unlinkUrls(dropImgTags(dropImageRefs(plainScripts(md))))
-  return unbold(unlinked.replace(/(?<!\\)<\/?u>/g, ""))
-    .replace(/(<br>)+(?=<\/t[dh]>)/g, "")
-    .replace(/[ \t]+$/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
+  const text = unbold(unlinked.replace(/(?<!\\)<\/?u>/g, ""))
+  // 한셀의 줄바꿈과 공백은 저장된 값이다. $/m은 셀 안 U+2028·U+2029 앞의 공백까지 지운다.
+  const cleaned = preserveCellBreaks ? text : text.replace(/(<br>)+(?=<\/t[dh]>)/g, "").replace(/[ \t]+$/gm, "")
+  return cleaned.replace(/\n{3,}/g, "\n\n").trim()
 }

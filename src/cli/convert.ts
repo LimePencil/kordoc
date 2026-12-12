@@ -13,6 +13,7 @@ import { toPlainMarkdown } from "../plain-markdown.js"
 import { toHtmlTables } from "../html-tables.js"
 import { htmlCellLinks } from "../html-cell-links.js"
 import { createOutputGuard } from "./output-path.js"
+import { writeParseWarnings } from "./parse-warnings.js"
 
 export const ocrModes = new Map<string, boolean | "force" | undefined>([
   ["auto", undefined],
@@ -77,7 +78,7 @@ export async function convertFiles(files: string[], opts: OptionValues, writeOut
       if (format === "hwpx") { const zip = await detectZipFormat(arrayBuffer); if (zip !== "unknown") format = zip }
       else if (format === "hwp") {
         const ole = inspectOle2Format(arrayBuffer)
-        if (ole === "hwp" || ole === "xls") format = ole
+        if (ole === "hwp" || ole === "xls" || ole === "cell") format = ole
         else shown = UNSUPPORTED_OLE2_LABEL[ole]
       }
       detectedFormat = format
@@ -87,7 +88,8 @@ export async function convertFiles(files: string[], opts: OptionValues, writeOut
       }
 
       const parseOptions: ParseOptions = { filePath: absPath }
-      if (opts.pages) parseOptions.pages = opts.pages as string
+      // Cell8은 명시한 빈 범위와 옵션 생략을 구별한다. 생략하면 숨긴 시트까지 모두 읽는다.
+      if (opts.pages || (opts.pages === "" && format === "cell")) parseOptions.pages = opts.pages as string
       if (opts.headerFooter === false) parseOptions.removeHeaderFooter = false
       if (opts.tables === false) parseOptions.tables = false
       if (opts.formulaOcr) parseOptions.formulaOcr = true
@@ -181,11 +183,12 @@ export async function convertFiles(files: string[], opts: OptionValues, writeOut
       } else if (opts.format === "chunks") {
         // 청크 글에도 본문 마크다운과 같은 후처리(평문·HTML 표·그림 경로) — 종전엔 IR 에서 바로 만들어 --plain·--html-tables 를 무시했다
         const { blocksToChunks } = await import("../chunks.js")
-        const chunks = blocksToChunks(result.blocks, { tableFormat: parseOptions.tableFormat }).map(c => {
+        const literal = result.fileType === "cell"
+        const chunks = blocksToChunks(result.blocks, parseOptions).map(c => {
           let text = c.text
-          if (opts.plain) text = toPlainMarkdown(text)
-          if (opts.htmlTables) text = toHtmlTables(text)
-          if (opts.htmlCellLinks) text = htmlCellLinks(text)
+          if (opts.plain) text = toPlainMarkdown(text, literal)
+          if (opts.htmlTables) text = toHtmlTables(text, literal)
+          if (opts.htmlCellLinks && !(literal && opts.plain)) text = htmlCellLinks(text, literal)
           return { ...c, text: linkImages(text) }
         })
         output = JSON.stringify(chunks, null, 2)
@@ -196,14 +199,9 @@ export async function convertFiles(files: string[], opts: OptionValues, writeOut
       // OK 는 직렬화까지 된 뒤에: 결과가 커서 직렬화에서 실패하면(OUTPUT_TOO_LARGE) OK 뒤에 실패 JSON 이 나왔다
       if (!opts.silent) process.stderr.write(` OK\n`)
       if (refsNote) process.stderr.write(refsNote)
-      // 마크다운 출력에는 경고를 실을 자리가 없어 stderr 에 한 줄씩(JSON 은 warnings 로 실린다). 쪽 범위 불일치·잘린 표가 조용한 성공이었다
-      if (!opts.silent && opts.format !== "json" && opts.format !== "chunks" && result.warnings?.length) {
-        const SHOWN = 20
-        for (const w of result.warnings.slice(0, SHOWN)) {
-          process.stderr.write(`[kordoc] ⚠️ ${fileName}${w.page ? ` ${w.page}쪽` : ""}: ${w.message.replace(/\s+/g, " ")} (${w.code})\n`)
-        }
-        if (result.warnings.length > SHOWN) process.stderr.write(`[kordoc] ⚠️ ${fileName}: 경고 ${result.warnings.length - SHOWN}건 더 (--format json 의 warnings 에 전부)\n`)
-      }
+      // 마크다운과 Cell8 청크 배열에는 경고를 넣을 자리가 없어 stderr에 따로 쓴다. JSON은 warnings에 담는다.
+      const showWarnings = result.fileType === "cell" ? !opts.silent || opts.showCellWarnings : !opts.silent && opts.format !== "chunks"
+      if (showWarnings && opts.format !== "json" && result.warnings?.length) writeParseWarnings(fileName, result.warnings)
 
       // 이미지 저장 (--out-dir 또는 --output 시) — 실제 인라인된 경우(HWP5)에만 미저장, 그 외엔 저장 유지
       const saveImages = (dir: string) => {
