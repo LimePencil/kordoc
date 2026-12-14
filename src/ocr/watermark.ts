@@ -141,6 +141,7 @@ export class WatermarkFilter {
         if (pale && !column && (atPageEnd || nearEdge)) continue
         if ((weak || pale || w > 6 * h) && peak * 3 < size * 2) continue
       }
+      const checkEdgeTint = target === "export" && nearEdge && colored
       const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
       if (dense && tint === undefined) continue
       result ??= copy(data)
@@ -162,7 +163,7 @@ export class WatermarkFilter {
             if (target === "export" && colored && chroma <= 24 && chroma < 255 - high) continue
             const tinted = colored && chroma > 24 && Math.abs(255 - bg - chroma) < 18
             if (tint !== undefined && (!tinted || !sameTint(data, p, tint))) continue
-            if (!tinted && low < bg - 20) continue
+            if (low < bg - 20 && (!tinted || (checkEdgeTint && !matchesPaperTint(data, p, width, step, x, y)))) continue
             const v = !tinted && chroma > 24 ? high : Math.min(255, Math.round(low * 255 / bg))
             result[p] = result[p + 1] = result[p + 2] = v
           }
@@ -171,6 +172,23 @@ export class WatermarkFilter {
     }
     return result ?? (builtin ? data : darkDiagonal(data, width, height, step, copy))
   }
+}
+
+/** 가장자리에서 색 농도가 우연히 비슷한 잉크를 보호한다. 같은 색을 덧씌운 종이와 잉크는
+ * 채널 차의 방향이 같다. JPEG 번짐을 고려해 격자 중심과 네 모서리 중 한 곳에서라도
+ * 채널 차 벡터의 내적이 양수이면 보정을 허용한다. */
+function matchesPaperTint(data: Uint8Array, p: number, width: number, step: number, x: number, y: number) {
+  const first = (y * width + x) * 4, dx = (step - 1) * 4, dy = width * dx
+  return alignedTint(data, p, first + Math.floor(step / 2) * (width + 1) * 4) ||
+    alignedTint(data, p, first) || alignedTint(data, p, first + dx) ||
+    alignedTint(data, p, first + dy) || alignedTint(data, p, first + dx + dy)
+}
+
+function alignedTint(data: Uint8Array, p: number, q: number) {
+  const r = data[q], g = data[q + 1], b = data[q + 2], low = Math.min(r, g, b)
+  if (data[q + 3] !== 255 || low < 145 || Math.max(r, g, b) - low < MIN_TINT_CHROMA) return false
+  return (data[p] - data[p + 1]) * (r - g) + (data[p + 1] - data[p + 2]) * (g - b) +
+    (data[p + 2] - data[p]) * (b - r) > 0
 }
 
 /** 무채색 종이와 잉크에 같은 색을 덧씌우면 세 채널의 밝기 변화량이 같다. */

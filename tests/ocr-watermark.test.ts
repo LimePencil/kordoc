@@ -219,6 +219,18 @@ describe("스캔 워터마크 전처리", () => {
     assert.deepEqual([...out.slice(pos(202, 251), pos(203, 251))], [34, 36, 75, 255])
   })
 
+  it("보정 PNG에서 가장자리의 유색 막과 농도가 같아도 색이 다른 잉크는 보존한다", () => {
+    const data = sheet([], 0)
+    for (let x = 0; x < 96; x++) for (let y = 0; y < 12; y++) {
+      data.set([248, 156, 158], pos(x, 150 + Math.floor(x / 3) + y))
+    }
+    data.set([34, 36, 126], pos(31, 166))
+    data.set([126, 34, 36], pos(34, 166))
+    const out = new WatermarkFilter().apply(data, side, side, "export")
+    assert.deepEqual([...out.slice(pos(31, 166), pos(32, 166))], [34, 36, 126, 255])
+    assert.deepEqual([...out.slice(pos(34, 166), pos(35, 166))], [56, 56, 56, 255])
+  })
+
   it("연한 표 선·직사각형 채움에는 원본을 돌려준다", () => {
     const data = sheet([], 0)
     for (let y = 40; y < 570; y++) for (let x = 40; x < 550; x++) {
