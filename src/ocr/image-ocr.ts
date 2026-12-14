@@ -118,7 +118,8 @@ export async function parseImageDocument(
   // 묶여 인식됐다(통계 보도자료 표 "2023 2024p ’23년대비" → "20232024p’23")
   let ruling = detectRulingLines(data, width, height, scale, { slopeTolerant: deskewed.angle === 0 && verticalsStraightened(deskewed.dewarp, height) })
   let input = filter?.apply(data, width, height) ?? data
-  let items = await recognizeOcrPage(engine, config, { ...config.tuning, flipProbe: true }, input, width, height, stats,
+  const tuning = { ...config.tuning, retryWatermarkRows: input !== data, flipProbe: true }
+  let items = await recognizeOcrPage(engine, config, tuning, input, width, height, stats,
     [...(ruling.cellDividers ?? []), ...cellEdgeVerticals(ruling)], cellEdgeHorizontals(ruling))
   // 가로 표를 눕혀 찍은 쪽 — 래스터를 세워 괘선부터 다시 읽는다(좌표·블록 상자는 세운 쪽 기준)
   let dewarp = deskewed.dewarp
@@ -132,7 +133,7 @@ export async function parseImageDocument(
     // 편 기준점은 세우기 전 행 기준이라 세운 래스터 좌표에 맞지 않는다 — 싣지 않는다
     dewarp = undefined
     ruling = detectRulingLines(data, width, height, scale)
-    items = await recognizeOcrPage(engine, config, { ...config.tuning, orientPage: false, flipProbe: false }, input, width, height, stats,
+    items = await recognizeOcrPage(engine, config, { ...tuning, orientPage: false, flipProbe: false }, input, width, height, stats,
       [...(ruling.cellDividers ?? []), ...cellEdgeVerticals(ruling)], cellEdgeHorizontals(ruling))
   }
   // 쪽 검출이 놓친 빈 칸 글 — 괘선 칸만 잘라 다시 읽는다(empty-cell-rescue)
