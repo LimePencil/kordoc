@@ -191,8 +191,8 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
     let sum = 0, color = 0, hits = 0, low = 255, high = 0
     for (let dy = 0; dy < step; dy++) {
       let p = ((y + dy) * width + x) * 4
-      for (let dx = 0; dx < step; dx++, p += 4) {
-        if (p + 3 >= data.length) break
+      const end = Math.min(p + step * 4, data.byteLength - 3)
+      for (; p < end; p += 4) {
         const rgba = pixels.getInt32(p, true)
         if (rgba === opaqueWhite) {
           white++
