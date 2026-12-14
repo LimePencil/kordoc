@@ -153,6 +153,11 @@ export class WatermarkFilter {
           continue
         }
       }
+      // 성분 면적의 네 배 안에서만 바탕을 검사해 겹치는 사선의 탐색량을 제한한다.
+      if (target === "export" && !colored && w * h <= size * 4 && filledCell(data, width, step, left, top, w, h, tone)) {
+        keptShade = true
+        continue
+      }
       const checkEdgeTint = target === "export" && nearEdge && colored
       const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
       if (dense && tint === undefined) continue
@@ -185,6 +190,30 @@ export class WatermarkFilter {
     // 옅은 성분을 보존한 경우에도 이전에 검사하지 않던 짙은 사선을 새로 지우지 않는다.
     return result ?? (builtin || keptShade ? data : darkDiagonal(data, width, height, step, copy))
   }
+}
+
+/** 글자로 채움이 끊긴 표 셀은 위아래의 짙은 가로선과 안쪽의 연속된 바탕으로 구별한다. */
+function filledCell(data: Uint8Array, width: number, step: number, left: number, top: number, w: number, h: number, tone: number) {
+  const mid = Math.floor(step / 2)
+  const x0 = left * step + mid, x1 = (left + w) * step - mid
+  const y0 = top * step + mid, y1 = (top + h) * step - mid
+  const rowBelow = (y: number, limit: number) => {
+    let p = (y * width + x0) * 4
+    for (let x = x0; x < x1; x++, p += 4) {
+      if (data[p + 3] !== 255 || Math.max(data[p], data[p + 1], data[p + 2]) > limit) return false
+    }
+    return true
+  }
+  const ruled = (y: number, dir: number) => {
+    for (let i = 0; i < 2 * step; i++, y += dir) {
+      if (y < 0 || y * width * 4 >= data.length) break
+      if (rowBelow(y, tone - 24)) return true
+    }
+    return false
+  }
+  if (!ruled(y0, -1) || !ruled(y1 - 1, 1)) return false
+  for (let y = y0; y < y1; y++) if (!rowBelow(y, 237)) return false
+  return true
 }
 
 /** 중성 잉크 위에 같은 색을 덧씌운 경우 채널 차는 종이 위에서보다 크게 늘지 않는다.

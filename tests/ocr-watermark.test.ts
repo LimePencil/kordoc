@@ -250,6 +250,23 @@ describe("스캔 워터마크 전처리", () => {
     assert.deepEqual([...out.slice(pos(34, 166), pos(35, 166))], [56, 56, 56, 255])
   })
 
+  it("보정 PNG에서 글자로 끊긴 회색 표 머리글을 보존하고 같은 표의 사선은 밝힌다", () => {
+    const data = sheet()
+    for (const top of [120, 240]) {
+      for (let x = 120; x < 360; x++) {
+        for (const y of [top, top + 35]) data.set([64, 64, 64], pos(x, y))
+        if (top !== 120) continue
+        for (let y = top + 1; y < top + 35; y++) {
+          const v = x % 12 < 5 && y > top + 3 && y < top + 32 ? 32 : 220
+          data.set([v, v, v], pos(x, y))
+        }
+      }
+    }
+    const out = new WatermarkFilter().apply(data, side, side, "export")
+    assert.ok(out.subarray(pos(0, 120), pos(0, 156)).every((v, i) => v === data[pos(0, 120) + i]))
+    assert.equal(out[pos(190, 263)], 255)
+  })
+
   it("연한 표 선·직사각형 채움에는 원본을 돌려준다", () => {
     const data = sheet([], 0)
     for (let y = 40; y < 570; y++) for (let x = 40; x < 550; x++) {
