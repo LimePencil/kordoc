@@ -211,7 +211,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // A selected page alone cannot establish the existing three-page repetition rule.
     // Read only nearby text margins; context never enters output, OCR, counts or progress.
     const headerContext: IRBlock[] = []
-    const watermarks = new Map<number, string>()
+    const watermarks = new Map<number, IRBlock>()
     if (pageFilter && options?.removeHeaderFooter !== false && pageFilter.size < effectivePageCount) {
       for (const number of selectionContextPages(pageFilter, effectivePageCount)) {
         try {
@@ -303,7 +303,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           const marks = normalizeItems(body.filter(it => it.watermark))
           const { visible } = filterHiddenText(marks, pageW, pageH, viewX1, viewY1)
           const label = visible.map(it => it.text).join(" ").trim()
-          if (label) watermarks.set(i, escapeLiteralTags(escapeLiteralDollar(label)))
+          if (label) watermarks.set(i, { type: "paragraph", pageNumber: i, text: escapeLiteralTags(escapeLiteralDollar(label)) })
           body = body.filter(it => !it.watermark)
         }
         const items = normalizeItems(body)
@@ -728,9 +728,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       const body = blocks.slice()
       blocks.length = 0
       let at = 0
-      for (const [pageNumber, text] of watermarks) {
+      for (const [pageNumber, mark] of watermarks) {
         while (at < body.length && (body[at].pageNumber ?? 0) < pageNumber) blocks.push(body[at++])
-        blocks.push({ type: "paragraph", text, pageNumber })
+        blocks.push(mark)
       }
       while (at < body.length) blocks.push(body[at++])
     }
@@ -755,7 +755,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     if (options?.removeHeaderFooter !== false) outBlocks = outBlocks.filter(b => {
       if (b.type !== "paragraph" || !/^\s*\d{1,4}\s*$/.test(b.text ?? "")) return true
       const h = pageHeights.get(b.pageNumber ?? 0)
-      if (!b.bbox || !h) return false
+      if (!b.bbox || !h) return watermarks.get(b.pageNumber ?? 0) === b
       return b.bbox.y > h * 0.1 && b.bbox.y + b.bbox.height < h * 0.9
     })
     joinLatinCellWraps(outBlocks)

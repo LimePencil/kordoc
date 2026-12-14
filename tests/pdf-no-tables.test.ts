@@ -152,6 +152,13 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     await verify(watermark + body)
   })
 
+  it("숫자 워터마크만 남은 쪽에서 같은 숫자의 쪽번호만 거른다", async () => {
+    const footer = "BT /F1 10 Tf 290 20 Td (2026) Tj ET\n"
+    const doc = await read(watermark.replace("DRAFT", "2026") + footer)
+    assert.equal(doc.markdown, "2026")
+    assert.deepEqual(doc.pages?.map(p => p.markdown), ["2026"])
+  })
+
   for (const [position, matrix] of [
     ["오른쪽 위 모서리", "0.354 -0.354 0.354 0.354 520 770"],
     ["왼쪽 여백 세로", "0 1 -1 0 28 520"],
