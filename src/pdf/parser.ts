@@ -58,7 +58,7 @@ import { turnItems, turnRect } from "./page-rotation.js"
 import { fieldsWithoutAppearance } from "./form-values.js"
 import { dropPageNumberLines } from "./page-number-lines.js"
 import { collectPdfOutline } from "./outline.js"
-import { sanitizeBlockControlChars, cleanPdfText, splitSingleCellTables, joinLatinCellWraps } from "./text-clean.js"
+import { sanitizeBlockControlChars, cleanPdfText, splitSingleCellTables, joinLatinCellWraps, DASHED_PAGE_NUMBER } from "./text-clean.js"
 import { applyLinkAnnotations, mergeLinkRuns } from "./links.js"
 import { applyFormulaOcr } from "./formula-ocr.js"
 import { handwritingFallbackModels, ocrModelsCached, resolveOcrModels } from "../ocr/models.js"
@@ -872,15 +872,35 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     }
 
     // blocksToMarkdown로 통일 — 헤딩 마크다운 반영 (HWP5/HWPX와 일관성)
-    const finishMarkdown = (bs: IRBlock[]): string => mergeLinkRuns(cleanPdfText(blocksToMarkdown(bs, { tableFormat: options?.tableFormat }), { keepLoneNumbers: true, keepPageNumbers: options?.removeHeaderFooter === false }))
+    // 줄표로 감싼 숫자 워터마크가 있는 곳에서만 렌더를 나눈다. 글이 같은 쪽번호와 구분하려면 블록이 필요하다.
+    const numbered = new Set<IRBlock>()
+    if (options?.removeHeaderFooter !== false) {
+      for (const mark of watermarks.values()) if (mark.text?.search(DASHED_PAGE_NUMBER) === 0) numbered.add(mark)
+    }
+    const render = (bs: IRBlock[]) => mergeLinkRuns(cleanPdfText(blocksToMarkdown(bs, { tableFormat: options?.tableFormat }), {
+      keepLoneNumbers: true, keepPageNumbers: options?.removeHeaderFooter === false, keepFirstPageNumber: numbered.has(bs[0]),
+    }))
     // gfm 표 id 는 반환 blocks(IR) 순서로 먼저 — 마크다운용 outBlocks 는 같은 표 객체를 공유하므로 청크·쪽 렌더와 id 가 맞는다
     if (options?.tableFormat === "gfm") assignTableIds(blocks)
-    let markdown = finishMarkdown(outBlocks)
+    const parts: string[] = []
+    let start = 0
+    if (numbered.size) for (let i = 1; i < outBlocks.length; i++) {
+      if (!numbered.has(outBlocks[i])) continue
+      parts.push(render(outBlocks.slice(start, i)))
+      start = i
+    }
+    const markdown = start ? [...parts, render(outBlocks.slice(start))].filter(Boolean).join("\n\n") : render(outBlocks)
     const outline = collectPdfOutline(outBlocks)
 
     return {
       markdown,
-      pages: blocksToPages(splitPageTables(splitPageBreakWraps(outBlocks)), finishMarkdown),
+      pages: blocksToPages(splitPageTables(splitPageBreakWraps(outBlocks)), bs => {
+        // 이은 표·문단을 쪽별로 나누며 앞으로 온 조각보다 워터마크를 먼저 둔다.
+        const mark = watermarks.get(bs[0].pageNumber ?? 0)
+        const i = mark ? bs.indexOf(mark) : -1
+        if (i > 0) bs.unshift(bs.splice(i, 1)[0])
+        return render(bs)
+      }),
       blocks,
       metadata,
       outline: outline.length > 0 ? outline : undefined,

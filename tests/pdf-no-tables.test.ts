@@ -196,6 +196,23 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     assert.equal((await read(numbered("2026"))).markdown, "2026\n\n2026")
   })
 
+  it("줄표로 감싼 숫자는 같은 쪽번호와 구분해 워터마크만 남긴다", async () => {
+    const doc = await read(watermark.replace("DRAFT", "- 12 -") +
+      "BT /F1 10 Tf 50 510 Td (Body text.) Tj ET\nBT /F1 10 Tf 290 20 Td (- 12 -) Tj ET\n")
+    assert.deepEqual(doc.blocks.map(b => b.text), ["- 12 -", "Body text.", "- 12 -"])
+    assert.equal(doc.markdown, "- 12 -\n\nBody text.")
+    assert.equal(doc.pages?.[0].markdown, doc.markdown)
+  })
+
+  it("스캔 첫 줄에서 찾은 숫자 워터마크도 같은 문단 끝의 쪽번호와 구분한다", async () => {
+    const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
+    const doc = await parsePdfDocument(buildSyntheticPdf(scan + watermark.replace("DRAFT", "- 12 -")), {
+      ocrWatermark: true, ocr: async () => "- 12 -\nScanned body.\n- 12 -",
+    })
+    assert.equal(doc.markdown, "- 12 -\nScanned body.")
+    assert.equal(doc.pages?.[0].markdown, doc.markdown)
+  })
+
   it("본문을 가로지르는 반투명 대각선 문구는 OCR 설정과 무관하게 표와 분리한다", async () => {
     const clean = await read(body)
     const mark = untagged("DRAFT")
