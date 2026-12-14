@@ -83,9 +83,14 @@ export class WatermarkFilter {
         if (!column) continue
       }
       const colored = colorSum > 24 * size
+      const margin = Math.min(left, top, cols - right - 1, rows - bottom - 1)
+      const nearEdge = margin < Math.min(rows, cols) * 0.1
+      // 촬영한 종이 가장자리의 그림자는 약간의 색을 띠고 균일한 격자가 드물다.
+      if (!column && nearEdge && colorSum > 0 && cores * 10 < size) continue
       // 긴 영수증은 쪽 높이로 위아래 여백을 잰다. 끝에만 있는 회색 획은 균일한 격자가
       // 절반 이상일 때 내장 OCR에서만 보정한다. 여백 문구와 반복 획은 별도 근거가 있다.
       const atPageEnd = Math.min(bottom + 1, rows - top) <= rows * 0.1
+      if (!column && colored && atPageEnd && rules && overlapsColorBand(rules, colors, cols, left, top, w, h)) continue
       const isolated = !column && repeated < size * 0.6
       if (isolated) {
         if (!cores && (!colored || tone >= 210)) continue
@@ -104,11 +109,10 @@ export class WatermarkFilter {
         }
         const pale = sum >= PALE_TONE * size
         // 직선을 가르고 남은 용지 끝의 그림자는 격자 끝에서 떨어져 있을 수도 있다.
-        const margin = Math.min(left, top, cols - right - 1, rows - bottom - 1)
         if (pale && isolated && count - size > shadeLimit / 2) continue
         // 긴 영수증은 옅은 음영의 넓이를 짧은 변 기준으로 잰다. 여백의 얼룩도 세로 문구처럼 모일 수 있다.
         if (pale && repeated < size * 0.6 && paleTiles - size > Math.min(rows, cols) ** 2 * 0.07) continue
-        if (pale && !column && (atPageEnd || margin < Math.min(rows, cols) * 0.1)) continue
+        if (pale && !column && (atPageEnd || nearEdge)) continue
         if ((weak || pale || w > 6 * h) && peak * 3 < size * 2) continue
       }
       const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
@@ -203,6 +207,18 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
     }
   }
   return { tones, colors, solid, count, white, paleTiles }
+}
+
+/** 머리말·꼬리말에서 색 띠를 직선으로 분리하고 남은 로고 조각을 보호한다. 보정 범위처럼 한 칸 더 본다. */
+function overlapsColorBand(rules: Uint8Array, colors: Uint8Array, cols: number, left: number, top: number, w: number, h: number) {
+  const right = Math.min(cols, left + w + 1), bottom = Math.min(rules.length / cols, top + h + 1)
+  for (let y = Math.max(0, top - 1); y < bottom; y++) {
+    for (let x = Math.max(0, left - 1); x < right; x++) {
+      const i = y * cols + x
+      if (rules[i] && colors[i] > 24) return true
+    }
+  }
+  return false
 }
 
 /** 작은 빈 사각형과 같은 높이로 이어지는 가로 글줄은 반복되더라도 보호한다. */

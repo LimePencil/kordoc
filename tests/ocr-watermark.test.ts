@@ -382,3 +382,52 @@ it("균일한 속이 없는 유색 망점과 농도가 들쭉날쭉한 작은 �
     }
   }
 })
+
+it("사진 가장자리의 불규칙한 색 번짐은 보존하고 균일한 획과 본문의 유색 사선은 보정한다", () => {
+  const data = sheet([], 0)
+  const stripe = (left: number, top: number, uneven: boolean, color = 46) => {
+    for (let x = 0; x < 96; x++) for (let y = 0; y < 12; y++) {
+      const v = 176 + (uneven && x >= 6 ? (x + y) % 2 * 9 + Math.floor(x / 12) : 0)
+      data.set([v + color, v, v], pos(left + x, top + Math.floor(x / 3) + y))
+    }
+  }
+  for (const x of [12, 240, 492]) for (const y of [12, 540]) stripe(x, y, true)
+  stripe(0, 180, true, 12)
+  for (const target of ["builtin", "provider", "export"] as const) {
+    const filter = new WatermarkFilter()
+    for (let page = 0; page < 2; page++) assert.ok(filter.apply(data, side, side, target) === data)
+  }
+  stripe(12, 78, false)
+  stripe(240, 360, true)
+  const out = new WatermarkFilter().apply(data, side, side)
+  assert.equal(out[pos(36, 24) + 1], data[pos(36, 24) + 1])
+  assert.ok(out[pos(36, 90) + 1] > data[pos(36, 90) + 1])
+  assert.ok(out[pos(264, 372) + 1] > data[pos(264, 372) + 1])
+})
+
+it("머리말의 색 띠와 겹친 로고는 보존하고 회색 선에 붙거나 본문에 있는 유색 획은 보정한다", () => {
+  const data = sheet([], 0)
+  const badge = (left: number, top: number, band: number[], inset = false) => {
+    for (let x = inset ? 54 : 0; x < 144; x++) for (let y = 0; y < 6; y++) {
+      data.set(band, pos(left + x, top + y + (inset ? 9 : 0)))
+    }
+    for (let x = 0; x < 96; x++) for (let y = 0; y < 12; y++) {
+      data.set([246, 165, 165], pos(left + x, top + 6 + Math.floor(x / 3) + y))
+    }
+  }
+  badge(360, 6, [221, 243, 255])
+  badge(72, 6, [221, 221, 221])
+  // 로고의 격자와 직접 닿지 않아도 그 안에 색 띠가 남은 경우.
+  badge(216, 6, [221, 243, 255], true)
+  badge(360, 318, [221, 243, 255])
+  for (const target of ["builtin", "provider", "export"] as const) {
+    const filter = new WatermarkFilter()
+    for (let page = 0; page < 2; page++) {
+      const out = filter.apply(data, side, side, target)
+      assert.equal(out[pos(384, 24) + 1], 165)
+      assert.equal(out[pos(240, 24) + 1], 165)
+      assert.equal(out[pos(96, 24) + 1], 255)
+      assert.equal(out[pos(384, 336) + 1], 255)
+    }
+  }
+})
