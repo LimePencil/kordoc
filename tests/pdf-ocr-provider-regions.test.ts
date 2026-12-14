@@ -97,6 +97,7 @@ describe("OcrProvider: 텍스트층 쪽의 그림 영역 (#225)", () => {
     assert.ok(r.success)
     assert.ok((r.success ? r.markdown : "").includes("The body text layer on this page is intact."))
     assert.ok(r.warnings?.some(w => w.code === "OCR_FAILED"), JSON.stringify(r.warnings))
+    assert.ok(!r.warnings?.some(w => w.code === "OCR_APPLIED"), JSON.stringify(r.warnings))
   })
 
   it("ocr: false 면 프로바이더 경로가 없다 — 그림 영역은 고르지 않는다", async (t) => {
@@ -106,6 +107,28 @@ describe("OcrProvider: 텍스트층 쪽의 그림 영역 (#225)", () => {
     assert.ok(r.success)
     assert.ok(!r.warnings?.some(w => w.code === "OCR_APPLIED"))
   })
+})
+
+function taggedScan(jpeg: Buffer, label: string): ArrayBuffer {
+  const scan = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`
+  const mark = `/Artifact << /Subtype /Watermark >> BDC q 0.8 g BT /F1 48 Tf 180 410 Td (${label}) Tj ET Q EMC`
+  return onePagePdf(`${scan}\n${mark}`, jpeg, 120, 170)
+}
+
+it("스캔 쪽을 읽지 못하면 워터마크와 원본 그림을 남기고 OCR 적용으로 세지 않는다", async t => {
+  const jpeg = await chartJpeg(120, 170)
+  if (!jpeg) { t.skip("sharp 미설치"); return }
+  const pdf = taggedScan(jpeg, "DRAFT")
+  const off = await parse(pdf, { ocr: false })
+  const empty = await parse(pdf, { ocr: async () => " ", ocrWatermark: true })
+  assert.ok(off.success && empty.success)
+  assert.equal(off.markdown, "DRAFT\n\n![image](image_001.png)")
+  assert.equal(empty.markdown, off.markdown)
+  assert.deepEqual(empty.images, off.images)
+  assert.ok(empty.warnings?.some(w => w.code === "OCR_FAILED"))
+  assert.ok(!empty.warnings?.some(w => w.code === "OCR_APPLIED"), JSON.stringify(empty.warnings))
+  assert.ok(empty.warnings?.some(w => w.code === "NEEDS_OCR"))
+  assert.ok(!empty.pageQuality?.[0].ocrApplied)
 })
 
 async function tableChartPdfOrNull(): Promise<ArrayBuffer | null> {

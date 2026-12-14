@@ -538,6 +538,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
                 // 텍스트층 글자가 멀쩡히 있는 쪽(글자가 적어 low_text 나 이미지 기반 문서로 잡혔다)은 OCR 이 더 많이 읽었을 때만 바꾼다.
                 // 종전엔 1쪽 "Hello" PDF 가 기본 parse 에서 OCR 이 읽은 "H" 로 바뀌었다
                 if (options?.ocr !== "force" && pq && textLayerUsable(pq) && nonSpaceChars(obs) <= pq.textChars) { textKept.add(p); continue }
+                if (!obs.length) continue
                 replacePages.add(p)
                 ocrDone.add(p)
                 continue
@@ -557,7 +558,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
               pushAll(blocks, merged)
             }
             for (const pq of pageQuality) if (ocrDone.has(pq.page)) pq.ocrApplied = true
-            warnings.push({
+            if (ocrDone.size) warnings.push({
               message: `${ocrDone.size}개 페이지에 OCR 적용 (${mode === "builtin" ? "내장 PP-OCRv5" : "사용자 프로바이더"})`,
               code: "OCR_APPLIED",
             })
