@@ -497,6 +497,29 @@ it("사진 가장자리의 불규칙한 색 번짐은 보존하고 균일한 획
   assert.ok(out[pos(264, 372) + 1] > data[pos(264, 372) + 1])
 })
 
+it("휘어진 종이 끝의 회색·유색 그림자는 보존하고 반대편에서 잘린 사선은 보정한다", () => {
+  for (const cast of [0, 48]) {
+    const data = sheet([], 0)
+    for (let y = 0; y < side; y++) {
+      const edge = 18 + 16 * Math.sin(y * Math.PI / 60)
+      for (let x = 0; x < edge + 36; x++) {
+        const shade = 1 - (x - edge) / 36
+        const v = Math.round(255 - 58 * shade)
+        data.set(x < edge ? [68, 88, 104] : [v, v, v + Math.round(cast * shade)], pos(x, y))
+      }
+    }
+    const targets = ["provider", "export"] as const
+    for (const target of targets) assert.ok(new WatermarkFilter().apply(data, side, side, target) === data)
+    for (let x = 0; x < 96; x++) for (let y = 0; y < 12; y++) {
+      data.set([246, 165, 165], pos(side - 1 - x, 120 + Math.floor(x / 3) + y))
+    }
+    for (const target of targets) {
+      const out = new WatermarkFilter().apply(data, side, side, target)
+      assert.equal(out[pos(side - 25, 132) + 1], 255)
+    }
+  }
+})
+
 it("머리말의 색 띠와 겹친 로고는 보존하고 회색 선에 붙거나 본문에 있는 유색 획은 보정한다", () => {
   const data = sheet([], 0)
   const badge = (left: number, top: number, band: number[], inset = false) => {

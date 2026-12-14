@@ -108,7 +108,8 @@ export class WatermarkFilter {
       }
       const colored = colorSum > 24 * size
       const margin = Math.min(left, top, cols - right - 1, rows - bottom - 1)
-      const nearEdge = margin < Math.min(rows, cols) * 0.1
+      const edge = Math.min(rows, cols) * 0.1
+      const nearEdge = margin < edge
       // 촬영한 종이 가장자리의 그림자는 약간의 색을 띠고 균일한 격자가 드물다.
       if (!column && nearEdge && colorSum > 0 && cores * 10 < size) continue
       // 긴 영수증은 쪽 높이로 위아래 여백을 잰다. 끝에만 있는 회색 획은 균일한 격자가
@@ -119,6 +120,7 @@ export class WatermarkFilter {
       if (isolated) {
         if (!cores && (!colored || tone >= 210)) continue
         if (!colored && atPageEnd && (!builtin || cores * 2 < size)) continue
+        if (!builtin && nearEdge && edgeShadow(data, width, step, cols, tones, left, top, w, h, edge)) continue
       }
       // 스캔지의 옅은 음영과 번진 가로선은 넓은 획처럼 이어져도 격자마다 농도가 다르다.
       // 종이와 대비가 작거나 가로로 긴 회색 성분은 같은 농도의 격자가 충분할 때만 쓴다.
@@ -290,6 +292,28 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
   }
   const cast = allowCast && white < minWhite && white + paper >= minWhite && Math.max(...tints) >= n * MIN_TINT_SHARE
   return { tones, colors, solid, count, white, cast, paleTiles, tints }
+}
+
+/** 종이 끝의 완만한 그림자는 직선을 분리하면 균일한 획처럼 남는다. 잘린 사선과 구분하려고
+ * 성분의 바깥 변 가운데에서 사진 끝까지, 거기서 변 길이의 절반만큼 성분 밖까지 음영을 확인한다. */
+function edgeShadow(data: Uint8Array, width: number, step: number, cols: number, tones: Uint8Array,
+  left: number, top: number, w: number, h: number, edge: number) {
+  const rows = tones.length / cols, mid = Math.floor(step / 2)
+  const shaded = (x: number, y: number) => {
+    if (x < 0 || x >= cols || y < 0 || y >= rows) return false
+    const p = ((y * step + mid) * width + x * step + mid) * 4
+    return data[p + 3] === 255 && Math.min(data[p], data[p + 1], data[p + 2]) <= 237
+  }
+  const reaches = (x: number, y: number, dx: number, dy: number) =>
+    Math.abs(dx) + Math.abs(dy) < edge && ((!dx && !dy) || tones[(y + dy) * cols + x + dx]) &&
+    shaded(x, y) && shaded(x + Math.trunc(dx / 2), y + Math.trunc(dy / 2))
+  const halfW = Math.floor(w / 2), halfH = Math.floor(h / 2)
+  const vertical = (x: number, dx: number) => reaches(x, top + halfH, dx, 0) &&
+    (shaded(x, top - halfH) || shaded(x, top + h - 1 + halfH))
+  const horizontal = (y: number, dy: number) => reaches(left + halfW, y, 0, dy) &&
+    (shaded(left - halfW, y) || shaded(left + w - 1 + halfW, y))
+  return vertical(0, left) || vertical(cols - 1, left + w - cols) ||
+    horizontal(0, top) || horizontal(rows - 1, top + h - rows)
 }
 
 /** 머리말·꼬리말에서 색 띠를 직선으로 분리하고 남은 로고 조각을 보호한다. 보정 범위처럼 한 칸 더 본다. */
