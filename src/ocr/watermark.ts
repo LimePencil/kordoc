@@ -16,14 +16,25 @@ export class WatermarkFilter {
     const step = Math.max(3, Math.round(side / 440))
     const cols = Math.floor(width / step), rows = Math.floor(height / step)
     const n = cols * rows
-    const prior = prev?.width === width && prev.height === height ? prev.tones : undefined
     const { tones, colors, solid, count, white } = sampleTiles(data, width, step, cols, n)
-    // 사진·넓은 음영 면은 건드리지 않는다.
-    if (white < width * height * 0.62 || count < 24 || count > n * 0.14) return data
+    if (white < width * height * 0.62 || count < 24) return data
+    // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
+    // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
+    const dense = count > n * 0.14
+    if (dense) {
+      if (engine === "provider" || count > n * 0.2) return data
+      let coloredCount = 0
+      for (let i = 0; i < n; i++) {
+        if (colors[i] > 24 && 255 - tones[i] - colors[i] < 18) coloredCount++
+        else tones[i] = 0
+      }
+      if (coloredCount > Math.min(cols, rows) ** 2 * 0.06 || count - coloredCount > n * 0.14) return data
+    }
 
     // 차트 축·표 선이 대각선과 닿으면 하나의 큰 성분으로 합쳐진다. 묶기 전에 긴 직선을 분리한다.
+    const prior = !dense && prev?.width === width && prev.height === height ? prev.tones : undefined
     const rules = straightRules(tones, cols, rows)
-    this.previous = { width, height, tones }
+    if (!dense) this.previous = { width, height, tones }
     const seen = new Uint8Array(n), queue = new Int32Array(count)
     const histogram = new Uint32Array(256)
     let result: Uint8Array | undefined
@@ -89,6 +100,8 @@ export class WatermarkFilter {
         if (pale && !column && (atPageEnd || margin < Math.min(rows, cols) * 0.1)) continue
         if ((pale || w > 6 * h) && peak * 3 < size * 2) continue
       }
+      const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
+      if (dense && tint === undefined) continue
       result ??= new Uint8Array(data)
       for (const i of column ?? queue.subarray(0, size)) {
         const x = (i % cols) * step, y = Math.floor(i / cols) * step
@@ -105,6 +118,7 @@ export class WatermarkFilter {
             // 맞을 때만 어두운 픽셀까지 역보정한다. 무채색 잉크와 다른 색 글자는 보호한다.
             const chroma = high - low
             const tinted = colored && chroma > 24 && Math.abs(255 - bg - chroma) < 18
+            if (tint !== undefined && (!tinted || !sameTint(data, p, tint))) continue
             if (!tinted && low < bg - 20) continue
             const v = !tinted && chroma > 24 ? high : Math.min(255, Math.round(low * 255 / bg))
             result[p] = result[p + 1] = result[p + 2] = v
@@ -113,6 +127,36 @@ export class WatermarkFilter {
       }
     }
     return result ?? data
+  }
+}
+
+/** 무채색 종이와 잉크에 같은 색을 덧씌우면 세 채널의 밝기 변화량이 같다. */
+function sameTint(data: Uint8Array, p: number, q: number): boolean {
+  const r = data[p] - data[q], g = data[p + 1] - data[q + 1], b = data[p + 2] - data[q + 2]
+  return Math.max(r, g, b) - Math.min(r, g, b) <= 14
+}
+
+/** 잉크 양쪽의 종이까지 같은 색을 띠어야 한다. 두 색 면의 경계나 한 점의 잡음은 제외한다. */
+function overprint(data: Uint8Array, width: number, height: number, step: number, cols: number, tiles: Int32Array) {
+  const mid = Math.floor(step / 2)
+  let first: number | undefined
+  for (const i of tiles) {
+    const x = i % cols * step, y = Math.floor(i / cols) * step
+    const p = ((y + mid) * width + x + mid) * 4
+    const low = Math.min(data[p], data[p + 1], data[p + 2])
+    if (low < 145 || Math.max(data[p], data[p + 1], data[p + 2]) - low <= 24 || data[p + 3] !== 255) continue
+    for (let dy = Math.max(0, y - step); dy < Math.min(height, y + step * 2); dy++) {
+      for (let dx = Math.max(0, x - step); dx < Math.min(width, x + step * 2); dx++) {
+        const q = (dy * width + dx) * 4
+        if (data[q + 3] !== 255 || Math.min(data[q], data[q + 1], data[q + 2]) >= 145 || !sameTint(data, p, q)) continue
+        const rx = 2 * dx - x - mid, ry = 2 * dy - y - mid
+        if (rx < 0 || rx >= width || ry < 0 || ry >= height) continue
+        const r = (ry * width + rx) * 4
+        if (data[r + 3] !== 255 || Math.min(data[r], data[r + 1], data[r + 2]) < 145 || !sameTint(data, p, r)) continue
+        if (first === undefined) first = q
+        else if (first !== q && sameTint(data, first, q)) return first
+      }
+    }
   }
 }
 

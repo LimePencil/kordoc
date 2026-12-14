@@ -285,3 +285,36 @@ it("긴 영수증 위아래의 얼룩과 옅은 음영은 보존하고 균일한
   assert.equal(provider[pos(144, 1101)], 232)
   assert.equal(provider[pos(354, 1101) + 1], 255)
 })
+
+it("음영 위의 유색 막은 종이와 잉크에 같은 색이 남을 때만 내장 OCR에서 보정한다", () => {
+  const shaded = (tint: number[]) => {
+    const data = sheet(tint)
+    for (let y = 0; y < side; y++) for (let x = 0; x < 81; x++) data.set([205, 205, 205], pos(x, y))
+    return data
+  }
+  const tint = [250, 155, 160]
+  const filter = new WatermarkFilter()
+  for (const color of [tint, [160, 155, 250], [250, 231, 231], [195, 195, 195]]) {
+    const plain = shaded(color)
+    assert.ok(filter.apply(plain, side, side) === plain)
+  }
+  const twoTone = shaded(tint)
+  for (let x = 150; x < 180; x++) {
+    for (let y = 450 - x; y < 462 - x; y++) twoTone.set([126, 34, 36], pos(x, y))
+  }
+  assert.ok(filter.apply(twoTone, side, side) === twoTone)
+  const data = shaded(tint)
+  for (let x = 196; x < 206; x++) data.set([126, 34, 36], pos(x, 255))
+  data.set([34, 36, 126], pos(200, 254))
+  const out = filter.apply(data, side, side)
+  assert.equal(out[pos(200, 251)], 255)
+  assert.ok(out[pos(200, 255)] < 100)
+  assert.equal(out[pos(200, 254)], 34)
+  assert.equal(out[pos(20, 20)], 205)
+  assert.equal(data[pos(200, 255)], 126)
+  const next = sheet(tint, 22)
+  assert.equal(filter.apply(next, side, side), next)
+  assert.equal(new WatermarkFilter().apply(data, side, side, "provider"), data)
+  for (let y = 0; y < side; y++) for (let x = 81; x < 90; x++) data.set([205, 205, 205], pos(x, y))
+  assert.equal(new WatermarkFilter().apply(data, side, side), data)
+})
