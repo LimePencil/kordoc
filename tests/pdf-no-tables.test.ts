@@ -41,14 +41,18 @@ const cellItems = (): NormItem[] => [
   ni("항목B", 110, 565, 30), ni("5678", 310, 565, 30),
 ]
 
-function buildSyntheticPdf(contentStream: string): ArrayBuffer {
+function buildSyntheticPdf(contentStream: string, form = ""): ArrayBuffer {
+  const resources = form ? "/XObject << /Mark 6 0 R >> /ExtGState << /Fade << /ca 0.25 >> >>" : ""
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> ${resources} >> /Contents 5 0 R >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     `<< /Length ${contentStream.length} >>\nstream\n${contentStream}\nendstream`,
   ]
+  if (form) {
+    objects.push(`<< /Type /XObject /Subtype /Form /BBox [0 -6 100 26] /Resources << /Font << /F1 4 0 R >> >> /Length ${form.length} >>\nstream\n${form}\nendstream`)
+  }
   let pdf = "%PDF-1.4\n"
   const offsets: number[] = []
   for (let i = 0; i < objects.length; i++) {
@@ -104,7 +108,7 @@ describe("#64 PDF 표 감지 opt-out", () => {
   })
 })
 
-// #64와 달리 표 감지는 켜 둔다. 두 입력에서 달라지는 것은 대각선 워터마크뿐이다.
+// #64와 달리 표 감지는 켜 둔다. 같은 제목과 세 행에 워터마크의 배치와 표현 방식만 바꾼다.
 describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   const rows = [["Item A", "7001 USD"], ["Item B", "7002 USD"], ["Item C", "7003 USD"]]
   const body = "BT /F1 20 Tf 50 710 Td (DRAFT bulletin) Tj ET\n" +
@@ -115,8 +119,14 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   const watermark = "/Artifact << /Type /Pagination /Subtype /Watermark >> BDC\n" +
     "q 0.85 g BT /F1 72 Tf 0.707 0.707 -0.707 0.707 170 590 Tm (DRAFT) Tj ET Q\nEMC\n"
 
-  async function readRows(stream: string) {
-    const doc = await parsePdfDocument(buildSyntheticPdf(stream), { ocr: false })
+  // 별도 Form XObject에 문구를 넣고 페이지에서 회전·확대·투명도를 지정한 경우.
+  const form = "BT /F1 24 Tf (DRAFT) Tj ET\n"
+  function placeForm(matrix: string) {
+    return `/Artifact << /Subtype /Watermark /Type /Pagination >> BDC\nq ${matrix} cm /Fade gs /Mark Do Q\nEMC\n`
+  }
+
+  async function readRows(stream: string, mark = "") {
+    const doc = await parsePdfDocument(buildSyntheticPdf(stream, mark), { ocr: false })
     assert.ok(!doc.warnings?.some(w => w.code === "OCR_APPLIED" || w.code === "PARTIAL_PARSE"))
     // 워터마크와 같은 단어가 제목에도 있으므로 일괄 삭제하면 안 된다.
     assert.ok(doc.markdown.includes("DRAFT bulletin"), doc.markdown)
@@ -132,6 +142,29 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   it("대각선 워터마크가 있어도 항목과 금액의 대응을 유지한다", async t => {
     const actual = await readRows(body + watermark)
     if (!actual) t.todo("워터마크가 표 감지를 방해해 항목 열과 금액 열이 따로 추출된다")
+    assert.deepEqual(actual, rows)
+  })
+
+  it("Form을 리소스에만 등록하고 그리지 않으면 표를 유지한다", async () => {
+    assert.deepEqual(await readRows(body, form), rows)
+  })
+
+  it("오른쪽 위 모서리의 작은 대각선 워터마크는 표를 유지한다", async () => {
+    assert.deepEqual(await readRows(body + placeForm("0.354 -0.354 0.354 0.354 520 770"), form), rows)
+  })
+
+  it("왼쪽 여백의 세로 워터마크를 표의 네 번째 행으로 추가하지 않는다", async t => {
+    const actual = await readRows(body + placeForm("0 1 -1 0 28 520"), form)
+    if (actual?.length === 4 && actual[3].length === 2 && actual[3][0] === "DRAFT" && actual[3][1] === "") {
+      assert.deepEqual(actual.slice(0, 3), rows)
+      t.todo("왼쪽 여백의 워터마크가 빈 금액 칸과 함께 표 끝에 붙는다")
+    }
+    assert.deepEqual(actual, rows)
+  })
+
+  it("표 위에 대각선으로 놓은 반투명 Form도 항목과 금액의 대응을 유지한다", async t => {
+    const actual = await readRows(body + placeForm("2.12 2.12 -2.12 2.12 170 590"), form)
+    if (!actual) t.todo("반투명 Form 워터마크가 표 감지를 방해한다")
     assert.deepEqual(actual, rows)
   })
 })
