@@ -121,6 +121,12 @@ export class WatermarkFilter {
         if (!cores && (!colored || tone >= 210)) continue
         if (!colored && atPageEnd && (!builtin || cores * 2 < size)) continue
         if (!builtin && nearEdge && edgeShadow(data, width, step, cols, tones, left, top, w, h, edge)) continue
+        // 진한 유색 활자 테두리가 번지면 글줄 높이의 옅은 격자가 생길 수 있다.
+        if (target === "export" && short && colored && tone >= PALE_TONE && cores * 10 < size &&
+            hasStrongerInk(data, width, step, cols, queue.subarray(0, size), tone)) {
+          keptShade = true
+          continue
+        }
       }
       // 스캔지의 옅은 음영과 번진 가로선은 넓은 획처럼 이어져도 격자마다 농도가 다르다.
       // 종이와 대비가 작거나 가로로 긴 회색 성분은 같은 농도의 격자가 충분할 때만 쓴다.
@@ -179,6 +185,25 @@ export class WatermarkFilter {
     // 옅은 성분을 보존한 경우에도 이전에 검사하지 않던 짙은 사선을 새로 지우지 않는다.
     return result ?? (builtin || keptShade ? data : darkDiagonal(data, width, height, step, copy))
   }
+}
+
+/** 중성 잉크 위에 같은 색을 덧씌운 경우 채널 차는 종이 위에서보다 크게 늘지 않는다.
+ * 인접한 진한 획에서 그 범위를 벗어나는 픽셀이 한 격자 분량 이상인지 본다. */
+function hasStrongerInk(data: Uint8Array, width: number, step: number, cols: number, tiles: Int32Array, tone: number) {
+  let needed = step * step
+  for (const i of tiles) {
+    const x = i % cols * step, y = Math.floor(i / cols) * step
+    for (let dy = 0; dy < step; dy++) {
+      let p = ((y + dy) * width + x) * 4
+      for (let dx = 0; dx < step; dx++, p += 4) {
+        const low = Math.min(data[p], data[p + 1], data[p + 2])
+        if (low >= 145 || data[p + 3] !== 255) continue
+        const high = Math.max(data[p], data[p + 1], data[p + 2])
+        if (high - low > 255 - tone + 24 && --needed === 0) return true
+      }
+    }
+  }
+  return false
 }
 
 /** 옅은 바탕의 일부만 격자 기준을 넘으면 불규칙한 획처럼 보인다. 경계 바깥의 과반이

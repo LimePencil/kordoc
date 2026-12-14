@@ -13,6 +13,18 @@ import { imagePdf } from "./fixtures/sdk-docs.js"
 const side = 600
 const pos = (x: number, y: number) => (y * side + x) * 4
 
+function sheetWithBleed(ink: number[], data = new Uint8Array(side * side * 4).fill(255)) {
+  const tint = [226, 236, 255]
+  for (let x = 210; x < 348; x += 6) {
+    for (let y = 60; y < 84; y++) {
+      data.set(tint, pos(x, y))
+      data.set(ink, pos(x + 1, y))
+      data.set(tint, pos(x + 2, y))
+    }
+  }
+  return data
+}
+
 function sheet(tint = [196, 196, 196], length = 200) {
   const data = new Uint8Array(side * side * 4).fill(255)
   for (let x = 150; x < 150 + length; x++) {
@@ -145,6 +157,13 @@ describe("어두운 사선 워터마크", () => {
       }
       assert.ok(after < before / 4, `${mode}: ${before} → ${after}`)
     }
+  })
+
+  it("고른 격자가 없는 인쇄 번짐은 짙은 사선 검사를 막지 않는다", () => {
+    const data = sheetWithBleed([26, 46, 145], scan("letters"))
+    const out = new WatermarkFilter().apply(data, side, side, "export")
+    assert.ok(out.some((v, i) => data[i] === 127 && v > 127))
+    assert.equal(out[pos(240, 72)], 226)
   })
 
   it("원래 읽던 글자가 달라질 수 있는 내장 OCR은 짙은 사선에 손대지 않는다", () => {
@@ -364,6 +383,18 @@ it("번진 가로선과 농도가 고르지 않은 옅은 스캔 음영은 그�
   }
   const faint = sheet([232, 232, 232])
   assert.ok(new WatermarkFilter().apply(faint, side, side) !== faint)
+})
+
+it("옅은 유색 테두리 안쪽의 짙은 잉크와 중성 잉크 위의 표시를 구별한다", () => {
+  const blue = sheetWithBleed([26, 46, 145])
+  const gray = sheetWithBleed([40, 40, 40])
+  // 고른 격자가 하나라도 있어야 옅은 색 후보가 된다.
+  for (const data of [blue, gray]) for (let y = 60; y < 63; y++) data.set([226, 236, 255], pos(211, y))
+  const output = (data: Uint8Array) => new WatermarkFilter().apply(data, side, side, "export")
+  assert.ok(output(blue) === blue)
+  const reduced = output(gray)
+  assert.equal(reduced[pos(240, 72)], 255)
+  assert.equal(reduced[pos(241, 72)], 40)
 })
 
 it("옅은 종이의 망점은 보존하고 흰 종이의 번진 사선은 내보낼 때 밝힌다", () => {
