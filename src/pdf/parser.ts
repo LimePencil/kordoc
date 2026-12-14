@@ -250,13 +250,14 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // Read only nearby text margins; context never enters output, OCR, counts or progress.
     const headerContext: IRBlock[] = []
     const watermarks = new Map<number, IRBlock>()
+    const diagonals = effectivePageCount > 1 ? new Map<number, string>() : undefined
     const markedTextPages = new Set<number>()
     let markCharsForDetection = 0
     const markOnlyScans = options?.ocrWatermark && typeof options.ocr === "function" ? new Set<number>() : undefined
     if (pageFilter && options?.removeHeaderFooter !== false && pageFilter.size < effectivePageCount) {
       for (const number of selectionContextPages(pageFilter, effectivePageCount)) {
         try {
-          const content = hayroTextPage(doc, number)
+          const content = hayroTextPage(doc, number, pageFilter.has(number + 1) ? diagonals : undefined)
           const { turn } = content
           const view = turn ? [0, 0, turn.width, turn.height] : content.view
           if (turn) turnItems(content.items, turn)
@@ -280,7 +281,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       // 수십 초) 통째로 막아 같은 프로세스의 다른 요청·헬스체크가 응답하지 못한다
       if (Date.now() - lastYield >= YIELD_EVERY_MS) { await yieldToEventLoop(); lastYield = Date.now() }
       try {
-        const page = hayroTextPage(doc, i)
+        const page = hayroTextPage(doc, i, diagonals)
         if (page.cut) warnings.push({ page: i, message: `페이지 ${i} 해석이 일 상한(연산자·폼 그리기·계획 크기)에 닿아 뒷부분을 읽지 않았습니다`, code: "PARTIAL_PARSE" })
         if (page.unread) unreadPages.push(i)
         if (page.emptyContent) emptyPages.push(i)
@@ -298,6 +299,13 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const rawItems = page.items
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
+        let checkedLinks: ReturnType<typeof pdfLinkAnnotations> | undefined
+        if (page.repeatedLabel !== undefined) {
+          try {
+            checkedLinks = pdfLinkAnnotations(doc, i - 1)
+            if (!checkedLinks.length) rawItems[page.repeatedLabel].watermark = "inferred"
+          } catch { checkedLinks = [] }
+        }
         const fullScan = page.scanLabel && hasFullPageImage(rawOps, view)
         if (fullScan && page.scanLabel) {
           for (let j = page.scanLabel.first; j <= page.scanLabel.last; j++) rawItems[j].watermark = true
@@ -403,7 +411,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
 
         // 링크 어노테이션(/Annots /URI) → [text](url) 래핑 — 실패해도 텍스트 파싱 진행
         try {
-          const links = pdfLinkAnnotations(doc, i - 1)
+          const links = checkedLinks ?? pdfLinkAnnotations(doc, i - 1)
           applyLinkAnnotations(visible, turn ? links.map(l => l.rect ? { ...l, rect: turnRect(l.rect, turn) } : l) : links)
         } catch { /* 어노테이션 파싱 실패 무시 */ }
 
