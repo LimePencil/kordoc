@@ -59,7 +59,7 @@ export class WatermarkFilter {
     if (!dense && !paleOnly) this.previous = { width, height, tones }
     const channel = tints.indexOf(Math.max(...tints))
     if (target === "export" && !dense && tints[channel] >= n * MIN_TINT_SHARE) {
-      const reduced = paleDiagonals(data, width, step, cols, tones, colors, channel, copy)
+      const reduced = paleDiagonals(data, width, step, cols, tones, colors, channel, copy, cast)
       if (reduced) return reduced
     }
     if (paleOnly) return data
@@ -420,7 +420,7 @@ function straightRules(tones: Uint8Array, cols: number, rows: number): Uint8Arra
 
 /** JPEG로 번진 옅은 색은 회색의 최빈 농도 대신 같은 쪽에서 반복된 사선을 확인한다. */
 function paleDiagonals(data: Uint8Array, width: number, step: number, cols: number,
-  tones: Uint8Array, colors: Uint8Array, channel: number, copy: CopyPixels) {
+  tones: Uint8Array, colors: Uint8Array, channel: number, copy: CopyPixels, cast: boolean) {
   const rows = tones.length / cols
   const bin = Math.ceil(Math.min(cols, rows) * 0.045)
   const rising = new Uint32Array(Math.ceil((cols + rows) / bin))
@@ -476,16 +476,18 @@ function paleDiagonals(data: Uint8Array, width: number, step: number, cols: numb
       split++
     } else starts[line] = y + 1
   }
-  if (covered < Math.min(cols, rows) / 2 || split * 3 < covered) return
+  const side = Math.min(cols, rows)
+  if (covered < side / 2 || split * 3 < covered) return
   // 압축으로 끊겨 보이는 표 선·점선을 거르기 위해 잉크 위의 색까지 확인한다.
   if (overprint(data, width, rows * step, step, cols, hits.subarray(0, used)) === undefined) return
 
   // 두 칸 이하의 망점이나 끊기지 않은 긴 괘선은 일반 성분 보정에서도 다시 지우지 않는다.
   if (longest < 3 || longest >= ruleLength(cols, rows)) return data
   // 이웃끼리는 끊겼는데 일정 간격으로 밀면 겹치는 도형은 짙은 회색 사선과 같은 기준으로 거른다.
-  const required = used * 0.6
+  const share = 0.6, required = used * share
+  // 색지에서 대부분의 횡단선이 갈라진 무늬는 폭이 좁거나 획이 끊기면 평행 점선일 수 있다.
+  if (cast && split >= covered * share && (covered < side || joined * 2 < used)) return data
   if (joined < required) {
-    const side = Math.min(cols, rows)
     for (let d = Math.max(4, Math.round(side * 0.03)); d < side * 0.23; d++) {
       const shift = d * along
       let same = 0
@@ -493,7 +495,8 @@ function paleDiagonals(data: Uint8Array, width: number, step: number, cols: numb
         const i = hits[j], x = i % cols
         if ((up ? x : cols - 1 - x) >= d && tiles[i + shift]) same++
       }
-      if (same >= required) return data
+      // 압축으로 색이 빠진 색지는 이웃과 주기 이동의 겹침 중 주기가 우세할 때도 보호한다.
+      if (same >= required || (cast && same >= (same + joined) * share)) return data
     }
   }
   let out: Uint8Array | undefined

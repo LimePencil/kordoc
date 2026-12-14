@@ -570,7 +570,7 @@ it("내보내기는 첫 보정 때만 복사하고 홀수 크기와 원본 뷰�
 })
 
 
-function paleLines(offsets: number[], channel?: number, kind: "mark" | "horizontal" | "dashes" | "rails" | "rings" | "dots" = "mark") {
+function paleLines(offsets: number[], channel?: number, kind: "mark" | "horizontal" | "dashes" | "rails" | "bars" | "rings" | "dots" = "mark") {
   const data = new Uint8Array(side * side * 4).fill(255)
   // 잉크 위에서도 종이 위와 같은 채널 차가 나도록 연한 색을 입힌다.
   if (channel !== undefined) for (let y = 0; y < side; y += 31) {
@@ -584,6 +584,8 @@ function paleLines(offsets: number[], channel?: number, kind: "mark" | "horizont
         if (Math.abs(d) > 25 || (x - y + 720) % 96 >= 18) continue
       } else if (kind === "rails") {
         if (Math.abs(d) % 22 > 3) continue
+      } else if (kind === "bars") {
+        if ((x - y + 720) % 96 >= 36 || Math.min(Math.abs(d), Math.abs(Math.abs(d) - 22)) > 3) continue
       } else if (kind === "rings") {
         if (Math.abs(Math.hypot((x - y + 700) % 70 - 35, d) - 21) > 3.5) continue
       } else if (kind === "dots") {
@@ -685,7 +687,7 @@ it("옅은 색지의 반복 사선은 내보낼 때만 보정하고 본문과 �
 it("색지의 채널 차와 그림자가 작을 때만 반복된 사선을 구별하고 평행선은 보존한다", () => {
   for (const [spread, low, kind, reduce] of [
     [9, 238, "mark", true], [11, 238, "mark", true], [12, 238, "mark", false],
-    [4, 225, "mark", true], [4, 195, "mark", false], [10, 225, "rails", false],
+    [4, 225, "mark", true], [4, 195, "mark", false], [10, 225, "rails", false], [10, 225, "bars", false],
   ] as const) {
     const data = paleLines([240, 555, 870], 2, kind)
     // 왼쪽 1/4에서만 가장자리로 갈수록 바탕이 어두워진다.
@@ -701,6 +703,20 @@ it("색지의 채널 차와 그림자가 작을 때만 반복된 사선을 구�
       assert.equal(out[pos(201, 354)], 251)
       assert.equal(out[pos(0, 10) + 2], low)
     } else assert.ok(out === data)
+  }
+})
+
+it("색지에서 옅은 색이 군데군데 빠져도 반복된 빈 원과 문구를 구별한다", () => {
+  for (const kind of ["rings", "mark"] as const) {
+    const data = withPaper(paleLines([240, 555, 870], 0, kind))
+    // 압축 때처럼 옅은 픽셀의 1/4에서 채널 차만 없앤다.
+    let seed = 1
+    for (let p = 0; p < data.length; p += 4) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      if (seed < 2 ** 30 && data[p] === 251) data[p] = data[p + 1]
+    }
+    const out = new WatermarkFilter().apply(data, side, side, "export")
+    assert.equal(out === data, kind === "rings")
   }
 })
 
