@@ -20,7 +20,7 @@ import { mergeOcrImageRegions, type ImageRegion } from "./ocr-region-merge.js"
 import { HayroLimitError, guardedCopy } from "./hayro.js"
 import { MAX_NESTING, MAX_CONTENT_BYTES } from "./input-guard.js"
 import { hayroTextPage, hayroFontInfo, MAX_GLYPH_TEXT } from "./hayro-text.js"
-import { hayroOps, hayroFontData } from "./hayro-ops.js"
+import { hayroOps, hayroFontData, type OpList } from "./hayro-ops.js"
 import { pdfInfo, pdfLinkAnnotations } from "./hayro-meta.js"
 import { OPS } from "./ops.js"
 import { createPdfImageState, extractPageImages, flushPdfImages, injectPageImageBlocks, moveImagesInFlow } from "./image-extract.js"
@@ -84,10 +84,14 @@ export function ocrImageRegions(regions: Map<number, ImageRegion[]>, large: Set<
   return out
 }
 
-function providerStartsWithMark(first: IRBlock | undefined, mark: IRBlock, regions?: ImageRegion[], width?: number, height?: number): boolean {
-  if (!first || first.pageNumber !== mark.pageNumber || first.type !== "paragraph" || first.bbox) return false
-  if (!width || !height || first.text?.split(/\r?\n/, 1)[0] !== mark.text) return false
-  return !!regions?.some(r => r.x1 <= 0 && r.y1 <= 0 && r.x2 >= width && r.y2 >= height)
+/** 잘라 읽을 그림 목록에는 회전한 쪽과 원점이 옮겨진 쪽이 없다. 원 좌표에서 클립 뒤의 그림을 확인한다. */
+function hasFullPageImage(ops: OpList, view: number[]): boolean {
+  return extractImageRegions(ops.fnArray, ops.argsArray, true).some(r =>
+    r.x1 <= view[0] + 1 && r.y1 <= view[1] + 1 && r.x2 >= view[2] - 1 && r.y2 >= view[3] - 1)
+}
+
+function startsWithMark(first: IRBlock | undefined, mark: IRBlock): boolean {
+  return first?.type === "paragraph" && first.pageNumber === mark.pageNumber && first.text?.split(/\r?\n/, 1)[0] === mark.text
 }
 
 export { mergeCrossPageTables }
@@ -244,6 +248,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // Read only nearby text margins; context never enters output, OCR, counts or progress.
     const headerContext: IRBlock[] = []
     const watermarks = new Map<number, IRBlock>()
+    const markOnlyScans = options?.ocrWatermark && typeof options.ocr === "function" ? new Set<number>() : undefined
     if (pageFilter && options?.removeHeaderFooter !== false && pageFilter.size < effectivePageCount) {
       for (const number of selectionContextPages(pageFilter, effectivePageCount)) {
         try {
@@ -289,8 +294,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const rawItems = page.items
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
-        if (page.scanLabel && extractImageRegions(rawOps.fnArray, rawOps.argsArray, true).some(r =>
-          r.x1 <= view[0] + 1 && r.y1 <= view[1] + 1 && r.x2 >= view[2] - 1 && r.y2 >= view[3] - 1)) page.scanLabel.watermark = true
+        if (page.scanLabel && hasFullPageImage(rawOps, view)) page.scanLabel.watermark = true
         const differencesOf = (loadedName: string) => (fontObj(loadedName) as { differences?: ArrayLike<string | undefined> } | null | undefined)?.differences
         // 가림 판정은 복원 전 원시 글리프 흐름으로 맞춘다. 집합은 복원 후에도 같은 아이템을 가리킨다.
         const occluded = occludedTextItems(rawItems, rawOps.fnArray, rawOps.argsArray)
@@ -500,6 +504,14 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const vector = scanVectorGlyphs(opList.fnArray, opList.argsArray, layer)
         const quality = computePageQuality(i, pageText, vector.glyphs)
         pageQuality.push(quality)
+        const mark = watermarks.get(i)
+        // 큰 그림 없이 온전한 본문이 있으면 문서의 텍스트층 판정에 표시 문구도 센다. 쪽 품질은 본문만 본다.
+        if (mark?.text && !inferred && !pagesWithLargeImage.has(i) && textLayerUsable(quality)) {
+          totalChars += mark.text.replace(/\s/g, "").length
+        }
+        // 표시 문구 외에 글이 있으면 같은 제목일 수 있으므로 OCR 첫 줄과 합치지 않는다.
+        if (markOnlyScans && mark && !layer.length && pagesWithLargeImage.has(i) &&
+            (page.scanLabel?.watermark || hasFullPageImage(rawOps, view))) markOnlyScans.add(i)
         // 회전·원점 이동 쪽은 OCR 래스터 좌표가 사용자 공간과 어긋나 종전대로(래스터 괘선) 둔다
         if (options?.ocr && quality.ocrReason === "vector_text" && rotate % 360 === 0 && viewX1 === 0 && viewY1 === 0) {
           vectorPageOps.set(i, ocrVectorOps(opList, vector.paths))
@@ -591,8 +603,18 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
               const needsOcr = pq?.needsOcr
               if (options?.ocr === "force" || isImageBased || needsOcr) {
                 // 텍스트층 글자가 멀쩡히 있는 쪽(글자가 적어 low_text 나 이미지 기반 문서로 잡혔다)은 OCR 이 더 많이 읽었을 때만 바꾼다.
-                // 종전엔 1쪽 "Hello" PDF 가 기본 parse 에서 OCR 이 읽은 "H" 로 바뀌었다
-                if (options?.ocr !== "force" && pq && textLayerUsable(pq) && nonSpaceChars(obs) <= pq.textChars) { textKept.add(p); continue }
+                // OCR 첫 줄에 그대로 되풀이된 표시 문구는 본문 글자 수에서 뺀다. 표시 문구만 읽은 쪽은 실패다.
+                const mark = watermarks.get(p)
+                const repeatedChars = mark && startsWithMark(obs[0], mark) ? nonSpaceChars([mark]) : 0
+                const usable = options?.ocr !== "force" && pq && textLayerUsable(pq)
+                if (repeatedChars || usable) {
+                  const read = nonSpaceChars(obs) - repeatedChars
+                  if (repeatedChars && !read) {
+                    warnings.push({ page: p, message: `페이지 ${p} OCR 결과가 워터마크 문구뿐입니다`, code: "OCR_FAILED" })
+                    continue
+                  }
+                  if (usable && read <= pq.textChars) { textKept.add(p); continue }
+                }
                 if (!obs.length) continue
                 replacePages.add(p)
                 ocrDone.add(p)
@@ -787,8 +809,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       for (const [pageNumber, mark] of watermarks) {
         while (at < body.length && (body[at].pageNumber ?? 0) < pageNumber) blocks.push(body[at++])
         const first = body[at]
-        if (options?.ocrWatermark && typeof options.ocr === "function" && ocrDone.has(pageNumber) &&
-          providerStartsWithMark(first, mark, ocrRegions.get(pageNumber), pageWidths.get(pageNumber), pageHeights.get(pageNumber))) {
+        if (markOnlyScans?.has(pageNumber) && ocrDone.has(pageNumber) && !first?.bbox && startsWithMark(first, mark)) {
           watermarks.set(pageNumber, first)
         } else blocks.push(mark)
       }
