@@ -19,7 +19,7 @@ import { extractImageRegions, extractLines } from "./line-detector.js"
 import { mergeOcrImageRegions, type ImageRegion } from "./ocr-region-merge.js"
 import { HayroLimitError, guardedCopy } from "./hayro.js"
 import { MAX_NESTING, MAX_CONTENT_BYTES } from "./input-guard.js"
-import { hayroTextPage, hayroFontInfo, MAX_GLYPH_TEXT } from "./hayro-text.js"
+import { hayroTextPage, hayroFontInfo, joinWatermarkRuns, MAX_GLYPH_TEXT } from "./hayro-text.js"
 import { hayroOps, hayroFontData, type OpList } from "./hayro-ops.js"
 import { pdfInfo, pdfLinkAnnotations } from "./hayro-meta.js"
 import { OPS } from "./ops.js"
@@ -297,7 +297,10 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const rawItems = page.items
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
-        if (page.scanLabel && hasFullPageImage(rawOps, view)) page.scanLabel.watermark = true
+        const fullScan = page.scanLabel && hasFullPageImage(rawOps, view)
+        if (fullScan && page.scanLabel) {
+          for (let j = page.scanLabel.first; j <= page.scanLabel.last; j++) rawItems[j].watermark = true
+        }
         const differencesOf = (loadedName: string) => (fontObj(loadedName) as { differences?: ArrayLike<string | undefined> } | null | undefined)?.differences
         // 가림 판정은 복원 전 원시 글리프 흐름으로 맞춘다. 집합은 복원 후에도 같은 아이템을 가리킨다.
         const occluded = occludedTextItems(rawItems, rawOps.fnArray, rawOps.argsArray)
@@ -356,7 +359,11 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           const marked = body.filter(it => it.watermark)
           const visibleMarks = (raw: PdfTextItem[]) => filterHiddenText(normalizeItems(raw), pageW, pageH, viewX1, viewY1)
           const markText = (items: NormItem[]) => escapeLiteralTags(escapeLiteralDollar(items.map(it => it.text).join(" ").trim()))
-          const { visible, hiddenCount: hiddenMarks } = visibleMarks(marked)
+          // 쪽 밖의 조각을 먼저 합치면 숨긴 글이 되살아나거나 보이던 글이 사라진다.
+          const count = marked.length
+          const original = visibleMarks(marked)
+          if (count > 1 && !original.hiddenCount) joinWatermarkRuns(marked)
+          const { visible, hiddenCount: hiddenMarks } = marked.length === count ? original : visibleMarks(marked)
           hiddenCount += hiddenMarks
           const label = markText(visible)
           if (label) {
@@ -522,7 +529,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         }
         // 표시 문구 외에 글이 있으면 같은 제목일 수 있으므로 OCR 첫 줄과 합치지 않는다.
         if (markOnlyScans && mark && !layer.length && pagesWithLargeImage.has(i) &&
-            (page.scanLabel?.watermark || hasFullPageImage(rawOps, view))) markOnlyScans.add(i)
+            (fullScan ?? hasFullPageImage(rawOps, view))) markOnlyScans.add(i)
         // 회전·원점 이동 쪽은 OCR 래스터 좌표가 사용자 공간과 어긋나 종전대로(래스터 괘선) 둔다
         if (options?.ocr && quality.ocrReason === "vector_text" && rotate % 360 === 0 && viewX1 === 0 && viewY1 === 0) {
           vectorPageOps.set(i, ocrVectorOps(opList, vector.paths))

@@ -45,6 +45,8 @@ const TRACKING = 0.102, NOT_A_SPACE = 0.03, NEGATIVE = -0.2, IN_FLOW_MIN = 0.102
 /** pdfjs getCharUnicodeCategory 의 식 — 1번째 묶음이 공백 글자, 3번째 묶음이 서식 문자 */
 const SPECIAL_CHAR = /^(\s)|(\p{Mn})|(\p{Cf})$/u
 
+interface LabelRange { first: number; last: number }
+
 export interface HayroTextPage {
   items: PdfTextItem[]
   /** 원래 쪽 범위와 회전, 본문 방향을 따라 글과 선에 적용할 변환. 글 조각은 아직 원 좌표다. */
@@ -52,7 +54,7 @@ export interface HayroTextPage {
   rotate: number
   turn: PageTurn | null
   /** 태그 문구와 쪽 번호 외에 큰 반투명 사선만 있을 때. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
-  scanLabel?: PdfTextItem
+  scanLabel?: LabelRange
   /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
   events: ArrayLike<number>
   strings: string[]
@@ -197,11 +199,64 @@ function wordGaps(str: string[], gaps: number[], tight: number): PdfTextItem["ga
 /** 글자 사건에서 pdf.js 셈 값이 시작하는 자리 — [시작 행렬 6, 끝자리 2, CTM a·b, Tlm a·b, 글자 크기, 폭, 폭 × Tz] (rust/hayro-pdf Pj::glyph) */
 const PJ = 16
 
-/** 쪽 번호는 세운 쪽의 위·아래 여백 중앙에 쪽 차례와 같은 수 하나가 있을 때만 허용한다. 숫자 자체는 본문에 남긴다. */
-function loneScanLabel(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null, pageNumber: number): boolean {
-  let numbered = false
+function watermarkGap(prev: PdfTextItem, next: PdfTextItem, width = prev.width): number | undefined {
+  if (prev.watermark !== next.watermark || prev.width <= 0 || next.width <= 0 || !prev.height) return
+  const [a, b, c, d, x, y] = prev.transform, t = next.transform
+  if (a !== t[0] || b !== t[1] || c !== t[2] || d !== t[3]) return
+  const dx = t[4] - x, dy = t[5] - y, scale = Math.hypot(a, b)
+  if (!scale || Math.abs(dx * b - dy * a) > scale * prev.height * NOT_A_SPACE) return
+  const gap = (dx * a + dy * b) / scale - width
+  if (gap >= -prev.height * NOT_A_SPACE && gap <= prev.height * IN_FLOW_MAX) return gap
+}
+
+export function joinWatermarkRuns(items: PdfTextItem[]): PdfTextItem[] {
+  if (items.length < 2) return items
+  let count = 0, space = false
   for (const it of items) {
-    if (it === mark || it.watermark || !it.str.trim()) continue
+    if (!it.str.trim()) { space ||= !!it.str; continue }
+    const prev = items[count - 1]
+    const gap = prev && watermarkGap(prev, it)
+    if (gap === undefined) items[count++] = it
+    else {
+      const sep = space || gap >= prev.height * IN_FLOW_MIN ? " " : ""
+      items[count - 1] = { ...prev, str: prev.str + sep + it.str, width: prev.width + gap + it.width }
+    }
+    space = false
+  }
+  items.length = count
+  return items
+}
+
+const ROTATION_ROUNDING_PT = 0.01
+
+function diagonalLabel(items: PdfTextItem[], first: number, last: number, count: number): (PdfTextItem & LabelRange) | undefined {
+  const mark = items[first], a = Math.abs(mark.transform[0]), b = Math.abs(mark.transform[1])
+  if (mark.watermark || mark.height + ROTATION_ROUNDING_PT < 36 || Math.min(a, b) * 2 < Math.max(a, b)) return
+  let width = mark.width, parts = 1
+  for (let j = first + 1; j <= last; j++) {
+    const it = items[j]
+    if (!it.str.trim()) continue
+    parts++
+    const gap = watermarkGap(mark, it, width)
+    if (gap === undefined) return
+    width += gap + it.width
+  }
+  if (parts !== count || width < 2 * mark.height) return
+  let before = first - 1, after = last + 1
+  while (before >= 0 && !items[before].str.trim()) before--
+  while (after < items.length && !items[after].str.trim()) after++
+  if (before >= 0 && watermarkGap(items[before], mark) !== undefined) return
+  if (after < items.length && watermarkGap(mark, items[after], width) !== undefined) return
+  return { ...mark, width, first, last }
+}
+
+/** 쪽 번호는 세운 쪽의 위·아래 여백 중앙에 쪽 차례와 같은 수 하나가 있을 때만 허용한다. 숫자 자체는 본문에 남긴다. */
+function loneScanLabel(mark: PdfTextItem & LabelRange, items: PdfTextItem[], view: number[], turn: PageTurn | null, pageNumber: number): boolean {
+  let numbered = false
+  for (let i = 0; i < items.length; i++) {
+    if (i >= mark.first && i <= mark.last) continue
+    const it = items[i]
+    if (it.watermark || !it.str.trim()) continue
     if (numbered || it.str.trim() !== String(pageNumber) || !it.height || it.height * 3 > mark.height) return false
     const [a, b, , d, x, y] = turn ? turnedTransform(it.transform, turn) : it.transform
     if (a <= 0 || b !== 0 || d <= 0 || it.width <= 0) return false
@@ -260,7 +315,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   let font: string | null = null, res: string | null = null, size = 0
   const stack: Array<[string | null, string | null, number]> = []
   let item: Item | null = null
-  let faint = false, faintIndex = -1, faintCount = 0
+  let faint = false, firstFaint = -1, lastFaint = -1, faintCount = 0
   let stamps: Set<PdfTextItem> | undefined
   let tci = freshTci()
   const last = [" ", " "]; let lastPos = 0
@@ -274,8 +329,9 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     const it: PdfTextItem & { hasEOL?: boolean } = { str: bidi(normalizeUnicode(item.str.join(""))).str, transform: item.t, width: tci.totalWidth, height: tci.height, fontName: item.fontName }
     if (res === "arXivStAmP" && /^arXiv:\d{4}\.\d{4,5}v\d+\b/.test(it.str)) (stamps ??= new Set()).add(it)
     if (faint && it.str.trim()) {
+      if (!faintCount) firstFaint = items.length
+      lastFaint = items.length
       faintCount++
-      if (it.height >= 36 && it.width >= 2 * it.height) faintIndex = items.length
     }
     if (item.gaps) it.gaps = wordGaps(item.str, item.gaps, item.tight)
     if (eol) it.hasEOL = true
@@ -337,15 +393,15 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
       depth++
       if (!markDepth && ev[i + 4]) {
         markDepth = depth; markStart = items.length
-        beforeMarkIndex = faintIndex; beforeMarkCount = faintCount
+        beforeMarkIndex = lastFaint; beforeMarkCount = faintCount
       }
     } else if (type === MARK_END) {
       flush()
       if (depth <= base) continue
       if (depth === markDepth) {
-        for (let j = markStart; j < items.length; j++) items[j].watermark = true
+        for (let j = markStart; j < items.length; j++) items[j].watermark = markStart + 1
         // 닫힌 태그 안의 반투명 글은 태그 없는 문구의 후보 수에서 뺀다.
-        faintIndex = beforeMarkIndex; faintCount = beforeMarkCount
+        lastFaint = beforeMarkIndex; faintCount = beforeMarkCount
         markDepth = 0
       }
       depth--
@@ -433,14 +489,16 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   const turn = uprightTurn(items, ((rotate % 360) + 360) % 360, view, stamps)
   if (stamps) for (const it of stamps) {
     const t = turn ? turnedTransform(it.transform, turn) : it.transform
-    if (t[1] !== 0) it.watermark = true
+    if (t[1] !== 0 && !it.watermark) it.watermark = true
   }
-  if (faintIndex >= 0) {
-    const mark = items[faintIndex], a = Math.abs(mark.transform[0]), b = Math.abs(mark.transform[1])
-    if (!mark.watermark && Math.min(a, b) * 2 >= Math.max(a, b)) {
-      const upright = turn ? [0, 0, turn.width, turn.height] : view
-      if (loneScanLabel(mark, items, upright, turn, pageNumber)) return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
-      if (faintCount === 1 && crossesBody(mark, items, upright, turn)) mark.watermark = "inferred"
+  const mark = faintCount && diagonalLabel(items, firstFaint, lastFaint, faintCount)
+  if (mark) {
+    const upright = turn ? [0, 0, turn.width, turn.height] : view
+    if (loneScanLabel(mark, items, upright, turn, pageNumber)) {
+      return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
+    }
+    if (crossesBody(mark, items, upright, turn)) {
+      for (let j = mark.first; j <= mark.last; j++) items[j].watermark = "inferred"
     }
   }
   return { items, fonts, fontNames, offPage, view, rotate, turn }

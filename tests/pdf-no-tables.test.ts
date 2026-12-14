@@ -510,6 +510,78 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     assert.ok(hidden.warnings?.some(w => w.code === "HIDDEN_TEXT_FILTERED"))
   })
 
+  it("표식 한 줄을 태그나 글꼴이 나눠도 진행 방향과 실제 공백을 지킨다", async () => {
+    for (const matrix of ["1 0 0 1 110 430", "0 1 -1 0 110 430", "0.707 0.707 -0.707 0.707 110 430", "0.707 -0.707 0.707 0.707 110 430"]) {
+      const tagged = (runs: string) => `/Artifact /WM BDC BT /F1 44 Tf ${matrix} Tm ${runs} ET EMC\n`
+      await verify(body + tagged("(CONFI) Tj /Span BMC (DENTIAL) Tj EMC"), "", "CONFIDENTIAL")
+      await verify(body + tagged("(STAFF ) Tj /Span BMC (ONLY) Tj EMC"), "", "STAFF ONLY")
+      await verify(body + tagged("(INV-) Tj /arXivStAmP 44 Tf (12345) Tj"), "", "INV-12345")
+    }
+  })
+
+  it("쪽 밖의 표식 조각을 이어서 드러내거나 같은 줄의 보이는 조각을 버리지 않는다", async () => {
+    for (const [matrix, label] of [["-1 0 0 -1 60 470", "W"], ["1 0 0 1 -100 470", "M"]]) {
+      const stream = `/Artifact /WM BDC BT /F1 200 Tf ${matrix} Tm (W) Tj /Span BMC (M) Tj EMC ET EMC\n`
+      const doc = await read(body + stream)
+      assert.equal(doc.blocks[0].text, label)
+      assert.ok(doc.warnings?.some(w => w.code === "HIDDEN_TEXT_FILTERED"))
+      assert.deepEqual(doc.blocks.slice(1), (await read(body)).blocks)
+    }
+  })
+
+  it("다른 줄의 표식과 떨어진 문구를 한 낱말로 붙이지 않는다", async () => {
+    const lower = "/Artifact /WM BDC BT /F1 24 Tf 100 210 Td (IN) Tj /Span BMC (TERNAL) Tj EMC ET EMC\n"
+    const upper = "/Artifact /WM BDC BT /F1 24 Tf 100 650 Td (A) Tj 220 0 Td (B) Tj ET EMC\n"
+    await verify(lower + body + upper, "", "A B INTERNAL")
+    await verify(upper + body + lower, "", "A B INTERNAL")
+    const first = "/Artifact /WM BDC BT /F1 24 Tf 100 650 Td (A) Tj ET EMC\n"
+    const second = "/Artifact /WM BDC BT /F1 24 Tf 116.008 650 Td (B) Tj ET EMC\n"
+    await verify(body + first + second, "", "A B")
+  })
+
+  it("한 대각선 문구의 조각이 금액 칸에 섞이지 않고 별개의 문구는 추정하지 않는다", async () => {
+    const split = untagged("DRAFT").replace("(DRAFT) Tj", "(DR) Tj /Span BMC (AFT) Tj EMC")
+    const doc = await read(body + split, form)
+    assert.equal(doc.blocks[0].text, "DRAFT")
+    assert.equal(doc.pageQuality?.[0].textChars, 54)
+    assert.deepEqual(doc.blocks.slice(1), (await read(body)).blocks)
+    const tagged = await read(body + split + taggedCopy(), form)
+    assert.equal(tagged.blocks[0].text, "DRAFT COPY")
+    assert.deepEqual(tagged.pageQuality, doc.pageQuality)
+    const mixed = split.replace("(AFT)", "/Opaque gs (AFT)")
+    const shifted = split.replace("(AFT)", "160 0 Td (AFT)")
+    const interrupted = split.replace("(AFT)", "/Opaque gs (.) Tj EMC /Span BMC /Fade gs (AFT)")
+    const suffix = mixed.replace("(DR)", "(DRAFT)").replace("(AFT)", "(ER)")
+    const prefix = split.replace("170 590", "135 555").replace("(DR)", "/Opaque gs (X)").replace("(AFT)", "/Fade gs (DRAFT)")
+    for (const stream of [mixed, shifted, interrupted, suffix, prefix]) {
+      assert.deepEqual((await read(body + stream, form)).blocks, (await read(body + stream.replace("/Fade gs", "0 g"), form)).blocks)
+    }
+  })
+
+  it("36pt 사선은 회전 행렬의 반올림과 무관하게 분리하고 35.9pt는 그대로 둔다", async () => {
+    for (const m of ["0.707", "0.70710678", "0.707107"]) {
+      const matrix = `${m} ${m} -${m} ${m} 75 110`
+      const exact = await read(scan + untagged(scanTitle, matrix, 36), form)
+      const small = await read(scan + untagged(scanTitle, matrix, 35.9), form)
+      assert.equal(exact.pageQuality?.[0].textChars, 0)
+      assert.ok(exact.warnings?.some(w => w.code === "NEEDS_OCR"))
+      assert.equal(small.pageQuality?.[0].textChars, scanTitle.replace(/ /g, "").length)
+      assert.ok(!small.warnings?.some(w => w.code === "NEEDS_OCR"))
+    }
+  })
+
+  it("스캔 위의 한 대각선 문구가 여러 조각이어도 본문을 OCR로 읽는다", async () => {
+    const mark = scanMark.replace(`(${scanTitle}) Tj`, "(RESTRICTED ) Tj /Span BMC (HAND) Tj EMC /arXivStAmP 48 Tf (LING ONLY) Tj")
+    const bytes = buildSyntheticPdf(scan + mark, form)
+    const off = await parsePdfDocument(bytes, { ocr: false })
+    assert.equal(off.markdown, scanTitle)
+    assert.equal(off.pageQuality?.[0].textChars, 0)
+    let calls = 0
+    const on = await parsePdfDocument(bytes, { ocr: async () => { calls++; return "Scanned body." } })
+    assert.equal(calls, 1)
+    assert.equal(on.markdown, scanTitle + "\n\nScanned body.")
+  })
+
   it("이름으로 참조한 속성과 중첩된 내용도 EMC까지만 분리한다", async () => {
     const mark = "/Artifact /WM BDC\n/Span BMC\n" + placeForm("2 2 -2 2 170 590") + "EMC EMC\n"
     await verify(mark + body, form)
