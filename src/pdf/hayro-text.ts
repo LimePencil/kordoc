@@ -51,7 +51,7 @@ export interface HayroTextPage {
   view: number[]
   rotate: number
   turn: PageTurn | null
-  /** 쪽에 큰 반투명 대각선 문구 하나뿐일 때만. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
+  /** 태그 문구와 쪽 번호 외에 큰 반투명 사선만 있을 때. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
   scanLabel?: PdfTextItem
   /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
   events: ArrayLike<number>
@@ -150,7 +150,7 @@ export function hayroTextPage(doc: HayroDoc, pageNumber: number): HayroTextPage 
   const clippedGlyphTexts = clipGlyphTexts(events, strings)
   applyActualText(events, strings)
   // 첫 연산자에서 멈춘 쪽은 센 일이 0 이어도 내용 스트림이 있다
-  return { ...buildItems(events, strings, doc.pageView(pageNumber - 1), doc.pageRotate(pageNumber - 1)), events, strings, cut, clippedGlyphTexts, unread: (ops > 0 || aborted) && !drawsAnything(events),
+  return { ...buildItems(events, strings, doc.pageView(pageNumber - 1), doc.pageRotate(pageNumber - 1), pageNumber), events, strings, cut, clippedGlyphTexts, unread: (ops > 0 || aborted) && !drawsAnything(events),
     emptyContent: ops === 0 && !aborted, aborted, decodeLimits }
 }
 
@@ -197,6 +197,22 @@ function wordGaps(str: string[], gaps: number[], tight: number): PdfTextItem["ga
 /** 글자 사건에서 pdf.js 셈 값이 시작하는 자리 — [시작 행렬 6, 끝자리 2, CTM a·b, Tlm a·b, 글자 크기, 폭, 폭 × Tz] (rust/hayro-pdf Pj::glyph) */
 const PJ = 16
 
+/** 쪽 번호는 세운 쪽의 위·아래 여백 중앙에 쪽 차례와 같은 수 하나가 있을 때만 허용한다. 숫자 자체는 본문에 남긴다. */
+function loneScanLabel(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null, pageNumber: number): boolean {
+  let numbered = false
+  for (const it of items) {
+    if (it === mark || it.watermark || !it.str.trim()) continue
+    if (numbered || it.str.trim() !== String(pageNumber) || !it.height || it.height * 3 > mark.height) return false
+    const [a, b, , d, x, y] = turn ? turnedTransform(it.transform, turn) : it.transform
+    if (a <= 0 || b !== 0 || d <= 0 || it.width <= 0) return false
+    const cx = x + it.width / 2, cy = y + it.height / 2
+    if (Math.abs(cx - (view[0] + view[2]) / 2) > (view[2] - view[0]) * 0.1 ||
+        Math.min(cy - view[1], view[3] - cy) > (view[3] - view[1]) * 0.1) return false
+    numbered = true
+  }
+  return true
+}
+
 /** 대각선 기준선이 작은 본문 글 두 줄 이상을 가로지르는가. 표는 양쪽 칸 사이도 한 줄이다. */
 function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null): boolean {
   const [a, b, c, d, x, y] = turn ? turnedTransform(mark.transform, turn) : mark.transform
@@ -207,7 +223,7 @@ function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[], tu
   let near = false, bottom = Infinity, top = -Infinity
   let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
   for (const it of items) {
-    if (it.watermark) return false
+    if (it.watermark) continue
     const [, tilt, , , u, v] = turn ? turnedTransform(it.transform, turn) : it.transform
     if (tilt || !it.height || it.height * 3 > mark.height || !it.str.trim()) continue
     if (it.width >= 2 * it.height) {
@@ -235,7 +251,7 @@ function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[], tu
 }
 
 /** @param view pdfjs page.view [x0,y0,x1,y1] — 이 상자 밖에 찍히는 글자는 pdfjs 처럼 버린다(자리만 나아가고 조각·끝자리는 그대로) */
-function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotate: number): Omit<HayroTextPage, "events" | "strings" | "cut" | "clippedGlyphTexts" | "unread" | "emptyContent" | "aborted" | "decodeLimits"> {
+function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotate: number, pageNumber: number): Omit<HayroTextPage, "events" | "strings" | "cut" | "clippedGlyphTexts" | "unread" | "emptyContent" | "aborted" | "decodeLimits"> {
   const items: PdfTextItem[] = []
   let offPage = 0
   const fonts: string[] = []
@@ -257,7 +273,10 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     // pdfjs runBidiTransform — normalizeUnicode 로 합자(ﬁ ﬂ)·호환 문자를 풀고, bidi 로 오른쪽에서 왼쪽으로 쓰는 글자를 논리 순서로 되돌린다
     const it: PdfTextItem & { hasEOL?: boolean } = { str: bidi(normalizeUnicode(item.str.join(""))).str, transform: item.t, width: tci.totalWidth, height: tci.height, fontName: item.fontName }
     if (res === "arXivStAmP" && /^arXiv:\d{4}\.\d{4,5}v\d+\b/.test(it.str)) (stamps ??= new Set()).add(it)
-    if (faint) { faintIndex = items.length; faintCount++ }
+    if (faint && it.str.trim()) {
+      faintCount++
+      if (it.height >= 36 && it.width >= 2 * it.height) faintIndex = items.length
+    }
     if (item.gaps) it.gaps = wordGaps(item.str, item.gaps, item.tight)
     if (eol) it.hasEOL = true
     items.push(it)
@@ -281,6 +300,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   // MARK_BEGIN = [종류, 태그, MCID, ActualText, 워터마크]. 닫힌 최외곽 범위만 한 번 표시한다.
   // 폼 안의 불균형한 EMC가 호출한 쪽의 표식을 닫거나, 닫히지 않은 표식이 다음 본문으로 새지 않도록 한다.
   let depth = 0, base = 0, markDepth = 0, markStart = 0
+  let beforeMarkIndex = -1, beforeMarkCount = 0
   const bases: number[] = []
   for (let i = 0; i < ev.length; i += eventLength(ev, i)) {
     const type = ev[i]!
@@ -315,12 +335,17 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     else if (type === MARK_BEGIN) {
       flush()
       depth++
-      if (!markDepth && ev[i + 4]) { markDepth = depth; markStart = items.length }
+      if (!markDepth && ev[i + 4]) {
+        markDepth = depth; markStart = items.length
+        beforeMarkIndex = faintIndex; beforeMarkCount = faintCount
+      }
     } else if (type === MARK_END) {
       flush()
       if (depth <= base) continue
       if (depth === markDepth) {
         for (let j = markStart; j < items.length; j++) items[j].watermark = true
+        // 닫힌 태그 안의 반투명 글은 태그 없는 문구의 후보 수에서 뺀다.
+        faintIndex = beforeMarkIndex; faintCount = beforeMarkCount
         markDepth = 0
       }
       depth--
@@ -410,11 +435,12 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     const t = turn ? turnedTransform(it.transform, turn) : it.transform
     if (t[1] !== 0) it.watermark = true
   }
-  if (faintCount === 1) {
+  if (faintIndex >= 0) {
     const mark = items[faintIndex], a = Math.abs(mark.transform[0]), b = Math.abs(mark.transform[1])
-    if (!mark.watermark && mark.height >= 36 && mark.width >= 2 * mark.height && Math.min(a, b) * 2 >= Math.max(a, b)) {
-      if (items.length === 1) return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
-      if (crossesBody(mark, items, turn ? [0, 0, turn.width, turn.height] : view, turn)) mark.watermark = "inferred"
+    if (!mark.watermark && Math.min(a, b) * 2 >= Math.max(a, b)) {
+      const upright = turn ? [0, 0, turn.width, turn.height] : view
+      if (loneScanLabel(mark, items, upright, turn, pageNumber)) return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
+      if (faintCount === 1 && crossesBody(mark, items, upright, turn)) mark.watermark = "inferred"
     }
   }
   return { items, fonts, fontNames, offPage, view, rotate, turn }

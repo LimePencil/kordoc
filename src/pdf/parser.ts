@@ -348,17 +348,23 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         let body = occluded.size ? rawItems.filter(it => !occluded.has(it)) : rawItems
         let hiddenCount = occluded.size
         let inferred: NormItem[] | undefined
+        let pageText = ""
         if (body.some(it => it.watermark)) {
           const marked = body.filter(it => it.watermark)
-          const marks = normalizeItems(marked)
-          const { visible, hiddenCount: hiddenMarks } = filterHiddenText(marks, pageW, pageH, viewX1, viewY1)
+          const visibleMarks = (raw: PdfTextItem[]) => filterHiddenText(normalizeItems(raw), pageW, pageH, viewX1, viewY1)
+          const markText = (items: NormItem[]) => escapeLiteralTags(escapeLiteralDollar(items.map(it => it.text).join(" ").trim()))
+          const { visible, hiddenCount: hiddenMarks } = visibleMarks(marked)
           hiddenCount += hiddenMarks
-          if (marked[0].watermark === "inferred") inferred = visible
-          const label = visible.map(it => it.text).join(" ").trim()
+          const label = markText(visible)
           if (label) {
-            const text = escapeLiteralTags(escapeLiteralDollar(label))
-            watermarks.set(i, { type: "paragraph", text, pageNumber: i })
-            totalTextBytes += text.length * 2
+            watermarks.set(i, { type: "paragraph", text: label, pageNumber: i })
+            totalTextBytes += label.length * 2
+          }
+          // 태그 문구와 함께 표시해도 본문 품질과 그림 위의 글 판정에는 추론한 문구만 넣는다.
+          const implicit = marked.filter(it => it.watermark === "inferred")
+          if (implicit.length) {
+            inferred = implicit.length === marked.length ? visible : visibleMarks(implicit).visible
+            pageText = inferred === visible ? label : markText(inferred)
           }
           body = body.filter(it => !it.watermark)
         }
@@ -485,7 +491,6 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         } catch { /* 이미지 추출 실패가 텍스트 파싱을 막지 않도록 */ }
 
         // 이미지 기반 PDF 감지 + 크기 제한용 문자 수 집계 + 페이지 품질 신호
-        let pageText = inferred ? watermarks.get(i)?.text ?? "" : ""
         if (pageText) totalChars += pageText.replace(/\s/g, "").length
         for (const b of pageBlocks) {
           let t = b.text || ""

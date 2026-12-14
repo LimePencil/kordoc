@@ -210,6 +210,35 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
+  const taggedCopy = (paint = "") =>
+    `/Artifact /WM BDC q ${paint} BT /F1 16 Tf 110 430 Td (COPY) Tj ET Q EMC\n`
+
+  it("태그가 있는 문구 앞뒤의 반투명 사선도 분리하고 표와 본문 글자 수를 지킨다", async () => {
+    const mark = untagged("DRAFT")
+    const plain = await read(body + mark, form)
+    const diagonalCopy = "/Artifact /WM BDC\n" + untagged("COPY", "0.707 0.707 -0.707 0.707 110 430", 44) + "EMC\n"
+    for (const copy of [taggedCopy(), taggedCopy("/Fade gs"), diagonalCopy]) {
+      for (const mixed of [copy + mark, mark + copy]) {
+        const doc = await read(body + mixed, form)
+        assert.equal(doc.blocks[0].text, "DRAFT COPY")
+        assert.deepEqual(doc.blocks.slice(1), plain.blocks.slice(1))
+        assert.deepEqual(doc.pageQuality, plain.pageQuality)
+      }
+    }
+    const repeated = await read(body + taggedCopy().replace("COPY", "DRAFT") + mark, form)
+    assert.equal(repeated.blocks[0].text, "DRAFT DRAFT")
+    assert.deepEqual(repeated.blocks.slice(1), plain.blocks.slice(1))
+    assert.deepEqual(repeated.pageQuality, plain.pageQuality)
+  })
+
+  it("닫히지 않은 태그 안의 다른 사선과 태그 밖 두 사선은 본문으로 둔다", async () => {
+    const mark = untagged("DRAFT"), extra = untagged("SALES", "0.707 0.707 -0.707 0.707 120 185")
+    for (const stream of [taggedCopy() + mark + extra, mark + "/Artifact /WM BDC\n" + extra]) {
+      const doc = await read(body + stream, form)
+      assert.deepEqual(doc.blocks, (await read(body + stream.replaceAll("/Fade gs", "0 g"), form)).blocks)
+    }
+  })
+
   it("본문 두 줄에 걸친 임의 문구는 이스케이프하고 외부 OCR을 부르지 않는다", async () => {
     const prose = "BT /F1 12 Tf 50 618 Td (A long paragraph crossing the seal, from a plain registration form.) Tj ET\n" +
       "BT /F1 12 Tf 50 590 Td (Payment due today. Retain your receipt for verification.) Tj ET\n"
@@ -221,6 +250,9 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     assert.equal(calls, 0)
     assert.equal(doc.blocks[0].text, "A\\$\\<u>B")
     assert.deepEqual(doc.blocks.slice(1), (await read(prose)).blocks)
+    const mixed = await read(prose + taggedCopy() + mark, form)
+    assert.equal(mixed.blocks[0].text, "A\\$\\<u>B COPY")
+    assert.deepEqual(mixed.pageQuality, doc.pageQuality)
   })
 
   it("분리한 글자도 텍스트층 글자 수에 넣어 짧은 쪽을 스캔으로 오인하지 않는다", async () => {
@@ -245,7 +277,8 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
       "BT /F1 10 Tf 195 395 Td (USD 120) Tj ET\nBT /F1 10 Tf 226 423 Td (USD 145) Tj ET\n"
     const title = untagged("SALES", "0.707 0.707 -0.707 0.707 225 330", 56)
     const years = "BT /F1 12 Tf 200 160 Td (2022) Tj ET\nBT /F1 12 Tf 232 160 Td (2023) Tj ET\n"
-    for (const prefix of [chart, chart + years, chart + years + "BT /F1 12 Tf 225 650 Td (Annual sales) Tj ET\n"]) {
+    for (const prefix of [chart, chart + years, chart + years + taggedCopy(),
+      chart + years + "BT /F1 12 Tf 225 650 Td (Annual sales) Tj ET\n"]) {
       const opaque = await read(prefix + title.replace("/Fade gs", "0 g"), form)
       assert.deepEqual((await read(prefix + title, form)).blocks, opaque.blocks)
     }
@@ -285,8 +318,12 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     assert.deepEqual(faint.blocks, opaque.blocks)
   })
 
+  const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
+  const scanTitle = "RESTRICTED HANDLING ONLY"
+  const scanMark = untagged(scanTitle, "0.707 0.707 -0.707 0.707 75 110", 48)
+  const counter = (n = "1", x = 290, y = 20) => `BT /F1 11 Tf ${x} ${y} Td (${n}) Tj ET\n`
+
   it("스캔 한 쪽에 대각선 문구만 있어도 본문을 OCR로 읽고 문구는 남긴다", async () => {
-    const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
     for (const label of ["RESTRICTED HANDLING ONLY", "DRAFT"]) {
       const mark = untagged(label, "0.707 0.707 -0.707 0.707 75 110", 48)
       const bytes = buildSyntheticPdf(scan + mark, form)
@@ -299,15 +336,74 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
+  for (const [name, stream, label, chars] of [
+    ["쪽 번호", scanMark + counter(), scanTitle, 1],
+    ["태그 문구", scanMark + taggedCopy(), "COPY " + scanTitle, 0],
+    ["반투명 태그 문구와 번호", taggedCopy("/Fade gs") + counter() + scanMark, "COPY " + scanTitle, 1],
+  ] as const) it(`스캔의 사선과 ${name}만으로 본문 OCR을 건너뛰지 않는다`, async () => {
+    const bytes = buildSyntheticPdf(scan + stream, form)
+    const off = await parsePdfDocument(bytes, { ocr: false, removeHeaderFooter: false })
+    assert.ok(off.warnings?.some(w => w.code === "NEEDS_OCR"))
+    assert.equal(off.pageQuality?.[0]?.textChars, chars)
+    assert.equal(off.markdown, label + (chars ? "\n\n1" : ""))
+    let calls = 0
+    const on = await parsePdfDocument(bytes, { ocr: async () => { calls++; return "Scanned body." } })
+    assert.equal(calls, 1)
+    assert.equal(on.markdown, label + "\n\nScanned body.")
+  })
+
+  it("쪽 번호는 원점과 회전을 반영한 여백에서만 찾는다", async () => {
+    for (const [matrix, box] of [
+      ["1 0 0 1 180 330", "[180 330 792 1122]"],
+      ["0 1 -1 0 829 53", "[37 53 829 665] /Rotate 90"],
+      ["-1 0 0 -1 649 845", "[37 53 649 845] /Rotate 180"],
+      ["0 -1 1 0 37 665", "[37 53 829 665] /Rotate 270"],
+    ]) {
+      const bytes = buildSyntheticPdf(`q ${matrix} cm\n` + scan + scanMark + counter() + "Q\n", form, "", box)
+      const doc = await parsePdfDocument(bytes, { ocr: false, removeHeaderFooter: false })
+      assert.equal(doc.markdown, scanTitle + "\n\n1")
+      assert.equal(doc.pageQuality?.[0]?.textChars, 1)
+      assert.ok(doc.warnings?.some(w => w.code === "NEEDS_OCR"))
+    }
+  })
+
+  it("같은 스캔의 본문 숫자·금액·머리말과 불투명한 제목은 그대로 둔다", async () => {
+    for (const [stream, kept] of [
+      [scan + scanMark + counter("2026"), "2026"],
+      [scan + scanMark + counter("72", 290, 755), "72"],
+      [scan + scanMark + counter("1", 290, 340), "1"],
+      [scan + scanMark + counter("1", 50, 20), "1"],
+      [scan + scanMark + counter("Invoice", 50, 750), "Invoice"],
+      [scan + scanMark + counter() + counter("1", 290, 755), "1"],
+      [scan + scanMark + counter().replace("11 Tf", "32 Tf"), "1"],
+      [scan + scanMark + counter().replace("290 20 Td", "0 1 -1 0 290 20 Tm"), "1"],
+      [scan + scanMark.replace("/Fade gs", "0 g") + counter(), "1"],
+      [scan + scanMark.replace(`(${scanTitle}) Tj`, "(RESTRICTED) Tj /Opaque gs ( HANDLING ONLY) Tj") + counter(), "1"],
+      [scan + scanMark + untagged("DRAFT"), "DRAFT"],
+      [scan.replace("612 0 0 792", "20 0 0 20") + scanMark + counter(), "1"],
+    ]) {
+      let calls = 0
+      const doc = await parsePdfDocument(buildSyntheticPdf(stream, form), {
+        ocr: async () => { calls++; return "unexpected" }, removeHeaderFooter: false,
+      })
+      assert.equal(calls, 0, stream)
+      assert.ok(doc.markdown.includes(scanTitle), doc.markdown)
+      assert.ok(doc.markdown.includes(kept), doc.markdown)
+      assert.ok(!doc.warnings?.some(w => w.code === "NEEDS_OCR"))
+    }
+  })
+
   it("그림 위에 있던 문구를 분리해도 글 없는 그림으로 바꾸지 않는다", async () => {
     const image = "q 210 0 0 150 120 535 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
     let calls = 0
-    const doc = await parsePdfDocument(buildSyntheticPdf(image + body + untagged("DRAFT"), form), {
-      ocr: async () => { calls++; return "unexpected" },
-    })
-    assert.equal(calls, 0)
-    assert.equal(doc.blocks[0].text, "DRAFT")
-    assert.ok(!doc.warnings?.some(w => w.code === "SKIPPED_IMAGE" || w.code === "OCR_FAILED"))
+    for (const extra of ["", taggedCopy()]) {
+      const doc = await parsePdfDocument(buildSyntheticPdf(image + body + extra + untagged("DRAFT"), form), {
+        ocr: async () => { calls++; return "unexpected" },
+      })
+      assert.equal(calls, 0)
+      assert.equal(doc.blocks[0].text, extra ? "DRAFT COPY" : "DRAFT")
+      assert.ok(!doc.warnings?.some(w => w.code === "SKIPPED_IMAGE" || w.code === "OCR_FAILED"))
+    }
   })
 
   it("같은 자리의 불투명한 대각선 제목은 회색이어도 본문으로 읽는다", async () => {
