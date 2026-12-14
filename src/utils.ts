@@ -225,6 +225,11 @@ export function sanitizeHref(href: string): string | null {
   return trimmed.replace(/[()<>"'`]/g, c => HREF_ESCAPE[c]).replace(/\s/g, c => encodeURIComponent(c))
 }
 
+/** 스크립트·이벤트 속성이 든 SVG 인가. 그런 SVG 는 그림(image/svg+xml)으로 내보내지 않는다: 추출 파일을 브라우저로 열면 그 스크립트가 돈다 */
+export function isScriptedSvg(data: Uint8Array): boolean {
+  return /<script|\son[a-z]+\s*=|javascript:|<foreignObject/i.test(Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8"))
+}
+
 /** 마크다운 링크 라벨의 [·] → 문자 참조 &#91;·&#93;: 라벨 안 "]" 가 링크를 일찍 닫고("[a]b](주소)"), "[" 가 안쪽 링크처럼 읽혔다.
  *  파서가 "[라벨](주소)" 를 만드는 모든 자리가 이 함수를 쓴다 (memo-notes unmark·html-cell-links 가 되푼다) */
 export function escapeLinkLabel(label: string): string {
@@ -321,16 +326,24 @@ export function gfmUrlHref(url: string): string {
   return /^www\./.test(url) ? "http://" + url : url
 }
 
-/** URL 후보 중 GFM 이 링크로 잡는 길이 — 끝의 ?!.,:*_~'" 와 짝 없는 ) 는 링크 밖 (HTML 로 링크를 낼 때 같은 경계) */
+/** URL 후보 중 GFM 이 링크로 잡는 길이: 끝의 ?!.,:*_~'" 와 짝 없는 ) 는 링크 밖 (HTML 로 링크를 낼 때 같은 경계).
+ *  끝 ";" 도 밖이고, "&hl;" 처럼 & 와 영문자 뒤의 ";" 면 엔티티 꼴째 밖이다 (cmark-gfm autolink_delim) */
 export function gfmUrlEnd(url: string): number {
   let n = url.length
   // 괄호 수는 한 번만 센다: 끝 문자마다 앞부분을 나눠 세면 ")" 가 긴 꼬리에서 제곱 시간
   const opens = url.split("(").length - 1
   let closes = url.split(")").length - 1
-  for (let c = url[n - 1]; `?!.,:*_~'")`.includes(c); c = url[n - 1]) {
+  for (let c = url[n - 1]; `?!.,:*_~'");`.includes(c); c = url[n - 1]) {
     if (c === ")") {
       if (opens >= closes) break
       closes--
+    } else if (c === ";") {
+      let k = n - 2
+      while (k > 0 && /[A-Za-z]/.test(url[k])) k--
+      if (k < n - 2 && url[k] === "&") {
+        n = k
+        continue
+      }
     }
     n--
   }

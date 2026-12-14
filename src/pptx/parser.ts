@@ -13,17 +13,19 @@ import type {
   CellContext, IRBlock, DocumentMetadata, InternalParseResult,
   ParseOptions, ParseWarning, ExtractedImage, MemoNote,
 } from "../types.js"
-import { KordocError, partExtension, precheckZipSize, unzipLimitBytes, stripDtd, sanitizeHref, escapeLinkLabel } from "../utils.js"
+import { KordocError, partExtension, precheckZipSize, unzipLimitBytes, stripDtd, sanitizeHref, escapeLinkLabel, isScriptedSvg } from "../utils.js"
 import { parsePageRange } from "../page-range.js"
 import { blocksToMarkdown, buildTable, escapeLiteralDollar, newTableCellBudget, refusedTableParagraphs, sanitizePua, tableBudgetWarning, type TableCellBudget } from "../table/builder.js"
 import { escapeLiteralTags, tidyScriptTags, wrapScript } from "../script-tags.js"
 import { detectImageMime } from "../hwp5/images.js"
-import { localName, findChildByLocalName, childrenByLocalName, elementChildren, rawTextContent, MAX_XML_DEPTH } from "../shared/xml.js"
+import { localName, findChildByLocalName, childrenByLocalName, elementChildren, rawTextContent, MAX_XML_DEPTH, depthCutWarning } from "../shared/xml.js"
 import { readZipEntry } from "../hwpx/parser-shared.js"
 import { parseChartXml, smartArtBlocks } from "../shared/chart-xml.js"
 import { budgetedChartBlocks } from "../shared/chart-budget.js"
 import { ommlElementToLatex, isOmmlRoot, isDisplayMath } from "../docx/equation.js"
+import { blipEmbedId } from "../docx/xml.js"
 import { mathSpan } from "../math-span.js"
+import { formatNumber, type NumFmt } from "../hwp5/numbering.js"
 import { cleanImageAlt } from "../shared/image-alt.js"
 import { locateMemoBlocks, memoBudget } from "../memo-notes.js"
 import { blockTextLength, spendText, textBudget, xmlTextLength, type TextBudget } from "../text-budget.js"
@@ -168,7 +170,7 @@ async function slideParts(zip: JSZip, warnings: ParseWarning[]): Promise<{ parts
   if (ordered.length === 0) {
     const names = Object.keys(zip.files).filter(n => SLIDE_PART_RE.test(n))
     names.sort((a, b) => Number(SLIDE_PART_RE.exec(a)![1]) - Number(SLIDE_PART_RE.exec(b)![1]))
-    ordered.push(...names)
+    for (const n of names) ordered.push(n)
     ids.length = 0
   }
   if (ordered.length > MAX_SLIDES) throw new KordocError(`PPTX 슬라이드 수 초과: ${ordered.length} (최대 ${MAX_SLIDES})`)
@@ -245,9 +247,42 @@ function paragraphText(p: Element, links?: Map<string, string>): string {
   return tidyScriptTags(text.replace(/\s+/g, " ").trim())
 }
 
-type Bullet = "none" | "ordered" | "unordered" | undefined
+export type Bullet = "none" | "ordered" | "unordered" | undefined
 
-interface Para { text: string; lvl: number; bullet: Bullet }
+/** a:buAutoNum: 번호 체계(type)와 시작 번호(startAt) */
+interface AutoNum { scheme: string; startAt: number }
+
+export interface Para { text: string; lvl: number; bullet: Bullet; autoNum?: AutoNum }
+
+/** 글머리 속성 하나 (a:pPr·a:lvlNpPr 의 buNone·buAutoNum·buChar·buBlip) */
+interface BulletProp { bullet: Exclude<Bullet, undefined>; autoNum?: AutoNum }
+/** 수준(0~8)별 글머리: a:lstStyle·p:bodyStyle 의 a:lvl1pPr~a:lvl9pPr. 적지 않은 수준은 undefined(더 위에서 물려받음) */
+type LevelBullets = Array<BulletProp | undefined>
+
+/** 문단 속성에 적힌 글머리. 아무것도 적지 않았으면 undefined */
+function bulletProp(pPr: Element | null): BulletProp | undefined {
+  if (!pPr) return undefined
+  if (findChildByLocalName(pPr, "buNone")) return { bullet: "none" }
+  const buAutoNum = findChildByLocalName(pPr, "buAutoNum")
+  if (buAutoNum) {
+    const startAt = parseInt(getAttr(buAutoNum, "startAt") ?? "1", 10)
+    return { bullet: "ordered", autoNum: { scheme: getAttr(buAutoNum, "type") ?? "arabicPeriod", startAt: startAt >= 1 ? startAt : 1 } }
+  }
+  if (findChildByLocalName(pPr, "buChar") || findChildByLocalName(pPr, "buBlip")) return { bullet: "unordered" }
+  return undefined
+}
+
+/** 수준 목록(a:lstStyle·p:bodyStyle) → 수준별 글머리. 하나도 적지 않았으면 null */
+function levelBullets(list: Element | null): LevelBullets | null {
+  if (!list) return null
+  const out: LevelBullets = []
+  let any = false
+  for (let i = 0; i < 9; i++) {
+    out.push(bulletProp(findChildByLocalName(list, `lvl${i + 1}pPr`)))
+    if (out[i]) any = true
+  }
+  return any ? out : null
+}
 
 /** a:txBody 의 문단들 — 빈 문단은 뺀다. 글머리표는 a:pPr 에 적힌 것만(없으면 상속 = undefined) */
 function bodyParagraphs(txBody: Element, links?: Map<string, string>): Para[] {
@@ -256,16 +291,30 @@ function bodyParagraphs(txBody: Element, links?: Map<string, string>): Para[] {
     const text = paragraphText(p, links)
     if (!text) continue
     const pPr = findChildByLocalName(p, "pPr")
-    let bullet: Bullet
-    if (pPr) {
-      if (findChildByLocalName(pPr, "buNone")) bullet = "none"
-      else if (findChildByLocalName(pPr, "buAutoNum")) bullet = "ordered"
-      else if (findChildByLocalName(pPr, "buChar") || findChildByLocalName(pPr, "buBlip")) bullet = "unordered"
-    }
+    const prop = bulletProp(pPr)
     const lvl = Math.max(0, parseInt(pPr ? getAttr(pPr, "lvl") ?? "0" : "0", 10) || 0)
-    out.push({ text, lvl, bullet })
+    out.push({ text, lvl, bullet: prop?.bullet, ...(prop?.autoNum ? { autoNum: prop.autoNum } : {}) })
   }
   return out
+}
+
+/**
+ * a:buAutoNum 번호 라벨: 번호 글꼴(alphaLc·alphaUc·romanLc·romanUc·arabic·circleNum…)과 꾸밈(ParenBoth "(1)"·ParenR "1)"·
+ * Period "1."·Plain "1"). 아라비아 숫자에 마침표면 마크다운 순서 목록이 되도록 "N." 그대로. 모르는 체계는 아라비아 숫자.
+ */
+function autoNumLabel(scheme: string, n: number): string {
+  const fmt: NumFmt = scheme.startsWith("alphaLc") ? "latinLower"
+    : scheme.startsWith("alphaUc") ? "latinUpper"
+    : scheme.startsWith("romanLc") ? "romanLower"
+    : scheme.startsWith("romanUc") ? "romanUpper"
+    : scheme.startsWith("circleNum") ? "circled"
+    : "digit"
+  const num = formatNumber(n, fmt)
+  if (scheme.endsWith("ParenBoth")) return `(${num})`
+  if (scheme.endsWith("ParenR")) return `${num})`
+  if (scheme.endsWith("Period")) return `${num}.`
+  if (scheme.endsWith("Minus")) return `${num} -`
+  return fmt === "digit" && !scheme.endsWith("Plain") ? `${num}.` : num
 }
 
 /** 개체 틀 종류 — 개체 틀이 아니면 null, type 이 없으면 "obj" (OOXML 기본값) */
@@ -275,16 +324,31 @@ function placeholderType(sp: Element): string | null {
 }
 
 /** 문단 → 블록. 글머리 문단은 list 로, 수준 1 이상은 바로 앞 list 의 children 으로 (blocksToMarkdown 의 2단 목록) */
-function pushParagraphs(paras: Para[], bulletDefault: boolean, page: number, out: IRBlock[]): void {
+export function pushParagraphs(paras: Para[], bulletDefault: boolean, page: number, out: IRBlock[]): void {
   let lastList: IRBlock | null = null
+  // 수준별 자동 번호: 같은 수준에서 같은 체계가 이어지면 번호를 잇고, 더 얕은 문단이 오면 깊은 수준은 새로 센다(PowerPoint 와 같이)
+  const counters = new Map<number, { key: string; n: number }>()
+  const resetFrom = (lvl: number) => { for (const k of [...counters.keys()]) if (k >= lvl) counters.delete(k) }
   for (const para of paras) {
     const bullet = para.bullet ?? (bulletDefault ? "unordered" : "none")
     if (bullet === "none") {
       out.push({ type: "paragraph", text: para.text, pageNumber: page })
       lastList = null
+      resetFrom(0)
       continue
     }
-    const item: IRBlock = { type: "list", text: para.text, listType: bullet, pageNumber: page }
+    let listMarker: string | undefined
+    if (bullet === "ordered" && para.autoNum) {
+      const key = `${para.autoNum.scheme}:${para.autoNum.startAt}`
+      const prev = counters.get(para.lvl)
+      const n = prev && prev.key === key ? prev.n + 1 : para.autoNum.startAt
+      resetFrom(para.lvl)
+      counters.set(para.lvl, { key, n })
+      listMarker = autoNumLabel(para.autoNum.scheme, n)
+    } else {
+      resetFrom(para.lvl)
+    }
+    const item: IRBlock = { type: "list", text: para.text, listType: bullet, pageNumber: page, ...(listMarker ? { listMarker } : {}) }
     if (para.lvl > 0 && lastList) {
       ;(lastList.children ??= []).push(item)
     } else {
@@ -339,6 +403,8 @@ interface SlideContext {
   images: ExtractedImage[]
   /** 읽는 순서(슬라이드 위 위치)로 도형을 놓을 때 개체 틀 위치를 물려받는 곳. 없으면 저장 순서(기본 pptxOrder "xml", layoutTables "keep") */
   inherited?: InheritedPlaceholders
+  /** 글머리표를 물려받는 레이아웃·마스터 (읽는 순서와 상관없이 늘) */
+  styles?: InheritedPlaceholders
   /** 문서 하나의 읽는 순서 자르기 예산(ORDER_BUDGET) — 슬라이드끼리 같이 쓴다 */
   orderBudget?: { left: number }
   /** 도형 → 블록을 내는가 (hasContent, 슬라이드 하나) */
@@ -353,7 +419,7 @@ interface SlideContext {
 
 async function pictureBlock(pic: Element, ctx: SlideContext): Promise<IRBlock | null> {
   const blip = findPath(pic, "blipFill", "blip")
-  const embed = blip ? getAttr(blip, "embed") : null
+  const embed = blip ? blipEmbedId(blip) : null
   const rel = embed ? ctx.rels.get(embed) : undefined
   if (!rel || !rel.type.endsWith(REL_IMAGE)) return null
   let filename = ctx.imageNames.get(rel.target)
@@ -371,7 +437,10 @@ async function pictureBlock(pic: Element, ctx: SlideContext): Promise<IRBlock | 
       // 삼항 안 await 는 CJS 빌드(sucrase)가 못 읽는다 — if 로
       if (ctx.options?.images !== false || ctx.options?.qrCodes) {
         const data = await readZipEntry(file, "uint8array")
-        ctx.images.push({ filename, data, mimeType: IMAGE_MIME[ext] ?? detectImageMime(data) ?? "application/octet-stream", source: rel.target })
+        // 스크립트·이벤트 속성이 든 SVG 는 그림으로 내지 않는다(HWPX 와 같다): 이름도 .bin
+        const scripted = ext === "svg" && isScriptedSvg(data)
+        if (scripted) filename = filename.replace(/\.svg$/, ".bin")
+        ctx.images.push({ filename, data, mimeType: scripted ? "application/octet-stream" : IMAGE_MIME[ext] ?? detectImageMime(data) ?? "application/octet-stream", source: rel.target })
       }
     } catch (err) {
       ctx.warnings.push({
@@ -433,10 +502,12 @@ const onPage = (b: IRBlock, page: number): IRBlock =>
 
 /** 화면 위 상자 (EMU, 회전·뒤집기는 보지 않는다) */
 interface Box { x0: number; y0: number; x1: number; y1: number }
-/** 개체 틀 하나 — 형식(type, 없으면 "obj")·번호(idx)·상자 */
-interface PlaceholderEntry { type: string; idx: string | null; box: Box | null }
-/** 슬라이드가 쓰는 레이아웃·마스터의 개체 틀 */
-interface InheritedPlaceholders { layout: PlaceholderEntry[]; master: PlaceholderEntry[] }
+/** 개체 틀 하나: 형식(type, 없으면 "obj")·번호(idx)·상자·글 상자의 a:lstStyle 글머리 */
+interface PlaceholderEntry { type: string; idx: string | null; box: Box | null; bullets: LevelBullets | null }
+/** 슬라이드가 쓰는 레이아웃·마스터의 개체 틀, 마스터 본문 글 양식(p:txStyles/p:bodyStyle)의 글머리 */
+interface InheritedPlaceholders { layout: PlaceholderEntry[]; master: PlaceholderEntry[]; bodyStyle: LevelBullets | null }
+/** 레이아웃·마스터 파트 하나를 읽은 것 (문서 하나에서 파트마다 한 번) */
+interface LayoutPart { entries: PlaceholderEntry[]; rels: Map<string, Rel>; bodyStyle: LevelBullets | null }
 
 /** 이웃한 두 상자가 이만큼(작은 쪽 길이에 대한 비율)까지 겹쳐도 갈라진 것으로 본다 — 글상자 안쪽 여백끼리 닿는 정도 */
 const CUT_OVERLAP = 0.25
@@ -472,22 +543,26 @@ function placeholderEntries(root: Element): PlaceholderEntry[] {
   const out: PlaceholderEntry[] = []
   for (const el of tree ? elementChildren(tree) : []) {
     const ph = placeholderOf(el)
-    if (ph) out.push({ ...ph, box: ownBox(el) })
+    if (ph) out.push({ ...ph, box: ownBox(el), bullets: levelBullets(findPath(el, "txBody", "lstStyle")) })
   }
   return out
 }
 
 /** 슬라이드 관계의 레이아웃과 그 레이아웃 관계의 마스터 개체 틀 — 파트마다 한 번만 읽는다 */
 async function inheritedPlaceholders(
-  zip: JSZip, rels: Map<string, Rel>, cache: Map<string, { entries: PlaceholderEntry[]; rels: Map<string, Rel> }>, warnings: ParseWarning[],
+  zip: JSZip, rels: Map<string, Rel>, cache: Map<string, LayoutPart>, warnings: ParseWarning[],
 ): Promise<InheritedPlaceholders> {
   const load = async (part: string | undefined) => {
     if (!part) return undefined
     let hit = cache.get(part)
     if (!hit) {
       const file = xmlPart(zip, part, warnings)
-      const entries = file ? placeholderEntries(parseXml(await readZipEntry(file, "text"), warnings, part).documentElement) : []
-      hit = { entries, rels: file ? (await readRels(zip, part, warnings)).rels : new Map() }
+      const root = file ? parseXml(await readZipEntry(file, "text"), warnings, part).documentElement : null
+      hit = {
+        entries: root ? placeholderEntries(root) : [],
+        rels: file ? (await readRels(zip, part, warnings)).rels : new Map(),
+        bodyStyle: root ? levelBullets(findPath(root, "txStyles", "bodyStyle")) : null,
+      }
       cache.set(part, hit)
     }
     return hit
@@ -495,7 +570,7 @@ async function inheritedPlaceholders(
   const relOf = (m: Map<string, Rel>, type: string) => [...m.values()].find(r => r.type.endsWith(type))?.target
   const layout = await load(relOf(rels, "/slideLayout"))
   const master = layout ? await load(relOf(layout.rels, "/slideMaster")) : undefined
-  return { layout: layout?.entries ?? [], master: master?.entries ?? [] }
+  return { layout: layout?.entries ?? [], master: master?.entries ?? [], bodyStyle: master?.bodyStyle ?? null }
 }
 
 /** 마스터의 개체 틀은 제목·본문·날짜·바닥글·쪽 번호 다섯뿐 — 나머지 형식은 본문 자리를 따른다 */
@@ -517,11 +592,37 @@ function shapeBox(el: Element, inherited: InheritedPlaceholders): Box | null {
   if (own) return own
   const ph = placeholderOf(el)
   if (!ph) return null
-  const fromLayout = (ph.idx !== null ? inherited.layout.find(e => e.idx === ph.idx) : undefined)
+  const { layout, master } = inheritedEntries(ph, inherited)
+  return layout?.box ?? master?.box ?? null
+}
+
+/** 개체 틀이 물려받는 레이아웃 개체 틀(idx 먼저, 다음 형식)과 마스터 개체 틀(형식) */
+function inheritedEntries(ph: { type: string; idx: string | null }, inherited: InheritedPlaceholders): { layout?: PlaceholderEntry; master?: PlaceholderEntry } {
+  const layout = (ph.idx !== null ? inherited.layout.find(e => e.idx === ph.idx) : undefined)
     ?? inherited.layout.find(e => e.type === ph.type)
-  if (fromLayout?.box) return fromLayout.box
-  const type = masterPlaceholderType(fromLayout?.type ?? ph.type)
-  return inherited.master.find(e => e.type === type)?.box ?? null
+  const type = masterPlaceholderType(layout?.type ?? ph.type)
+  return { layout, master: inherited.master.find(e => e.type === type) }
+}
+
+/**
+ * 글머리를 적지 않은 문단의 글머리를 물려받는 곳에서 채운다(ECMA-376 1부 PresentationML 의 글 양식 상속):
+ * 도형 자신의 a:lstStyle → (개체 틀이면) 레이아웃 개체 틀 → 마스터 개체 틀 → 마스터 p:bodyStyle.
+ * 글상자는 자신의 a:lstStyle 까지만 본다. 어디에도 없으면 그대로 두어 종전 기본값(본문 개체 틀은 글머리)을 쓴다
+ */
+function inheritBullets(paras: Para[], sp: Element, inherited: InheritedPlaceholders | undefined): void {
+  const own = levelBullets(findPath(sp, "txBody", "lstStyle"))
+  const ph = placeholderOf(sp)
+  const from = ph && inherited ? inheritedEntries(ph, inherited) : undefined
+  const chain = [own, from?.layout?.bullets ?? null, from?.master?.bullets ?? null, from ? inherited!.bodyStyle : null].filter((c): c is LevelBullets => !!c)
+  if (chain.length === 0) return
+  for (const para of paras) {
+    if (para.bullet !== undefined) continue
+    const lvl = Math.min(para.lvl, 8)
+    const prop = chain.find(c => c[lvl])?.[lvl]
+    if (!prop) continue
+    para.bullet = prop.bullet
+    if (prop.autoNum) para.autoNum = prop.autoNum
+  }
 }
 
 const SHAPE_KINDS = new Set(["sp", "pic", "graphicFrame", "grpSp", "cxnSp", "AlternateContent"])
@@ -652,6 +753,7 @@ async function walkShapes(tree: Element, ctx: SlideContext, out: IRBlock[], dept
         if ((ph && SKIP_PLACEHOLDERS.has(ph)) || !txBody) break
         const paras = bodyParagraphs(txBody, ctx.links)
         if (paras.length === 0) break
+        if (ph !== "title" && ph !== "ctrTitle") inheritBullets(paras, el, ctx.styles)
         if (ph === "title" || ph === "ctrTitle") {
           out.push({ type: "heading", level: ph === "ctrTitle" ? 1 : 2, text: paras.map(p => p.text).join(" "), pageNumber: ctx.page })
         } else {
@@ -667,7 +769,8 @@ async function walkShapes(tree: Element, ctx: SlideContext, out: IRBlock[], dept
         } else if (data) {
           const uri = getAttr(data, "uri") ?? ""
           const blocks = await graphicDataBlocks(data, uri, ctx)
-          if (blocks.length) out.push(...blocks)
+          // 펼침 인자로 넘기지 않는다: SmartArt 노드 20만 개면 블록 20만 개라 호출 스택이 넘쳤다
+          if (blocks.length) for (const b of blocks) out.push(b)
           else {
             const kind = /chart/i.test(uri) ? "차트" : /diagram/i.test(uri) ? "SmartArt" : "개체"
             ctx.warnings.push({ page: ctx.page, code: "UNSUPPORTED_ELEMENT", message: `PPTX ${kind}의 글은 읽지 않습니다 (${ctx.page}쪽${ctx.options?.charts ? "" : ", charts 옵션으로 표·목록"})` })
@@ -688,7 +791,7 @@ async function walkShapes(tree: Element, ctx: SlideContext, out: IRBlock[], dept
  *  (이어진 목록 줄은 한 목록, 수준 1 이상은 윗 항목 글 칸에 맞춰 들여씀). 노트 개체 틀의 상속 글머리는 보지 않는다.
  *  들여쓰기를 지키려고 블록은 preserveWhitespace 로 낸다. 문단 글은 paragraphText 가 이미 공백을 줄였으므로 렌더러의 글 정리 중
  *  NUL·PUA 만 여기서 건다 (균등배분 붙이기는 걸지 않음 — 짧은 노트 "꼭 볼 것" 이 "꼭볼것" 이 된다) */
-function notesBody(paras: Para[]): string {
+export function notesBody(paras: Para[]): string {
   const clean = (t: string) => sanitizePua(t.replace(/\u0000/g, "")).trim()
   let out = ""
   let prevList = false
@@ -734,8 +837,10 @@ async function notesText(zip: JSZip, rels: Map<string, Rel>, warnings: ParseWarn
   const paras: Para[] = []
   for (const sp of tree ? childrenByLocalName(tree, "sp") : []) {
     const txBody = findChildByLocalName(sp, "txBody")
-    if (placeholderType(sp) === "body" && txBody) paras.push(...bodyParagraphs(txBody))
+    // 펼침 인자로 넘기지 않는다: 노트 문단 20만 개가 호출 스택을 넘겨 문서 전체가 실패했다
+    if (placeholderType(sp) === "body" && txBody) for (const p of bodyParagraphs(txBody)) paras.push(p)
   }
+  if (tree) depthCutWarning(tree, `PPTX ${file.name}`, warnings)
   return notesBody(paras)
 }
 
@@ -761,7 +866,7 @@ export async function parsePptxDocument(
   const { parts: slides, sections, section } = await slideParts(zip, warnings)
   // 읽는 순서: 기본은 저장 순서, pptxOrder "position" 이면 화면 위치. 원본 표 구조 모드(layoutTables "keep")는 저장 순서 그대로(표 서수가 원본과 맞아야 한다)
   const byPosition = options?.pptxOrder === "position" && options?.layoutTables !== "keep"
-  const layoutCache = new Map<string, { entries: PlaceholderEntry[]; rels: Map<string, Rel> }>()
+  const layoutCache = new Map<string, LayoutPart>()
   const orderBudget = { left: ORDER_BUDGET }
   const tableBudget = newTableCellBudget()
   const graphics = new Map<string, IRBlock[]>()
@@ -788,8 +893,9 @@ export async function parsePptxDocument(
     }
     readSlides.set(slides[i], page)
     const root = parseXml(await readZipEntry(zip.file(slides[i])!, "text"), warnings, slides[i]).documentElement
-    // 숨긴 슬라이드(show="0")는 발표에 나오지 않는다 — 쪽 번호는 유지하고 글만 뺀다
-    if (getAttr(root, "show") === "0") {
+    // 숨긴 슬라이드는 쪽 번호를 유지하고 글만 뺀다. XML boolean은 0과 false 모두 허용한다.
+    const show = root.getAttribute("show")?.trim()
+    if (show === "0" || show === "false") {
       warnings.push({ page, code: "HIDDEN_TEXT_FILTERED", message: `PPTX 숨긴 슬라이드 ${page}쪽을 건너뜁니다` })
       continue
     }
@@ -803,8 +909,10 @@ export async function parsePptxDocument(
     const tree = findPath(root, "cSld", "spTree")
     if (tree) {
       spendText(text, xmlTextLength(tree))
-      const inherited = byPosition ? await inheritedPlaceholders(zip, rels, layoutCache, warnings) : undefined
-      await walkShapes(tree, { zip, rels, page, warnings, options, imageNames, images, links, inherited, orderBudget, graphics, text, tableBudget }, blocks)
+      const styles = await inheritedPlaceholders(zip, rels, layoutCache, warnings)
+      const inherited = byPosition ? styles : undefined
+      await walkShapes(tree, { zip, rels, page, warnings, options, imageNames, images, links, inherited, styles, orderBudget, graphics, text, tableBudget }, blocks)
+      depthCutWarning(root, `PPTX ${slides[i]}`, warnings)
     }
     const notes = await notesText(zip, rels, warnings, page, readNotes, text)
     // 목록으로 시작하는 노트는 머리말을 따로 한 줄로 — "발표자 노트: - 가" 는 목록이 아니게 된다

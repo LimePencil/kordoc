@@ -17,7 +17,7 @@ export function registerServeCommand(program: Command): void {
     .option("--port <port>", "Bind port (0 for an available port)", int(0, 65535), 8787)
     .option("--data-dir <dir>", "Private directory for the queue and its files", ".kordoc-serve")
     .option("--workers <count>", "Maximum concurrent parser workers", int(1, 32), 2)
-    .option("--ocr-workers <count>", "Maximum concurrent OCR requests", int(0, 32), 1)
+    .option("--ocr-workers <count>", "OCR concurrency limit. With 2+ workers, one slot stays free for non-OCR jobs. At startup, 0 fails pending OCR jobs and deletes their inputs.", int(0, 32), 1)
     .option("--max-uploads <count>", "Maximum concurrent uploads", int(1, 1024), 4)
     .option("--max-upload-bytes <bytes>", "Maximum bytes per document", int(1, 500 * MiB), 50 * MiB)
     .option("--max-pending-bytes <bytes>", "Maximum bytes in uploads and pending inputs", int(1, Number.MAX_SAFE_INTEGER), 512 * MiB)
@@ -29,6 +29,8 @@ export function registerServeCommand(program: Command): void {
     .option("--job-timeout-ms <ms>", "Time limit for each parser attempt", int(1), 120_000)
     .option("--sync-timeout-ms <ms>", "Time limit for a synchronous request to wait for a result", int(1), 15_000)
     .option("--upload-timeout-ms <ms>", "Time limit to receive a document", int(1), 30_000)
+    .option("--worker-heap-mb <mb>", "V8 heap limit for each parser worker (--max-old-space-size)", int(64, 65_536), 2048)
+    .option("--worker-rss-mb <mb>", "Resident memory limit for each parser worker. A job that exceeds it fails with WORKER_MEMORY_LIMIT and the worker restarts. 0 disables the check.", int(0, 1_048_576), 3072)
     .action(async (options: ServeOptions) => {
       try {
         const { serve } = await import("../serve/server.js")

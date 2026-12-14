@@ -64,7 +64,7 @@ export interface IRBlock {
   /** 그림 속 QR 코드 값 (type="image", `ParseOptions.qrCodes` 를 켰을 때 읽은 것만, #187) */
   qr?: string[]
   /** 그림 설명(대체 텍스트, type="image") — `ParseOptions.imageAlt` 를 켰을 때 사람이 쓴 것만(자동 생성·경로·파일 이름·숫자만인 설명은 뺌).
-   *  형식에 매이지 않는 필드: 지금은 PPTX(p:cNvPr@descr)·DOCX(wp:docPr@descr)가 채운다 */
+   *  형식에 매이지 않는 필드: 지금은 PPTX(p:cNvPr@descr)·DOCX(wp:docPr@descr)·PPT(도형 속성표 wzDescription)가 채운다 */
   alt?: string
   /** 인라인 강조 run-span (선택 — kordoc 생성 hwpx 왕복 채널 + 외래 실속성 볼드/이탤릭).
    *  존재하면 마크다운 변환이 **·*·` 마커를 재방출한다 */
@@ -309,7 +309,7 @@ export interface ParseOptions {
    *  눌리지 않는다. 안전한 스킴(http·https·mailto·tel, `#`)만. 기본 false — LLM·RAG 에는 주소를 두 번 싣는 표기라서 */
   htmlCellLinks?: boolean
   /** `"gfm"`: 모든 표를 HTML 없이 GFM 파이프 표로 — 세로 병합 칸은 덮인 행마다 같은 값, 가로 병합 칸은 시작 칸에만 값, 셀 안 표는 부모 표 뒤 독립 표로 꺼내고
-   *  부모·자식 관계를 `<!-- <table id="t2" parent_id="t1" /> -->` 표지로 남긴다(RAG 색인용). `htmlTables` 와 함께 쓸 수 없다. 기본: 병합·중첩 표는 HTML */
+   *  부모·자식 관계를 `<!-- <table id="t2" parent_id="t1" /> -->` 표지로 남긴다(RAG 색인용). `htmlTables: true` 와 함께 쓸 수 없다(`htmlTables: false` 는 된다). 기본: 병합·중첩 표는 HTML */
   tableFormat?: "gfm"
   /** 표 오른쪽 끝의 빈 열(서식 문서의 입력란) 보존 (#47).
    *  기본 false: 마크다운 가독성을 위해 후행 빈 열을 트림.
@@ -395,8 +395,8 @@ export interface ParseOptions {
    *  모든 형식의 그림(HWP·HWPX·HWP3·DOCX·PPTX·PDF), `images: false` 여도 읽는다. optional dependency `zxing-wasm` 이 필요하다 */
   qrCodes?: boolean
   /** 그림 설명(대체 텍스트)을 그림 블록 `alt` 와 Markdown 그림 자리 다음 줄 "*그림: 설명*" 으로 낸다. 기본 false — 끄면 출력 불변.
-   *  켜도 사람이 쓴 설명이 아닌 값은 뺀다: PowerPoint·Word 자동 생성 설명, 경로(드라이브 문자·\\·/ 로 시작), 그림 파일 이름, 숫자만.
-   *  지금은 PPTX·DOCX 를 읽는다. `images: false` 여도 낸다 */
+   *  켜도 사람이 쓴 설명이 아닌 값은 뺀다: PowerPoint·Word 자동 생성 설명, 경로(드라이브 문자·\\·/ 로 시작), 그림 파일 이름, 숫자만, 문장 부호만.
+   *  지금은 PPTX·DOCX·PPT 를 읽는다. `images: false` 여도 낸다 */
   imageAlt?: boolean
   /** XLSX 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 "25%"·"12.34%" 로 낸다. 기본 false: 끄면 원래 값(0.25) 그대로 */
   xlsxPercent?: boolean
@@ -518,7 +518,7 @@ export type ErrorCode =
 // ─── 파싱 결과 (discriminated union) ────────────────
 
 /** 감지된 파일 형식 */
-export type FileType = "hwpx" | "hwp" | "hwp3" | "hwpml" | "pdf" | "xlsx" | "xls" | "docx" | "pptx" | "odt" | "image" | "unknown"
+export type FileType = "hwpx" | "hwp" | "hwp3" | "hwpml" | "pdf" | "xlsx" | "xls" | "docx" | "pptx" | "ppt" | "odt" | "image" | "unknown"
 
 interface ParseResultBase {
   fileType: FileType

@@ -103,13 +103,18 @@ export function parseParagraph(
  * 이중으로 담으므로 Fallback 서브트리는 스킵한다. 한 번의 워크로 중첩
  * 텍스트박스·텍스트박스 안 표 셀 문단까지 문서 순서대로 수집한다.
  */
-export function collectTextboxParagraphs(node: Element, inTxbx = false, out: Element[] = [], depth = 0): Element[] {
-  if (depth > 40) return out
-  for (const el of effectiveChildElements(node)) {
+export function collectTextboxParagraphs(node: Element): Element[] {
+  const out: Element[] = []
+  // 깊이 상한(40) 대신 스택으로 걷는다(차례는 같다): 그룹 도형 30겹 안 글상자처럼 깊은 글이 경고 없이 빠졌다
+  const stack: Array<{ list: Element[]; i: number; inTxbx: boolean }> = [{ list: effectiveChildElements(node), i: 0, inTxbx: false }]
+  while (stack.length) {
+    const top = stack[stack.length - 1]
+    if (top.i >= top.list.length) { stack.pop(); continue }
+    const el = top.list[top.i++]
     if (matchesLocal(el, "Fallback")) continue
-    const nowIn = inTxbx || matchesLocal(el, "txbxContent")
+    const nowIn = top.inTxbx || matchesLocal(el, "txbxContent")
     if (nowIn && matchesLocal(el, "p")) out.push(el)
-    collectTextboxParagraphs(el, nowIn, out, depth + 1)
+    stack.push({ list: effectiveChildElements(el), i: 0, inTxbx: nowIn })
   }
   return out
 }
@@ -152,6 +157,8 @@ export function parseTable(
       let colSpan = 1
       let vMerge: RawDocxCell["vMerge"] = null
       const tcPrEls = getChildElements(tc, "tcPr")
+      // 변경 추적으로 지운 칸(w:tcPr/w:cellDel)은 지운 행(w:trPr/w:del)처럼 뺀다. 뒤 칸은 그 자리로 당겨진다(모든 변경을 받아들인 표와 같다)
+      if (tcPrEls.length > 0 && getChildElements(tcPrEls[0], "cellDel").length > 0) continue
       if (tcPrEls.length > 0) {
         const gridSpanEls = getChildElements(tcPrEls[0], "gridSpan")
         if (gridSpanEls.length > 0) {

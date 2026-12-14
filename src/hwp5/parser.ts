@@ -8,6 +8,7 @@ import { extractHwp5Images, extractHwp5ImagesLenient, collectHwp5BinData, collec
 import { inlineImagesIntoMarkdown, type PixelBudget } from "../image/transcode.js"
 import { decryptViewText } from "./crypto.js"
 import { parseLenientCfb, type LenientCfbContainer } from "./cfb-lenient.js"
+import { readCfb, findCfb, type ReadCfbContainer } from "./cfb-read.js"
 import { blocksToMarkdown, flattenLayoutTables, dedupeRunningHeaders, tableBudgetWarning } from "../table/builder.js"
 import { unframeLayoutTables } from "../table/layout-frames.js"
 import type { IRBlock, DocumentMetadata, InternalParseResult, ParseOptions, ParseWarning, OutlineItem } from "../types.js"
@@ -20,20 +21,14 @@ import { detectHwp5SectionPages, type Hwp5SectionPageDetect } from "./page-bound
 import { indexHwp5Tables } from "./table-ids.js"
 import { parseSection, createHwp5DocState } from "./body.js"
 import { oleObjectBlocks } from "./ole-chart.js"
+import { MAX_SHEET_TEXT, type SheetTextBudget } from "../xlsx/sheet-blocks.js"
 
 export { parseSection, createHwp5DocState, hasRealStrike, hasRealUnderline, type Hwp5DocState } from "./body.js"
 
-import { createRequire } from "module"
 import { locateMemoBlocks } from "../memo-notes.js"
-const require = createRequire(import.meta.url)
-const CFB: CfbModule = require("cfb")
 
-interface CfbEntry { name?: string; content?: Buffer | Uint8Array }
-interface CfbContainer { FileIndex?: CfbEntry[] }
-interface CfbModule {
-  parse(data: Buffer): CfbContainer
-  find(cfb: CfbContainer, path: string): CfbEntry | null
-}
+/** 찾기는 컨테이너마다 경로 사전을 한 번 만드는 findCfb(라이브러리 찾기는 부를 때마다 전체 경로를 대문자로 다시 만든다) */
+type CfbContainer = ReadCfbContainer
 
 /** 최대 섹션 수 — 비정상 파일에 의한 무한 루프 방지 */
 const MAX_SECTIONS = 100
@@ -65,7 +60,8 @@ export function openHwp5Container(buffer: Buffer, options?: Pick<ParseOptions, "
   const warnings: ParseWarning[] = []
 
   try {
-    cfb = CFB.parse(buffer)
+    // 라이브러리 parse 와 같은 결과를 스트림 사본 없이(컨테이너 전체를 한 번 더 복사하지 않는다)
+    cfb = readCfb(buffer)
   } catch {
     try {
       lenientCfb = parseLenientCfb(buffer)
@@ -78,7 +74,7 @@ export function openHwp5Container(buffer: Buffer, options?: Pick<ParseOptions, "
   // CFB 래퍼: strict/lenient 통합 인터페이스
   const readRawStream = (path: string): Buffer | null => {
     if (cfb) {
-      const entry = CFB.find(cfb, path)
+      const entry = findCfb(cfb, path)
       return entry?.content ? Buffer.from(entry.content) : null
     }
     return lenientCfb!.findStream(path)
@@ -183,9 +179,10 @@ export function readHwp5SectionRecords(c: Hwp5Container, sections: Buffer[], war
 }
 
 /** BinData 스토리지 — storageId(16진 BIN%04X) → 바이트(항목별 압축 정규화) */
-export function readHwp5BinData(c: Hwp5Container): Map<number, { data: Buffer; name: string }> {
+/** releaseRaw: 항목을 푼 뒤 압축 바이트(컨테이너 스트림 포함)를 놓는다. 같은 컨테이너로 BinData 를 다시 읽지 않는 쪽만 */
+export function readHwp5BinData(c: Hwp5Container, releaseRaw = false): Map<number, { data: Buffer; name: string }> {
   const readStream = c.encrypted ? c.findStream : undefined
-  return c.cfb ? collectHwp5BinData(c.cfb.FileIndex, readStream, c.warnings) : collectHwp5BinDataLenient(c.lenientCfb!, readStream, c.warnings)
+  return c.cfb ? collectHwp5BinData(c.cfb.FileIndex, readStream, c.warnings, releaseRaw) : collectHwp5BinDataLenient(c.lenientCfb!, readStream, c.warnings, releaseRaw)
 }
 
 /** budget 은 그림 인라인(inlineImages)이 쓰는 문서 그림 화소 예산(parse 가 문서마다 하나) */
@@ -245,10 +242,12 @@ export function parseHwp5Document(buffer: Buffer, options?: ParseOptions, budget
   let bins: Map<number, { data: Buffer; name: string }> | undefined
   const charts = new Map<number, IRBlock[]>()
   // charts 옵션을 켰을 때만(차트·엑셀 개체). 원본 표 구조 모드(layoutTables "keep", 패치·양식)는 내지 않는다 — 표 서수가 원본 표와 어긋난다
+  // 엑셀 개체 시트 글자 예산은 문서 하나에 하나(개체마다 새로 잡으면 개체 수만큼 곱해진다)
+  const sheetText: SheetTextBudget = { left: MAX_SHEET_TEXT, cells: doc.tableBudget }
   if (options?.charts && options.layoutTables !== "keep") doc.oleBlocks = storageId => {
     if (!charts.has(storageId)) {
       bins ??= readHwp5BinData(c)
-      charts.set(storageId, oleObjectBlocks(bins.get(storageId)?.data, warnings, doc.tableBudget))
+      charts.set(storageId, oleObjectBlocks(bins.get(storageId)?.data, warnings, doc.tableBudget, sheetText))
     }
     return charts.get(storageId)!
   }
@@ -340,7 +339,7 @@ export function parseHwp5Document(buffer: Buffer, options?: ParseOptions, budget
 /** DocInfo 스트림 파싱 (best-effort) */
 function parseDocInfoStream(cfb: CfbContainer, compressed: boolean): HwpDocInfo | null {
   try {
-    const entry = CFB.find(cfb, "/DocInfo")
+    const entry = findCfb(cfb, "/DocInfo")
     if (!entry?.content) return null
     const data = compressed ? decompressStream(Buffer.from(entry.content)) : Buffer.from(entry.content)
     const records = readRecords(data)
@@ -444,11 +443,17 @@ function extractHwp5Metadata(cfb: CfbContainer, metadata: DocumentMetadata): voi
   try {
     // HWP 전용 SummaryInformation 먼저, 없으면 표준 OLE2
     const summaryEntry =
-      CFB.find(cfb, "/\x05HwpSummaryInformation") ||
-      CFB.find(cfb, "/\x05SummaryInformation")
-    if (!summaryEntry?.content) return
+      findCfb(cfb, "/\x05HwpSummaryInformation") ||
+      findCfb(cfb, "/\x05SummaryInformation")
+    if (summaryEntry?.content) summaryInfoMetadata(Buffer.from(summaryEntry.content), metadata)
+  } catch {
+    // best-effort — 실패 시 조용히 무시
+  }
+}
 
-    const data = Buffer.from(summaryEntry.content)
+/** OLE2 SummaryInformation 속성 집합 바이트 → 제목·지은이·설명·키워드·날짜 (HWP5·PPT 공통). 실패 시 조용히 무시 */
+export function summaryInfoMetadata(data: Buffer, metadata: DocumentMetadata): void {
+  try {
     if (data.length < 48) return
 
     // OLE2 Property Set Header: byte order(2) + version(2) + OS(4) + CLSID(16) + numSets(4) = 28
@@ -525,8 +530,8 @@ function readPropFileTime(data: Buffer, at: number): string | undefined {
 
 /** 메타데이터만 추출 (전체 파싱 없이) — MCP parse_metadata용 */
 export function extractHwp5MetadataOnly(buffer: Buffer): DocumentMetadata {
-  const cfb = CFB.parse(buffer)
-  const headerEntry = CFB.find(cfb, "/FileHeader")
+  const cfb = readCfb(buffer)
+  const headerEntry = findCfb(cfb, "/FileHeader")
   if (!headerEntry?.content) throw new KordocError("FileHeader 스트림 없음")
   const header = parseFileHeader(Buffer.from(headerEntry.content))
   if (header.signature !== "HWP Document File") throw new KordocError("HWP 시그니처 불일치")
@@ -549,7 +554,7 @@ function findViewTextSections(cfb: CfbContainer, compressed: boolean): Buffer[] 
   let totalDecompressed = 0
 
   for (let i = 0; i < MAX_SECTIONS; i++) {
-    const entry = CFB.find(cfb, `/ViewText/Section${i}`)
+    const entry = findCfb(cfb, `/ViewText/Section${i}`)
     if (!entry?.content) break
     let decrypted: Buffer
     try {
@@ -582,7 +587,7 @@ function findSections(cfb: CfbContainer): Buffer[] {
   const sections: Array<{ idx: number; content: Buffer }> = []
 
   for (let i = 0; i < MAX_SECTIONS; i++) {
-    const entry = CFB.find(cfb, `/BodyText/Section${i}`)
+    const entry = findCfb(cfb, `/BodyText/Section${i}`)
     if (!entry?.content) break
     sections.push({ idx: i, content: Buffer.from(entry.content) })
   }

@@ -77,7 +77,7 @@ if (result.success) {
 }
 ```
 
-- `pages` 는 블록에 쪽 번호가 붙는 포맷(HWP·HWPX·PDF, XLS(X)는 시트 = 한 쪽, PPTX 는 슬라이드 = 한 쪽, DOCX 는 Word 가 저장한 조판 쪽)에서만 나옵니다. DOCX 는 조판 쪽 나눔 표지(`w:lastRenderedPageBreak`)로 센 쪽 수가 `docProps/app.xml` 의 `Pages` 와 같을 때만 쪽을 매기고, 표지가 없거나(Word 밖에서 만든 문서) 쪽 수가 다르면 필드를 생략합니다.
+- `pages` 는 블록에 쪽 번호가 붙는 포맷(HWP·HWPX·PDF, XLS(X)는 시트 = 한 쪽, PPT·PPTX 는 슬라이드 = 한 쪽, DOCX 는 Word 가 저장한 조판 쪽)에서만 나옵니다. DOCX 는 조판 쪽 나눔 표지(`w:lastRenderedPageBreak`)로 센 쪽 수가 `docProps/app.xml` 의 `Pages` 와 같을 때만 쪽을 매기고, 표지가 없거나(Word 밖에서 만든 문서) 쪽 수가 다르면 필드를 생략합니다.
 - 쪽 경계 신뢰도는 `metadata.pageMode` — `"layout"`(조판 캐시 기반 실제 쪽) / `"section"`(섹션 근사).
 
 **파싱 옵션** (`parse(buffer, options)` · CLI 플래그)
@@ -98,7 +98,7 @@ if (result.success) {
 | `plain` | `--plain` | 그림 자리 표시·링크 URL·밑줄·굵게 없이 글 위주 Markdown(제목·목록·표 구조 유지, `blocks` 는 그대로). 첨자 `<sup>`·`<sub>` 는 `10^4`·`H_2O` 로 |
 | `htmlTables` | `--html-tables` | 모든 표를 HTML 로, 태그마다 한 줄씩 들여써서(첫 행 `<th>`) |
 | `htmlCellLinks` | `--html-cell-links` | HTML 표 셀의 `[텍스트](URL)`·URL 을 `<a href>` 로(뷰어에서 클릭). 기본 꺼짐 — LLM·RAG 에는 주소를 두 번 싣는 표기 |
-| `tableFormat` | `--table-format gfm` | `"gfm"`: 모든 표를 HTML 없이 GFM 파이프 표로(세로 병합 칸은 덮인 행마다 같은 값, 가로 병합 칸은 시작 칸에만 값). 셀 안 표는 부모 표 뒤 독립 표로 꺼내고 관계를 `<!-- <table id="t2" parent_id="t1" /> -->` 표지로 남김(RAG 색인용, `htmlTables` 와 함께 못 씀). 다른 값은 `success: false` 로 거절 |
+| `tableFormat` | `--table-format gfm` | `"gfm"`: 모든 표를 HTML 없이 GFM 파이프 표로(세로 병합 칸은 덮인 행마다 같은 값, 가로 병합 칸은 시작 칸에만 값). 셀 안 표는 부모 표 뒤 독립 표로 꺼내고 관계를 `<!-- <table id="t2" parent_id="t1" /> -->` 표지로 남김(RAG 색인용, `htmlTables: true` 와 함께 못 씀). 다른 값은 `success: false` 로 거절 |
 | `password` | `--password` | 열기 암호 문서(HWPX·HWP3·HWP5, 한컴 DRM 은 해당 없음) |
 | `tables` | `--no-tables` | `false` 면 PDF 표 감지 끔(테두리 상자가 표로 잡혀 순서가 뒤집히는 2단 시험지 등) |
 | `removeHeaderFooter` | `--no-header-footer` | PDF 머리글/바닥글 제거(기본 켬, 3쪽 이상) |
@@ -114,7 +114,7 @@ if (result.success) {
 | `dropBlankImages` | `--drop-blank-images` | 거의 한 색인 그림(흰 바탕 합성 뒤 채널마다 최댓값−최솟값 24 이하: 빈 판·단색 띠·옅은 그러데이션)을 그림 블록·`images`·글 속 참조에서 뺀다(기본 false, 그림 바이트를 낼 때만). 모든 형식 — PDF 는 디코딩한 화소, 다른 형식은 원본을 풀어 본다(BMP 내장 디코더, 그 밖 optional dependency `sharp`, WMF·EMF 는 남김) |
 | `maxImages`·`maxImageBytes` | `--max-images`·`--max-image-bytes` | PDF 문서당 그림 추출 상한(기본 200개·128MB). 넘는 그림은 그림 블록·`images` 모두 빠지고, `SKIPPED_IMAGE` 경고에 생략한 쪽 범위가 적힌다. 그림 하나가 띠 조각 여럿으로 저장된 긴 문서에서 올린다(#294). PDF 전용 |
 | `qrCodes` | `--qr-codes` | 그림 속 QR 코드 값을 그림 블록 `qr` 과 Markdown 그림 자리 다음 줄에(http(s) URL 은 자동 링크 `<URL>`, 모든 형식, `images: false` 여도 읽음). optional dependency `zxing-wasm` 필요 |
-| `imageAlt` | `--image-alt` | 그림 설명(대체 텍스트)을 그림 블록 `alt` 와 Markdown 그림 자리 다음 줄 `*그림: 설명*` 으로(표 칸은 `<br>` 뒤). `![image](…)` 꼴은 그대로. 켜도 PowerPoint·Word 자동 생성 설명·경로(`C:\`·`\\`·`/` 로 시작)·그림 파일 이름·숫자만인 설명은 뺌(만든 사람의 사용자 이름·폴더가 새지 않게). 지금은 PPTX·DOCX, `images: false` 여도 냄. 기본 끔(끄면 출력 불변) |
+| `imageAlt` | `--image-alt` | 그림 설명(대체 텍스트)을 그림 블록 `alt` 와 Markdown 그림 자리 다음 줄 `*그림: 설명*` 으로(표 칸은 `<br>` 뒤). `![image](…)` 꼴은 그대로. 켜도 PowerPoint·Word 자동 생성 설명·경로(`C:\`·`\\`·`/` 로 시작)·그림 파일 이름·숫자만·문장 부호만인 설명은 뺌(만든 사람의 사용자 이름·폴더가 새지 않게). 확장자 없는 파일 이름은 가르지 못함(옛 PowerPoint 는 그림을 넣을 때 설명 칸에 파일 이름을 채우기도 함). 지금은 PPTX·DOCX·PPT, `images: false` 여도 냄. 기본 끔(끄면 출력 불변) |
 | `xlsxPercent` | `--xlsx-percent` | XLSX 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 `25%`·`12.34%` 로. 기본 끔(칸의 원래 값 `0.25` 그대로) |
 | `pptxOrder` | `--pptx-order position` | PPTX 슬라이드 안 도형을 읽는 순서. 기본 `"xml"`: 슬라이드 XML 에 저장된 순서(만든 순서). `"position"`: 화면 위 자리로 위→아래·왼→오른쪽, 제목 개체 틀 먼저(그룹·mc:AlternateContent 는 한 덩어리, 위치 없는 개체 틀은 레이아웃·마스터 자리를 물려받음). 겹쳐서 자를 수 없거나 위치를 모르는 도형이 있는 슬라이드·그룹 안은 저장 순서, `layoutTables: "keep"` 에서는 저장 순서 (#316) |
 | `charts` | `--charts` | 차트 값을 표로(캡션 "차트: 제목 (종류)", 첫 열 항목·분산형은 x 값, 그 뒤 계열 열), SmartArt 를 중첩 목록으로. HWP·HWPX·DOCX·PPTX·XLSX. HWP·HWPX 안 엑셀 개체(OLE)도 시트 표로(캡션 "엑셀 개체: 시트 이름"). 기본 끔(끄면 출력 불변), `layoutTables: "keep"` 에서는 내지 않음 |
@@ -448,6 +448,7 @@ npx kordoc redact 민원서류.hwpx --mask-char '*' -o 마스킹.hwpx      # 마
 npx kordoc redact 계약서.hwp --rules rrn,phone,crn --json --dry-run # 룰 선택 + 위치별 리포트만 (crn·IP 는 opt-in)
 npx kordoc redact 민원서류.hwpx --rules rrn,phone,email,name,address -o 마스킹.hwpx  # 이름·주소까지 (opt-in)
 npx kordoc redact 민원서류.hwpx --model -o 마스킹.hwpx              # 이름·주소를 학습 모델로도 (맨 이름·가린 이름까지, 아래 참고)
+npx kordoc redact 명부.hwpx --rules phone,name --keep 02-450-1234 --keep 김민수 -o 마스킹.hwpx  # 남길 글 (아래 참고)
 npx kordoc redact 공문.pdf                                         # PDF·DOCX 등은 마스킹된 .redacted.md 만
 
 # 렌더
@@ -464,6 +465,11 @@ npx kordoc watch ./문서 --webhook https://api/hook  # 웹훅 알림
 ```
 
 - 개인정보 마스킹 결과는 공개 전에 사람이 최종 확인해야 합니다. 이미지 속 글자는 자동 탐지 범위에 포함되지 않습니다.
+- `redact --keep <글>`(여러 번 줄 수 있음, MCP `redact_document` 의 `keep`, 라이브러리 `redactText`·`redactMarkdown` 의 `keep`)은 기관 대표번호·담당자
+  이름처럼 남길 글을 처음부터 가리지 않습니다. 걸린 글이 남길 글과 같거나(띄어쓰기·하이픈·점·괄호 무시, 영문 대소문자 무시) 남길 글 안에 낱말째 들어
+  있으면("가온시청 031-123-4567" 안의 번호) 남기고, 글자 일부만 겹치면 가립니다(남길 "김민수" 가 다른 사람 "김민" 을 남기지 않게). 본문·표·머리말·
+  미리보기 글 어디서나 같은 기준이고 재검사도 남긴 글을 잔존으로 세지 않습니다. 문서 정보·메모의 작성자 칸은 남길 글이어도 가립니다.
+  `--json` 리포트의 `kept` 는 본문에서 걸렸지만 남긴 곳 수입니다. 같은 비교 함수는 라이브러리 `redactKeepMatcher(keep)` 입니다.
 - `redact --model` 은 인명·주소를 사전·문맥 룰과 함께 학습 모델 [schift-io/schift-ko-pii-ax-v1](https://huggingface.co/schift-io/schift-ko-pii-ax-v1)
   로도 찾습니다(name·address 룰을 함께 켬). 룰이 일부러 놓치는 문맥 없는 맨 이름("이수아는 …"), 가린 이름(`홍○동`·`김영*`), 띄어 쓴
   이름(`정 하 늘`), 동·지번만 있는 주소까지 잡고, 가리는 서식은 룰과 같습니다(성·시·군·구는 남김). 처음 한 번 int8 모델(151MB, `--model q4` 는
@@ -541,7 +547,7 @@ Windows 에서 Claude Desktop 이 `.cmd` 를 못 찾으면 `"command": "cmd", "a
 
 | 도구 | 설명 |
 |------|------|
-| `parse_document` | HWP/HWPX/PDF/XLSX/DOCX/PPTX/ODT → Markdown (메타데이터 포함) |
+| `parse_document` | HWP/HWPX/PDF/XLSX/DOCX/PPTX/PPT/ODT → Markdown (메타데이터 포함) |
 | `detect_format` | 매직 바이트로 포맷 감지 |
 | `parse_metadata` | 메타데이터만 빠르게 |
 | `parse_pages` | 특정 쪽 범위만 |
@@ -561,7 +567,7 @@ Windows 에서 Claude Desktop 이 `.cmd` 를 못 찾으면 `"command": "cmd", "a
 | `place_seal` | 도장/서명 이미지를 앵커 문구 위에 부유 배치 |
 | `add_memo` | 앵커 문구에 메모(한글 메모 넣기) 달기 — 본문 글·서식은 그대로. 문서의 메모는 `parse_document` 의 `memos` 로 읽는다 |
 | `render_document` | HWPX·HWP 를 조판 그대로 PNG/JPEG(응답 이미지)·SVG/HTML/PDF(파일)로 — 생성·수정 결과를 AI 가 눈으로 검증 |
-| `redact_document` | 개인정보 탐지 + 서식 보존 마스킹 (HWPX/HWP 는 머리말·각주·미리보기·문서 정보까지 + 잔존 재검사, 그 외는 마스킹된 Markdown) |
+| `redact_document` | 개인정보 탐지 + 서식 보존 마스킹 (HWPX/HWP 는 머리말·각주·미리보기·문서 정보까지 + 잔존 재검사, 그 외는 마스킹된 Markdown). `keep` 에 남길 글 목록 |
 | `crop_regions` | 렌더 영역(표·이미지·문단·도형)을 쪽 이미지에서 실배율로 잘라 저장 + regions.json |
 | `extract_tables` | 표 분류(데이터표/조직도류/불확실) + 쪽·bbox + 정책별 crop — 조직도는 이미지로, 데이터표는 구조로 |
 
@@ -577,7 +583,7 @@ Windows 에서 Claude Desktop 이 `.cmd` 를 못 찾으면 `"command": "cmd", "a
 |------|------|
 | `parse(buffer, options?)` | 포맷 자동 감지 → Markdown + `IRBlock[]` (파일 경로 문자열도 받음) |
 | `parseHwpx` · `parseHwp` · `parseHwp3` · `parseHwpml` | HWPX · HWP 5.x · HWP 3.x(1996~2002) · HWPML 전용 — 모두 `(buffer, options?)` |
-| `parsePdf` · `parseDocx` · `parsePptx` · `parseXlsx` · `parseXls` · `parseOdt` | PDF · DOCX · PPTX · XLSX · XLS(Excel 97~2003, BIFF8) · ODT 전용 |
+| `parsePdf` · `parseDocx` · `parsePptx` · `parsePpt` · `parseXlsx` · `parseXls` · `parseOdt` | PDF · DOCX · PPTX · PPT(PowerPoint 97~2003) · XLSX · XLS(Excel 97~2003, BIFF8) · ODT 전용 |
 | `parseImage(buffer, options?)` | 이미지(PNG/JPG/WebP·TIFF·GIF·BMP·AVIF·HEIC·PCX) 전용 — 내장 OCR 상시 적용 |
 | `detectFormat(buffer)` | 동기 매직 바이트 감지 — 하위 호환을 위해 ZIP 은 `hwpx`, OLE2 는 `hwp` 반환 |
 | `await detectZipFormat(buffer)` | ZIP 내부 구조로 `hwpx`·`xlsx`·`docx`·`pptx`·`odt`·`unknown` 구분 |
@@ -585,7 +591,7 @@ Windows 에서 Claude Desktop 이 `.cmd` 를 못 찾으면 `"command": "cmd", "a
 
 ZIP 종류를 가르려면 `detectFormat()` 이 `hwpx` 일 때 `await detectZipFormat(buffer)` 를 쓰세요.
 
-<a id="형식별-함수"></a>**형식별 함수**(`parseHwpx`·`parsePdf` 등)는 파서 옵션만 적용합니다. `parse()` 가 결과에 거는 후처리 옵션, 곧 `images: false` 의 이미지 바이트 떼기, `classifyTables`, `plain`, `htmlTables`, `htmlCellLinks`, 쪽별 마크다운 `pages` 결과, `signal` 은 보지 않습니다. 같은 결과가 필요하면 `parse()` 를 쓰세요(쪽별 마크다운은 `blocksToPages(result.blocks)` 로도 얻습니다). 함께 쓸 수 없는 옵션(`htmlTables` 와 `tableFormat`), 모르는 `tableFormat` 값, 틀린 OCR 옵션 값은 `parse()` 와 같은 규칙으로 거절합니다(`success: false`).
+<a id="형식별-함수"></a>**형식별 함수**(`parseHwpx`·`parsePdf` 등)는 파서 옵션만 적용합니다. `parse()` 가 결과에 거는 후처리 옵션, 곧 `images: false` 의 이미지 바이트 떼기, `classifyTables`, `plain`, `htmlTables`, `htmlCellLinks`, 쪽별 마크다운 `pages` 결과, `signal` 은 보지 않습니다. 같은 결과가 필요하면 `parse()` 를 쓰세요(쪽별 마크다운은 `blocksToPages(result.blocks)` 로도 얻습니다). 함께 쓸 수 없는 옵션(`htmlTables: true` 와 `tableFormat`), 모르는 `tableFormat` 값, 틀린 OCR 옵션 값은 `parse()` 와 같은 규칙으로 거절합니다(`success: false`).
 
 ### 비교 · 양식 · 편집
 
@@ -625,7 +631,8 @@ ZIP 종류를 가르려면 `detectFormat()` 이 `hwpx` 일 때 `await detectZipF
 | 함수 | 설명 |
 |------|------|
 | `lintGongmunText(text, { document?, parsed? })` | 공문서 표기법 27룰 + AI 슬롭 2룰 (`document: true` 면 붙임·"끝." 문서 단위 검사 포함, `parsed: true` 는 문서를 파싱한 글 — 원고 전용 규칙 제외) |
-| `redactMarkdown(text, options?)` / `redactText(...)` | 개인정보 탐지 + 마스킹 — 텍스트 단위 (파일 단위는 CLI `redact`·MCP `redact_document`). `modelSpans` 에 학습 모델 스팬을 주면 인명·주소에 섞는다 |
+| `redactMarkdown(text, options?)` / `redactText(...)` | 개인정보 탐지 + 마스킹: 텍스트 단위 (파일 단위는 CLI `redact`·MCP `redact_document`). `modelSpans` 에 학습 모델 스팬을 주면 인명·주소에 섞는다. `keep` 에 남길 글을 주면 가리지 않고 `kept` 에 그 수 |
+| `redactKeepMatcher(keep)` | 가리기의 남길 글 비교 함수 `(걸린 글, 그 글이 든 글, 자리) => 남길지`. 두 글자 넘는 남길 글이 없으면 `undefined` |
 | `loadPiiModel({ variant? })` | 인명·주소 학습 모델(schift-ko-pii-ax-v1, int8·q4) — `await m.detect(text)` 의 스팬을 같은 `text` 의 `redactMarkdown(text, { rules, modelSpans })` 로 |
 | `blocksToChunks(blocks, options?)` | RAG 구조 청크 — 헤딩·개조식 위계 breadcrumb + 표 독립 청크 |
 | `blocksToMarkdown(blocks)` | IRBlock[] → Markdown |
@@ -669,7 +676,8 @@ import type {
 | **XLS** (Excel 97~2003) | OLE2 + BIFF8 | Workbook 스트림, SST 공유 문자열, 셀·시트 추출 |
 | **DOCX** (Word) | ZIP + XML DOM | 스타일 헤딩, 번호 매기기(실제 번호 라벨), 각주, 하이퍼링크, 이미지 추출 |
 | **ODT** (OpenDocument Text) | ZIP + XML DOM | 문단, 제목, 중첩 목록, 링크, 위·아래첨자, 병합·반복 표, 메타데이터. 글상자와 사용자 정의 도형의 글은 본문 앵커 순서로 읽고 각주와 미주 본문도 추출. 쪽 범위·이미지 추출·암호 문서는 지원 범위 밖 |
-| **PPTX** (PowerPoint) | ZIP + XML DOM | 발표 순서(sldIdLst), 슬라이드 = 쪽, 도형은 저장 순서(`pptxOrder: "position"` 이면 화면 위치 순서: 위→아래·왼→오른쪽, 제목 먼저), 구역(섹션) 이름·제목 개체 틀 헤딩, 본문 글머리 목록(2단), 병합 표, 발표자 노트(인용), 수식(OMML → LaTeX, 인라인 `$…$`·단락 `$$…$$`), 이미지 추출, 숨긴 슬라이드 제외. 차트·SmartArt 글은 경고만 |
+| **PPTX** (PowerPoint) | ZIP + XML DOM | 발표 순서(sldIdLst), 슬라이드 = 쪽, 도형은 저장 순서(`pptxOrder: "position"` 이면 화면 위치 순서: 위→아래·왼→오른쪽, 제목 먼저), 구역(섹션) 이름·제목 개체 틀 헤딩, 본문 글머리 목록(2단, 글머리·번호는 도형·레이아웃·마스터 양식에서 물려받음), 병합 표, 발표자 노트(인용), 수식(OMML → LaTeX, 인라인 `$…$`·단락 `$$…$$`), 이미지 추출, 숨긴 슬라이드 제외. 차트·SmartArt 글은 경고만 |
+| **PPT** (PowerPoint 97~2003) | OLE2 + 레코드 ([MS-PPT]) | 편집 기록·persist 표로 살아 있는 레코드만, 슬라이드 = 쪽, 도형은 그리는 순서, 제목 개체 틀 헤딩, 글머리 문단은 목록(문단 수준 → 2단 목록, 문단이 정하지 않은 글머리는 글 종류별 주 마스터·문서 기본 양식에서 물려받음), 자동 번호 문단은 번호 목록(PP9 확장의 체계·시작 번호 → `a)`·`(1)`·`①`·`A.` 같은 표지), 그 밖 글상자 문단, 그림 도형은 그리는 차례대로 그림(`images`, Pictures 스트림의 PNG·JPEG·EMF·WMF·PICT·TIFF, DIB 는 BMP 로; QR·빈 그림·형식 바꾸기는 PPTX 와 같음, `imageAlt` 면 도형 속성표의 설명), 발표자 노트(인용), 숨긴 슬라이드 건너뜀, 쪽 번호·날짜·바닥글 개체 틀 버림, 문서 요약 정보(제목·지은이·날짜). 마스터의 번호 양식·표·메모·암호 문서는 아직 범위 밖 |
 | **이미지** (PNG/JPG/WebP·TIFF·GIF·BMP·AVIF·HEIC·PCX) | sharp + 내장 OCR (BMP·PCX 는 내장 디코더, HEIC 는 `npm install libheif-js`) | 스크린샷·스캔·팩스·휴대폰 사진 직접 입력, 멀티페이지 TIFF·DCX 는 페이지마다, 래스터 괘선으로 표 복원. JPEG 2000·PSD 등은 형식 이름을 담아 거절 |
 
 ---

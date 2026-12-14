@@ -1,7 +1,9 @@
 import JSZip from "jszip"
 import { ODT_MIME_TYPE, readZipMimeType } from "../detect.js"
 import { formatNumber, type NumFmt } from "../hwp5/numbering.js"
-import { digitByDigit, HANGUL_DIGITS, HANJA_DIGITS, nativeKoreanNumber } from "../shared/numbering.js"
+import {
+  digitByDigit, HANGUL_DIGITS, HANJA_DIGITS, nativeKoreanNumber, tableOrDigits, GAPEUL_HANJA, ZODIAC_HANJA,
+} from "../shared/numbering.js"
 import { readZipEntry, ZipBombError } from "../hwpx/parser-shared.js"
 import { escapeLiteralTags, tidyScriptTags, wrapScript, type ScriptKind } from "../script-tags.js"
 import { elementChildren, MAX_XML_DEPTH } from "../shared/xml.js"
@@ -135,7 +137,7 @@ function readMetadata(root: Element | undefined, version: string | null): Docume
 }
 
 /** NumFmt 에 없는 LibreOffice 한국어 번호 — 고유어 수사(하나·둘), 자리마다 한글·한자 숫자(일영·一零) */
-type OdtNumFmt = NumFmt | "nativeKorean" | "hangulDigits" | "hanjaDigits"
+type OdtNumFmt = NumFmt | "nativeKorean" | "hangulDigits" | "hanjaDigits" | "tianGan" | "diZi"
 
 type ListLevel = { type: "ordered"; start: number; format: OdtNumFmt | "none"; prefix: string; suffix: string } | { type: "unordered" }
 type OrderedLevel = Extract<ListLevel, { type: "ordered" }>
@@ -161,12 +163,19 @@ const KOREAN_NUM_FORMATS: Record<string, OdtNumFmt> = {
   "一, 二, 三, ... (ko)": "hanjaDigits",
 }
 
+/**
+ * style:num-format 값 "甲, 乙, 丙, ..."(천간)·"子, 丑, 寅, ..."(지지). 표(10·12자)를 넘는 번호는
+ * 다른 표 형식(fromTable)처럼 아라비아 숫자로 낸다(되풀이하지 않는다)
+ */
+const STEM_BRANCH_TABLES = { tianGan: GAPEUL_HANJA, diZi: ZODIAC_HANJA } as const
+const STEM_BRANCH_FORMATS: Record<string, OdtNumFmt> = { "甲": "tianGan", "子": "diZi" }
+
 function numberFormat(value: string | null): OdtNumFmt | "none" {
   if (value === null) return "digit"
   const known = KOREAN_NUM_FORMATS[value.trim()]
   if (known) return known
   const first = [...value.trim()][0]
-  return first === undefined ? "none" : NUM_FORMATS[first] ?? "digit"
+  return first === undefined ? "none" : STEM_BRANCH_FORMATS[first] ?? NUM_FORMATS[first] ?? "digit"
 }
 
 function formatOdtNumber(n: number, format: OdtNumFmt): string {
@@ -174,6 +183,8 @@ function formatOdtNumber(n: number, format: OdtNumFmt): string {
     case "nativeKorean": return nativeKoreanNumber(n)
     case "hangulDigits": return digitByDigit(n, HANGUL_DIGITS)
     case "hanjaDigits": return digitByDigit(n, HANJA_DIGITS)
+    case "tianGan":
+    case "diZi": return tableOrDigits(n, STEM_BRANCH_TABLES[format])
     default: return formatNumber(n, format)
   }
 }

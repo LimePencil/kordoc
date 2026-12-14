@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Windows: 워커를 작업 개체(job object)에 넣어, quit 로 스스로 끝난 워커가 남긴 자식도 끕니다. 종전 Windows 경로는 끝난 워커에 `taskkill /T` 를 쓸 수 없어(끝난 워커의 자식을 찾지 못함) 아무것도 하지 않았습니다(코드상, Windows 실행 확인 못 함). 작업은 핸들이 닫히면 안의 프로세스를 끄도록 두어(KILL_ON_JOB_CLOSE) 이 프로세스가 끝날 때도 워커와 자식이 함께 끝납니다. 작업 개체를 못 쓰면 종전처럼 `taskkill /T` 로 끕니다.
+- PATH 에서 `node`·`kordoc` 를 찾을 때 현재 폴더를 보지 않습니다. 종전엔 `shutil.which` 가 Windows 에서 현재 폴더를 PATH 보다 먼저 보아 문서 폴더 같은 곳의 `node.exe` 를 실행할 수 있었고(코드상), PATH 의 빈 항목·상대 항목도 현재 폴더 기준이었습니다. PATH 의 절대 경로 항목만 차례로 보고(Windows 는 따옴표를 걷고 `.exe`·`.cmd` 를 붙여서도), `node="node"` 처럼 이름만 준 것도 같은 방식으로 찾아 절대 경로로 실행합니다.
+- **동작 변경**: `KordocConfig(env=...)` 를 만들 때 꼴을 봅니다. 이름·값이 문자열이 아니면 `TypeError`, 이름이 비었거나 `=`·NUL 이 들었거나 값에 NUL 이 있으면 `ValueError` 입니다. 종전엔 그대로 받아 워커를 띄울 때 asyncio 의 `TypeError`·`ValueError` 가 그대로 샜습니다.
+- 요청 id 가 클라이언트마다 다른 묶음에서 나옵니다(클라이언트마다 2^32 개, 묶음 시작은 프로세스마다 무작위, JSON 안전 정수 안). 종전엔 클라이언트마다 1 부터라 같은 `assets_dir` 를 쓰는 두 클라이언트의 자산 폴더 이름이 `kordoc-1-*` 로 겹쳐, 제한 시간 메시지가 안내하는 `kordoc-<id>-*` 정리가 다른 클라이언트의 폴더까지 가리켰습니다. 요청 id 를 1 부터라고 가정하지 마세요.
+- 스스로 끝난 워커(요청 중 장애, 요청 사이 종료)가 남긴 자식을 끕니다. 종전엔 `kill()` 이 끝난 워커를 보고 아무것도 하지 않아, 워커가 띄운 자식이 고아로 남았습니다(60초 사는 자식: 60초 → 0.1초 안팎). 끝난 워커의 프로세스 그룹을 한 번 끕니다(그룹에 프로세스가 남은 동안 그 id 는 다른 프로세스가 받지 못합니다).
+- 상대 경로 `cli`(와 폴더가 붙은 `node`)는 `KordocConfig` 를 만들 때, 상대 경로 `KORDOC_CLI` 는 클라이언트가 처음 워커를 띄울 때의 현재 폴더로 한 번 풉니다. 종전엔 워커를 띄울 때마다 그때의 현재 폴더로 다시 풀어, 시작 뒤 `os.chdir` 하면 교체 워커가 `KordocStartError` 로 뜨지 않아 그 뒤 요청이 모두 실패했습니다.
+- 링크 뒤 `..` 가 든 경로(`"link/../doc.hwpx"`)를 OS 가 여는 파일 그대로 보냅니다. 종전엔 `os.path.abspath` 가 `..` 를 글자로 줄여, 링크가 가리키는 폴더의 위가 아니라 링크가 놓인 폴더의 `doc.hwpx`(다른 파일)를 파싱했습니다. `..` 가 있으면 그 앞 폴더를 실제 경로로 푼 뒤 이름을 붙입니다(문서 파일, `assets_dir`, `warmup` 문서, OCR 모델 파일 경로).
+- 부모 감시: 이 프로세스가 `close()` 없이 끝나면(터미널 닫힘 SIGHUP, SIGKILL) 파싱 중인 워커도 0.5초 안팎에 그룹째 끝납니다. 종전엔 워커가 제 세션이라 터미널 그룹 신호가 닿지 않고 파싱하는 동안 stdin 을 읽지 않아, 파싱이 끝날 때까지 고아로 돌았습니다(10초 파싱 중 SIGHUP: 부모 뒤 9.7초 → 0.5초 안팎, 멈춘 문서면 끝없이 → 같음). 워커 안 감시 스레드(`_watch.cjs`, `NODE_OPTIONS` 의 `--require` 로 덧붙임)가 0.5초마다 부모를 봅니다. 워커마다 RSS 가 8MB 쯤 늘어납니다.
+- 비동기 클라이언트가 먼저 기다린 요청에게 먼저 자리를 줍니다. 종전엔 돌려받은 자리를 같은 루프 차례에 다음 요청을 보낸 작업이 먼저 가져가, 요청을 잇달아 보내는 작업 옆에서 기다리던 요청이 밀렸습니다(0.1초짜리 요청 20개를 잇달아 보내는 작업 옆에서 3초 동안 한 번도 자리를 못 받고 `KordocTimeout` → 앞 요청 하나 뒤에 끝남).
 - 응답 `error` 가 객체가 아니면(문자열) `AttributeError` 가 새어 나갔습니다. `KordocWorkerCrashed` 로 알리고 그 워커를 버립니다.
 - **동작 변경**: `KordocConfig` 가 잘못된 값을 만들 때 `ValueError` 로 알립니다. 제한 시간(`request_timeout` 은 `None` 도 됨)은 0 보다 큰 초, `max_request_bytes`·`max_response_bytes`·`max_worker_rss_bytes` 는 1 이상 정수, `stderr_tail_bytes` 는 0 이상 정수입니다. 종전엔 검사 없이 받았습니다.
 - `KordocTimeout.request_id`: 제한 시간을 넘긴 요청의 id. `image_transport="files"` 요청이면 `assets_dir` 아래 `kordoc-<request_id>-*` 폴더가 남았을 수 있다고 메시지에도 적습니다(호출자 소유라 SDK 는 지우지 않습니다).
@@ -10,7 +19,7 @@
 
 - 응답의 `assetsDir` 는 `image_transport="files"` 요청이 준 `assets_dir` 바로 아래 이 요청의 `kordoc-<id>-*` 폴더일 때만 받고, 아니면 `KordocWorkerCrashed` 로 그 워커를 버립니다. 이미지 `dataRef.path` 는 그 폴더 안 파일 이름만 받고(경로·`..`·절대 경로면 `read()` 가 `ValueError`), 폴더 밖을 가리키는 링크도 읽지 않습니다. 종전엔 워커가 준 값을 그대로 이어 inline 요청에도 호스트 파일(`/etc/hosts`)을 이미지로 읽었습니다.
 
-- **동작 변경**: 워커를 제 프로세스 그룹(POSIX 새 세션, Windows 새 프로세스 그룹)으로 띄우고, 제한 시간·취소·close 로 끝낼 때 워커의 자손까지 끕니다. 종전엔 워커만 끝내 node 를 감싼 샌드박스 실행기(gVisor `runsc` 등)나 워커가 띄운 자식이 남았습니다. POSIX 는 그룹째 끄고 끄기 전에 잡은 자손 목록(Linux `/proc`, 그 밖 `ps`)도 끄며, quit 로 스스로 끝난 워커도 quit 전에 잡은 자손을 끕니다. Windows 는 `taskkill /T` 로 끕니다. 새 세션이라 터미널 Ctrl-C 는 워커에 직접 가지 않고, 부모가 끝나면 워커는 stdin 이 닫혀 끝납니다.
+- **동작 변경**: 워커를 제 프로세스 그룹(POSIX 새 세션, Windows 새 프로세스 그룹)으로 띄우고, 제한 시간·취소·close 로 끝낼 때 워커의 자손까지 끕니다. 종전엔 워커만 끝내 node 를 감싼 샌드박스 실행기(gVisor `runsc` 등)나 워커가 띄운 자식이 남았습니다. POSIX 는 그룹째 끄고 끄기 전에 잡은 자손 목록(Linux `/proc`, 그 밖 `ps`)도 끄며, quit 로 스스로 끝난 워커도 quit 전에 잡은 자손을 끕니다. Windows 는 `taskkill /T` 로 끕니다. 새 세션이라 터미널의 그룹 신호(SIGHUP·Ctrl-C)는 워커에 닿지 않습니다. 부모가 끝났을 때는 아래 부모 감시가 워커를 끝냅니다(엔진은 파싱하는 동안 stdin 을 읽지 않아, stdin 이 닫히는 것만으로는 요청 사이에서만 끝납니다).
 
 - 파싱 옵션 `image_alt`·`xlsx_percent`·`pptx_order`(`"xml"`·`"position"`)·`max_images`·`max_image_bytes`·`memos` 를 받습니다. 엔진 워커는 받는데 SDK 허용 목록에 없어 `TypeError` 가 났습니다. 허용 목록은 엔진 워커 목록의 사본(`sdk/fixtures/protocol-v2.json` 의 `options`)과 같은지 시험이 봅니다.
 

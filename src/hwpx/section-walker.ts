@@ -48,7 +48,8 @@ export function parseSectionXml(xml: string, styleMap?: HwpxStyleMap, warnings?:
   const ctx: WalkCtx = { styleMap, warnings, sectionNum, shared: shared ?? createSectionShared() }
   // 변경추적 삭제 구간은 섹션 경계를 넘지 않음 — 비정상 파일에서 본문 전체 소실 방지
   ctx.shared.track.deleteDepth = 0
-  ctx.shared.track.orphanBegins = orphanDeleteBegins(doc.documentElement as unknown as Element)
+  // 삭제 시작 표지가 없는 구역은 짝을 찾지 않는다 (트리 전체를 네 번 훑었다: 55만 요소 구역에서 0.07초)
+  ctx.shared.track.orphanBegins = xml.includes("deleteBegin") ? orphanDeleteBegins(doc.documentElement as unknown as Element) : new WeakSet()
 
   // 실제 페이지 프리패스 (#66) — 조판 캐시로 top-level 문단별 페이지 배정.
   // 신뢰 불가(usable=false) 섹션이 하나라도 있으면 호출자(parser.ts)가 섹션 근사로 되돌린다.
@@ -665,7 +666,7 @@ function walkParagraphChildren(
         const sink = objs.flatMap(c => {
           const chart = (c.localName ?? c.tagName.replace(/^[^:]+:/, "")) === "chart"
           const ref = c.getAttribute(chart ? "chartIDRef" : "binaryItemIDRef") ?? ""
-          const found = chart ? ctx.shared.charts?.get(ref) : ctx.shared.oles?.get(ref)
+          const found = ctx.shared.objectBlocks?.(chart, ref)
           return found?.length && claimObject(ctx, chart ? "차트" : "OLE 개체", ref, c) ? found : []
         }).map(b => ({ ...b, pageNumber: ctx.page }))
         if (sink.length) {
@@ -1083,7 +1084,8 @@ function extractParagraphInfo(para: Element, styleMap?: HwpxStyleMap, ctx?: Walk
           walk(child, depth + 1)
           if (script && linkRanges.length === nLinks && openFields.length === nOpen && runHasOnlyText(child)) {
             const added = text.slice(start)
-            if (added && !/[\x1E\n$]/.test(added)) text = text.slice(0, start) + wrapScript(added, script)
+            // 글만 든 run 의 $ 는 리터럴(\$)이라 감싸도 된다(수식은 글만 든 run 이 아니다). 종전엔 $ 가 든 첨자 글을 감싸지 않아 "x<sup>\$a\$</sup>" 가 "x\$a\$"
+            if (added && !/[\x1E\n]/.test(added)) text = text.slice(0, start) + wrapScript(added, script)
           }
           break
         }

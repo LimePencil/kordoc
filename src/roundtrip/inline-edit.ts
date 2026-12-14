@@ -9,7 +9,7 @@
  */
 
 import { unescapeItemHead } from "./markdown-units.js"
-import { paraTText, buildRangeSplices, paraTCharMap, buildMappedRangeSplices, hasPua, puaShownMap, escapeXmlText, type ScanParagraph, type SpliceEdit } from "./source-map.js"
+import { paraTText, buildRangeSplices, paraTCharMap, buildMappedRangeSplices, hasPua, puaShownMap, escapeXmlText, applySplices, findElementEnd, type ScanParagraph, type SpliceEdit } from "./source-map.js"
 
 interface Tok {
   kind: "text" | "u-open" | "u-close" | "strike" | "star"
@@ -117,8 +117,21 @@ const SUP_OPEN = "\uFDD0", SUP_CLOSE = "\uFDD1", SUB_OPEN = "\uFDD2", SUB_CLOSE 
  * 모양이라 원문 글에 태그가 없다(파서가 IR 글에 넣는 표기)
  */
 export function styledInline(text: string): { plain: string; segs: string[]; flags: number[] } {
-  const marked = text.replace(/(\\*)<(\/?)(sup|sub)>/g, (m, bs: string, close: string, tag: string) =>
-    bs.length % 2 ? m : bs + (tag === "sup" ? (close ? SUP_CLOSE : SUP_OPEN) : (close ? SUB_CLOSE : SUB_OPEN)))
+  // 짝이 맞는 표지만 첨자로: 닫는 표지는 가장 가까운 같은 이름의 여는 표지와 짝짓고, 짝 없는 표지는 글자로 둔다(생성기와 같다).
+  // 종전엔 닫히지 않은 <sup> 이 문단 끝까지 위첨자였다
+  const tags = [...text.matchAll(/(\\*)<(\/?)(sup|sub)>/g)].filter(m => m[1].length % 2 === 0)
+  const paired = new Set<number>(), open: number[] = []
+  tags.forEach((m, k) => {
+    if (!m[2]) { open.push(k); return }
+    let at = open.length - 1
+    while (at >= 0 && tags[open[at]][3] !== m[3]) at--
+    if (at < 0) return
+    paired.add(open[at]).add(k)
+    open.splice(at, 1)
+  })
+  const pairedAt = new Set([...paired].map(k => tags[k].index! + tags[k][1].length))
+  const marked = text.replace(/(\\*)<(\/?)(sup|sub)>/g, (m, bs: string, close: string, tag: string, at: number) =>
+    bs.length % 2 || !pairedAt.has(at + bs.length) ? m : bs + (tag === "sup" ? (close ? SUP_CLOSE : SUP_OPEN) : (close ? SUB_CLOSE : SUB_OPEN)))
   const em = parseEmphasis(marked)
   const segs: string[] = [], flags: number[] = []
   let script = 0
@@ -139,6 +152,19 @@ export function styledInline(text: string): { plain: string; segs: string[]; fla
     cut()
   })
   return { plain: segs.join(""), segs, flags }
+}
+
+/** 서식 조각의 앞뒤 빈칸을 깎는다 (평문 trim 과 같은 글, 빈 조각은 뺀다) */
+export function trimStyled(st: { plain: string; segs: string[]; flags: number[] }): { plain: string; segs: string[]; flags: number[] } {
+  const segs = [...st.segs]
+  let k = 0
+  while (k < segs.length && !segs[k].trim()) segs[k++] = ""
+  if (k < segs.length) segs[k] = segs[k].trimStart()
+  k = segs.length - 1
+  while (k >= 0 && !segs[k].trim()) segs[k--] = ""
+  if (k >= 0) segs[k] = segs[k].trimEnd()
+  const keep = segs.map(s => s !== "")
+  return { plain: st.plain.trim(), segs: segs.filter((_, i) => keep[i]), flags: st.flags.filter((_, i) => keep[i]) }
 }
 
 /** 원문 글 raw 와 IR 평문 norm 맞대기: norm[i] 의 raw 위치. raw 의 여분 공백은 건너뛴다. 못 맞추면 null */
@@ -312,7 +338,7 @@ export function flagsPerChar(segs: string[], flags: number[]): number[] {
 }
 
 /** 원문 위치 pos 를 감싸는 run 여는 태그 — 문단 시작부터 run 여닫음을 세어 가장 안쪽 (못 찾으면 undefined) */
-function runOpenAt(xml: string, from: number, pos: number): { start: number; tag: string; prefix: string } | undefined {
+export function runOpenAt(xml: string, from: number, pos: number): { start: number; tag: string; prefix: string } | undefined {
   const stack: Array<{ start: number; tag: string; prefix: string }> = []
   for (const m of xml.slice(from, pos).matchAll(/<(\/?)(?:(\w+):)?run\b[^>]*?(\/?)>/g)) {
     if (m[3]) continue
@@ -326,7 +352,7 @@ function runOpenAt(xml: string, from: number, pos: number): { start: number; tag
  * 글을 싣는 splice 하나를 서식대로 가른다 — 새 글 조각마다 바라는 비트((run 비트 − 보이는 비트) + 조각 비트)가 run 과 다르면
  * 그 비트의 글자 모양 run 으로. 다를 게 없으면 null (원래 splice 그대로)
  */
-function styleSplice(sp: SpliceEdit, text: string, at: number, para: ScanParagraph, xml: string, style: InsertStyle): SpliceEdit[] | null {
+export function styleSplice(sp: SpliceEdit, text: string, at: number, para: ScanParagraph, xml: string, style: InsertStyle): SpliceEdit[] | null {
   const run = runOpenAt(xml, para.start, sp.start)
   const charPr: string | undefined = run ? /\bcharPrIDRef="(\d{1,10})"/.exec(run.tag)?.[1] : undefined
   const runFlags: number | undefined = charPr !== undefined ? style.flagsOf(charPr) : undefined
@@ -368,6 +394,58 @@ function styleSplice(sp: SpliceEdit, text: string, at: number, para: ScanParagra
   function inline(list: typeof pieces): string {
     return list.map(p => p.charPr === charPr ? escapeXmlText(p.text) : `</${P}t></${P}run>${runWith(p.charPr, p.text)}${run!.tag}${tOpen}`).join("")
   }
+}
+
+/** 마크다운에 늘 보이는 서식 비트: 파서가 첨자는 칸·제목 안에서도 태그로 낸다(굵게는 통째 굵은 칸·제목에서 숨는다) */
+export const EMPH_SCRIPT = EMPH_SUP | EMPH_SUB
+
+/**
+ * 새로 쓴 문단(견본 복제·복제 행 칸)의 글을 서식 조각대로 글자 모양 run 으로 가른다. 조각마다 바라는 비트((run 비트 − known) | 조각
+ * 비트)가 run 과 다르면 그 비트의 글자 모양(variant)으로. 조각 앞뒤 빈칸은 둘레 run 에 남긴다. 견본 run 서식을 물려받아 첨자 표지가
+ * 걷힌 채 평문으로 들어가거나("10<sup>4</sup>" → "104"), 첨자 run 에 쓴 새 글이 통째로 위첨자가 되던 것.
+ * 글 좌표를 못 맞추면 null, 맞는 글자 모양을 못 구한 조각은 그대로 두고 missed 로 센다
+ */
+export function styleParagraphRuns(
+  xml: string, para: ScanParagraph, plain: string, segs: string[], flags: number[], known: number,
+  book: Pick<InsertStyle, "flagsOf" | "variant">,
+): { xml: string; missed: number } | null {
+  const map = paraTCharMap(para, xml)
+  const pos = alignToRaw(map.text, plain)
+  if (!pos) return null
+  const splices: SpliceEdit[] = []
+  let missed = 0
+  for (let k = 0, a = 0; k < segs.length; a += segs[k].length, k++) {
+    const lead = /^\s*/.exec(segs[k])![0].length, len = segs[k].trim().length
+    if (!len) continue
+    // 조각이 hp:t 여럿에 걸치면 hp:t 마다 (run 마다 서식이 다르다)
+    for (let i = a + lead, end = a + lead + len; i < end;) {
+      let j = i
+      while (j + 1 < end && map.seg[pos[j + 1]] === map.seg[pos[i]]) j++
+      const start = map.from[pos[i]], stop = map.to[pos[j]]
+      i = j + 1
+      const run = runOpenAt(xml, para.start, start)
+      const charPr = run ? /\bcharPrIDRef="(\d{1,10})"/.exec(run.tag)?.[1] : undefined
+      const runFlags = charPr !== undefined ? book.flagsOf(charPr) : undefined
+      if (!run || charPr === undefined || runFlags === undefined) { if (flags[k]) missed++; continue }
+      const want = (runFlags & ~known) | flags[k]
+      if (want === runFlags) continue
+      const id = book.variant(charPr, want)
+      if (id === undefined) { missed++; continue }
+      const t = para.tRanges.find(r => !r.selfClosing && r.contentStart <= start && stop <= r.contentEnd)
+      if (!t) { missed++; continue }
+      const P = run.prefix ? `${run.prefix}:` : ""
+      const tOpen = xml.slice(xml.lastIndexOf("<", t.contentStart - 1), t.contentStart)
+      splices.push({ start, end: start, replacement: `</${P}t></${P}run>${run.tag.replace(/\bcharPrIDRef="\d{1,10}"/, `charPrIDRef="${id}"`)}${tOpen}` })
+      splices.push({ start: stop, end: stop, replacement: `</${P}t></${P}run>${run.tag}${tOpen}` })
+    }
+  }
+  if (!splices.length) return { xml, missed }
+  const out = applySplices(xml, splices)
+  // 가른 자리가 hp:t 처음·끝이면 빈 run 이 남는다. 이 문단 안에서만 지운다
+  const end = findElementEnd(out, para.start)
+  if (end < 0) return { xml: out, missed }
+  const body = out.slice(para.start, end).replace(/<(\w+:)?run\b[^>]{0,512}><\1t><\/\1t><\/\1run>/g, "")
+  return { xml: out.slice(0, para.start) + body + out.slice(end), missed }
 }
 
 /**

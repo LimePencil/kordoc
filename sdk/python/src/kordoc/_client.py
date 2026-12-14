@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import concurrent.futures
 import itertools
 import os
 import re
+import secrets
 import shutil
 import tempfile
 import threading
@@ -15,7 +17,7 @@ from typing import Any, Coroutine, TypeVar
 
 from ._config import KordocConfig
 from ._errors import KordocClosed, KordocError, KordocProtocolError, KordocQueueFull, KordocTimeout
-from ._protocol import encode_request, parse_request
+from ._protocol import abs_path, encode_request, parse_request
 from ._result import ParseResult, WarmupReport, WorkerWarmup
 from ._worker import Worker
 
@@ -23,6 +25,13 @@ T = TypeVar("T")
 _DEFAULT: Any = object()
 # parse_bytes 임시 파일 확장자: 비우거나 점 하나 + 영숫자. 경로 구분자·".." 가 들어가면 Windows 는 경로를 글자로 줄여 임시 폴더 밖에 쓴다
 _SUFFIX = re.compile(r"(?:\.[A-Za-z0-9]{1,16})?")
+#: 요청 id 묶음. 클라이언트마다 2^32 개씩 다른 묶음에서 id 를 쓴다(묶음 시작은 프로세스마다 무작위, id 는 JSON 안전 정수 2^53 안).
+#: 종전엔 클라이언트마다 1 부터라 같은 assets_dir 를 쓰는 두 클라이언트의 자산 폴더 이름(kordoc-<id>-*) 앞부분이 겹쳤다
+_ID_BLOCKS = itertools.count(secrets.randbelow(1 << 20))
+
+
+def _first_id() -> int:
+    return ((next(_ID_BLOCKS) % (1 << 20)) << 32) + 1
 
 
 class _Slot:
@@ -38,6 +47,49 @@ class _Slot:
         self.retiring: tuple[Worker, asyncio.Task[None]] | None = None
         self.want: tuple[str, dict[str, Any]] | None = None
         self.warmed: tuple[tuple[str, dict[str, Any]], WorkerWarmup | None] | None = None
+
+
+class _Slots:
+    """빈 자리 대기열. 먼저 기다린 요청이 먼저 받는다. asyncio.Queue 는 돌려준 자리를 깨운 대기자가 받기 전에, 같은 루프 차례에
+    get() 을 부른 작업이 가져가 기다리던 요청이 끝없이 밀렸다(앞 요청을 잇달아 보내는 작업 하나에 3초 내내 자리를 못 받음).
+    돌려준 자리는 기다리는 요청에게 바로 넘긴다. None 은 닫힘 알림이다"""
+
+    def __init__(self) -> None:
+        self._queue: collections.deque[_Slot | None] = collections.deque()  # 아무도 기다리지 않을 때 돌려받은 자리
+        self._getters: collections.deque[asyncio.Future[_Slot | None]] = collections.deque()
+
+    def qsize(self) -> int:
+        return len(self._queue)
+
+    def must_wait(self) -> bool:
+        # 남은 자리가 있으면 기다리는 요청이 없다: put_nowait 가 기다리는 요청에게 먼저 넘긴다
+        return not self._queue
+
+    def put_nowait(self, slot: _Slot | None) -> None:
+        while self._getters:
+            getter = self._getters.popleft()
+            if not getter.done():
+                getter.set_result(slot)
+                return
+        self._queue.append(slot)
+
+    async def get(self) -> _Slot | None:
+        if not self.must_wait():
+            return self._queue.popleft()
+        getter: asyncio.Future[_Slot | None] = asyncio.get_running_loop().create_future()
+        self._getters.append(getter)
+        try:
+            return await getter
+        except BaseException:
+            if getter.done() and not getter.cancelled():
+                self.put_nowait(getter.result())  # 넘겨받은 뒤 취소됐다: 그 자리를 다음 대기자에게
+            else:
+                getter.cancel()
+                try:
+                    self._getters.remove(getter)
+                except ValueError:
+                    pass
+            raise
 
 
 def _consume(task: asyncio.Future[Any]) -> None:
@@ -65,8 +117,8 @@ class AsyncKordocClient:
         if config is not None and kwargs:
             raise TypeError("config 와 키워드 설정을 함께 줄 수 없습니다")
         self.config = config or KordocConfig(**kwargs)
-        self._ids = itertools.count(1)
-        self._slots: asyncio.Queue[_Slot | None] | None = None
+        self._ids = itertools.count(_first_id())
+        self._slots: _Slots | None = None
         self._workers: set[Worker] = set()
         self._busy: set[Worker] = set()
         self._retiring: set[asyncio.Task[None]] = set()  # 워커를 끝내는 작업(quit·kill) — aclose 가 모두 기다린다
@@ -82,6 +134,7 @@ class AsyncKordocClient:
         self._warmup_lock = asyncio.Lock()
         self._temp_root: str | None = None
         self._temp_lock = threading.Lock()
+        self._cmd: list[str] | None = None
 
     # ─── 수명 ───────────────────────────────────────────
 
@@ -118,8 +171,14 @@ class AsyncKordocClient:
                 if task.done() and self._start_task is task and not self._started:
                     self._start_task = None  # 실패 — 다음 호출이 다시 시도한다
 
+    def _command(self) -> list[str]:
+        # 처음 띄울 때 한 번 푼다. 상대 경로 KORDOC_CLI 를 교체 워커마다 그때의 현재 폴더로 다시 풀지 않게
+        if self._cmd is None:
+            self._cmd = self.config.command()
+        return self._cmd
+
     async def _start(self) -> None:
-        workers = [Worker(self.config) for _ in range(self.config.max_workers)]
+        workers = [Worker(self.config, self._command()) for _ in range(self.config.max_workers)]
         self._workers.update(workers)
         try:
             results = await asyncio.gather(*(w.start() for w in workers), return_exceptions=True)
@@ -134,7 +193,7 @@ class AsyncKordocClient:
             if isinstance(e, asyncio.CancelledError) and self._closed:
                 raise KordocClosed("시작하는 동안 클라이언트가 닫혔습니다") from None
             raise
-        self._slots = asyncio.Queue()
+        self._slots = _Slots()
         for w in workers:
             self._workers.add(w)
             self._slots.put_nowait(_Slot(w))
@@ -296,7 +355,7 @@ class AsyncKordocClient:
     async def warmup(self, file: str | os.PathLike[str], **options: Any) -> WarmupReport:
         """대표 문서를 모든 워커에서 실제로 파싱한다. 한 워커에서라도 성공하면 교체 워커도 요청을 받기 전에 같은 문서로 워밍업한다.
         워밍업은 처리 경로를 한 번 지나게 할 뿐 JIT 최적화 완료를 보장하지 않는다. 실패도 예외 대신 결과로 돌려준다."""
-        path = os.path.abspath(os.fspath(file))
+        path = abs_path(file)
         spec = (path, dict(options))
         encode_request(parse_request(0, path, options), self.config.max_request_bytes)  # 옵션·크기 검증만
         # 시작한 뒤에 잠근다 — 실패한 시작을 기다리며 경합한 잠금은 그 루프에 묶여, 새 루프에서 다시 시작하면 쓸 수 없다
@@ -379,7 +438,7 @@ class AsyncKordocClient:
             raise KordocClosed("닫힌 클라이언트입니다")
         await self._ensure_started(owner=False)
         assert self._slots is not None
-        if self._slots.empty() and self._waiting >= self.config.max_queue:
+        if self._slots.must_wait() and self._waiting >= self.config.max_queue:
             raise KordocQueueFull(f"대기 큐가 가득 찼습니다 (max_queue={self.config.max_queue})")
         self._waiting += 1
         try:
@@ -408,8 +467,9 @@ class AsyncKordocClient:
             # 회수가 예외·취소로 끝나 이전 워커가 살아 있으면 다시 끝낸다 — 끝나기 전에는 교체 워커를 띄우지 않는다(생존 상한)
             slot.retiring = (old, _task(self._retire(old, False), self._retiring)) if old.alive else None
         if slot.worker is not None:
-            self._workers.discard(slot.worker)  # 죽은 워커 객체를 쌓아 두지 않는다
-            slot.worker = None
+            # 쉬는 사이 스스로 끝난 워커: 그룹에 남은 자식까지 끄고 집합에서 뺀다(죽은 워커 객체를 쌓아 두지 않는다)
+            dead, slot.worker = slot.worker, None
+            await asyncio.shield(_task(self._retire(dead, False), self._retiring))
         slot.want = spec  # 띄우는 중인 작업도 워커를 띄운 뒤 이 문서를 읽는다
         while True:
             if self._closed:
@@ -417,9 +477,9 @@ class AsyncKordocClient:
                 raise KordocClosed("클라이언트가 닫혔습니다")
             task = slot.starting
             if task is not None and task.done() and (task.cancelled() or task.exception() is not None or not task.result().alive):
-                # 아무도 기다리지 않는 동안 실패했거나, 띄운 뒤 쉬는 사이 끝난 교체 — 다시 띄운다
+                # 아무도 기다리지 않는 동안 실패했거나, 띄운 뒤 쉬는 사이 끝난 교체: 남은 자식까지 끄고 다시 띄운다
                 if not task.cancelled() and task.exception() is None:
-                    self._workers.discard(task.result())
+                    await asyncio.shield(_task(self._retire(task.result(), False), self._retiring))
                 task = None
             if task is None:
                 slot.warmed = None
@@ -448,7 +508,7 @@ class AsyncKordocClient:
                 report = w.warmup
                 if not w.alive:
                     # 워밍업이 워커를 끝냈다(장애·제한 시간) — 요청은 막지 않고 워밍업 없는 새 워커가 받는다
-                    self._workers.discard(w)
+                    await asyncio.shield(_task(self._retire(w, False), self._retiring))
                     w = await self._start_worker()
                 slot.warmed = (spec, report)  # 실패했어도 같은 문서로 되풀이하지 않는다
             return w
@@ -461,7 +521,7 @@ class AsyncKordocClient:
             raise
 
     async def _start_worker(self) -> Worker:
-        w = Worker(self.config)
+        w = Worker(self.config, self._command())
         self._workers.add(w)
         try:
             await w.start()  # ready 전에도 살아 있는 소유 워커는 관측한다

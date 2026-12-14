@@ -77,7 +77,7 @@ if (result.success) {
 }
 ```
 
-- `pages` appears only for formats whose blocks carry page numbers (HWP · HWPX · PDF; XLS(X): one sheet = one page; PPTX: one slide = one page; DOCX: the pages Word laid out when it saved the file). A DOCX gets page numbers only when the page count from its rendered page break markers (`w:lastRenderedPageBreak`) equals `Pages` in `docProps/app.xml`; without markers (files not saved by Word) or on a mismatch it omits the field.
+- `pages` appears only for formats whose blocks carry page numbers (HWP · HWPX · PDF; XLS(X): one sheet = one page; PPT · PPTX: one slide = one page; DOCX: the pages Word laid out when it saved the file). A DOCX gets page numbers only when the page count from its rendered page break markers (`w:lastRenderedPageBreak`) equals `Pages` in `docProps/app.xml`; without markers (files not saved by Word) or on a mismatch it omits the field.
 - Page-boundary reliability is `metadata.pageMode` — `"layout"` (real pages from the typesetting cache) / `"section"` (section approximation).
 
 **Parse options** (`parse(buffer, options)` · CLI flag)
@@ -98,7 +98,7 @@ if (result.success) {
 | `plain` | `--plain` | text-first Markdown without image placeholders, link URLs, underline or bold (headings, lists and table structure kept; `blocks` unchanged). `<sup>`/`<sub>` become `10^4`/`H_2O` |
 | `htmlTables` | `--html-tables` | every table as HTML, one tag per indented line (first row `<th>`) |
 | `htmlCellLinks` | `--html-cell-links` | `[text](url)` and URLs in HTML table cells as `<a href>` (clickable in viewers). Off by default: it writes each address twice for LLM/RAG consumers |
-| `tableFormat` | `--table-format gfm` | `"gfm"`: every table as a GFM pipe table, no HTML (vertically merged values repeat on every covered row; horizontally merged values stay in the first cell). Nested tables move out after their parent, linked by `<!-- <table id="t2" parent_id="t1" /> -->` markers (for RAG indexing; not combinable with `htmlTables`). Any other value is rejected with `success: false` |
+| `tableFormat` | `--table-format gfm` | `"gfm"`: every table as a GFM pipe table, no HTML (vertically merged values repeat on every covered row; horizontally merged values stay in the first cell). Nested tables move out after their parent, linked by `<!-- <table id="t2" parent_id="t1" /> -->` markers (for RAG indexing; not combinable with `htmlTables: true`). Any other value is rejected with `success: false` |
 | `password` | `--password` | open password (HWPX · HWP3 · HWP5; not Hancom DRM) |
 | `tables` | `--no-tables` | `false` turns off PDF table detection (two-column exam sheets whose boxes read as tables and flip the order) |
 | `removeHeaderFooter` | `--no-header-footer` | remove PDF running headers/footers (default on, 3+ pages) |
@@ -114,7 +114,7 @@ if (result.success) {
 | `dropBlankImages` | `--drop-blank-images` | drop near-uniform images (after compositing on white, every channel's max − min ≤ 24: blank panels, solid bars, faint gradients) from image blocks, `images` and references in text (default false; only when image bytes are produced). All formats — PDFs use the decoded pixels, other formats decode the original (built-in BMP decoder, otherwise the optional dependency `sharp`; WMF/EMF are kept) |
 | `maxImages`·`maxImageBytes` | `--max-images`·`--max-image-bytes` | per-document cap on extracted PDF images (default 200 images, 128MB). Images past the cap are left out of image blocks and `images`, and the `SKIPPED_IMAGE` warning names the skipped page range. Raise it for long documents that store one picture as many strips (#294). PDF only |
 | `qrCodes` | `--qr-codes` | read QR codes in images into the image block's `qr` and the line after the Markdown image placeholder (an http(s) URL as the autolink `<url>`; all formats, also with `images: false`). Needs the optional dependency `zxing-wasm` |
-| `imageAlt` | `--image-alt` | image descriptions (alt text) into the image block's `alt` and the line after the Markdown image placeholder as `*그림: description*` (after `<br>` in table cells). The `![image](…)` form stays. Even when on, PowerPoint and Word auto-generated descriptions, paths (starting with `C:\`, `\\` or `/`), image file names and digits-only text are dropped, so the author's user name and folders do not leak. PPTX and DOCX for now, also with `images: false`. Off by default (output unchanged) |
+| `imageAlt` | `--image-alt` | image descriptions (alt text) into the image block's `alt` and the line after the Markdown image placeholder as `*그림: description*` (after `<br>` in table cells). The `![image](…)` form stays. Even when on, PowerPoint and Word auto-generated descriptions, paths (starting with `C:\`, `\\` or `/`), image file names, digits-only and punctuation-only text are dropped, so the author's user name and folders do not leak. File names without an extension cannot be told apart (old PowerPoint may fill the description with the inserted file's name). PPTX, DOCX and PPT for now, also with `images: false`. Off by default (output unchanged) |
 | `xlsxPercent` | `--xlsx-percent` | XLSX percent-formatted cells (built-in 9 and 10, custom formats with %) as Excel displays them, `25%` and `12.34%`. Off by default (the stored value `0.25` as is) |
 | `pptxOrder` | `--pptx-order position` | reading order of shapes on a PPTX slide. Default `"xml"`: the order stored in the slide XML (creation order). `"position"`: by on-screen position, top to bottom and left to right, title placeholder first (groups and mc:AlternateContent stay together, placeholders without a position inherit it from the layout or master). A slide or group whose shapes overlap so they cannot be cut, or that has a shape without a position, keeps the stored order, as does `layoutTables: "keep"` (#316) |
 | `charts` | `--charts` | chart data as tables (caption "차트: title (kind)", first column the categories or scatter x values, then one column per series) and SmartArt as nested lists. HWP, HWPX, DOCX, PPTX, XLSX. Excel objects (OLE) in HWP/HWPX become sheet tables too (caption "엑셀 개체: sheet name"). Off by default (output unchanged), not emitted with `layoutTables: "keep"` |
@@ -446,6 +446,7 @@ npx kordoc redact complaint.hwpx --mask-char '*' -o redacted.hwpx   # mask chara
 npx kordoc redact contract.hwp --rules rrn,phone,crn --json --dry-run  # pick rules + per-location report only (crn, IP are opt-in)
 npx kordoc redact complaint.hwpx --rules rrn,phone,email,name,address -o redacted.hwpx  # names and addresses too (opt-in)
 npx kordoc redact complaint.hwpx --model -o redacted.hwpx            # names and addresses with a learned model too (see below)
+npx kordoc redact roster.hwpx --rules phone,name --keep 02-450-1234 --keep 김민수 -o redacted.hwpx  # text to keep (see below)
 npx kordoc redact notice.pdf                                        # PDF/DOCX/etc.: masked .redacted.md only
 
 # render
@@ -462,6 +463,12 @@ npx kordoc watch ./docs --webhook https://api/hook  # webhook notification
 ```
 
 - A human must check PII-masking results before publication. Text inside images is outside automatic detection.
+- `redact --keep <text>` (repeatable; MCP `redact_document` `keep`; library `redactText`/`redactMarkdown` `keep`) leaves text you want to keep,
+  such as an office phone number or the official in charge, unmasked from the start. A hit is kept when it equals a keep entry (ignoring
+  spaces, hyphens, dots, brackets and letter case) or appears as a whole word inside one (the number in "가온시청 031-123-4567"); a hit
+  that only shares some characters is masked. The same rule applies in the body, tables, headers and preview text, and the re-scan does
+  not count kept text as residual. Author fields in document info and memos are masked even when listed. `kept` in the `--json` report is
+  the number of body hits left unmasked. The comparison is exported as `redactKeepMatcher(keep)`.
 - `redact --model` also finds names and addresses with the learned model
   [schift-io/schift-ko-pii-ax-v1](https://huggingface.co/schift-io/schift-ko-pii-ax-v1), next to the dictionary and context rules
   (it turns the name and address rules on). It catches the shapes the rules skip on purpose — bare names without context
@@ -538,7 +545,7 @@ curl --fail-with-body \
   http://127.0.0.1:8787/v1/parse
 ```
 
-The response includes `fileType`, `markdown`, and `warnings`. Add `?blocks=true` to include structured blocks. For background processing, post the same body to `/v1/jobs`. The response includes HTTP 202 and a `Location` header. Send a GET request to that location to check the job and retrieve its result.
+The response includes `fileType`, `markdown`, and `warnings`. Add `?blocks=true` to include structured blocks. For background processing, post the same body to `/v1/jobs`. The response includes HTTP 202 and a `Location` header. Send a GET request to that location to check the job and retrieve its result. After you have the result, send DELETE to the same location to free the job record before its retention period ends.
 
 Keep the server's SQLite queue and files in a persistent `--data-dir`. When binding to a non-loopback address, set `KORDOC_SERVE_TOKEN` and send it as a bearer token. For limits, retry behavior, and proxy settings, see the [HTTP API reference in Korean](http-api.md).
 
@@ -560,7 +567,7 @@ On Windows, if Claude Desktop can't find `.cmd`, use `"command": "cmd", "args": 
 
 | Tool | Description |
 |------|-------------|
-| `parse_document` | HWP/HWPX/PDF/XLSX/DOCX/PPTX/ODT → Markdown (with metadata) |
+| `parse_document` | HWP/HWPX/PDF/XLSX/DOCX/PPTX/PPT/ODT → Markdown (with metadata) |
 | `detect_format` | format detection via magic bytes |
 | `parse_metadata` | fast metadata only |
 | `parse_pages` | a page range only |
@@ -580,7 +587,7 @@ On Windows, if Claude Desktop can't find `.cmd`, use `"command": "cmd", "args": 
 | `place_seal` | float a stamp/signature image over an anchor phrase |
 | `add_memo` | attach a memo (Hangul "insert memo") to an anchor phrase — body text and formatting untouched. Read existing memos with `parse_document`'s `memos` |
 | `render_document` | render HWPX/HWP as typeset to PNG/JPEG (inline) or SVG/HTML/PDF files — lets the AI visually check generated/edited output |
-| `redact_document` | PII detection + format-preserving masking (HWPX/HWP incl. headers, footnotes, previews and document info, with a re-scan; other formats: masked Markdown) |
+| `redact_document` | PII detection + format-preserving masking (HWPX/HWP incl. headers, footnotes, previews and document info, with a re-scan; other formats: masked Markdown). `keep` lists text to leave unmasked |
 | `crop_regions` | crop rendered regions (tables/images/paragraphs/shapes) from page images at true scale + regions.json |
 | `extract_tables` | table classification (data / org-chart-like / uncertain) + page·bbox + policy-based crops — org charts as images, data tables as structure |
 
@@ -596,7 +603,7 @@ Parsing, rendering, conversion, generation and lint tools run at most two at a t
 |----------|-------------|
 | `parse(buffer, options?)` | auto format detection → Markdown + `IRBlock[]` (a file path string works too) |
 | `parseHwpx` · `parseHwp` · `parseHwp3` · `parseHwpml` | HWPX · HWP 5.x · HWP 3.x (1996–2002) · HWPML only — all `(buffer, options?)` |
-| `parsePdf` · `parseDocx` · `parsePptx` · `parseXlsx` · `parseXls` · `parseOdt` | PDF · DOCX · PPTX · XLSX · XLS (Excel 97–2003, BIFF8) · ODT only |
+| `parsePdf` · `parseDocx` · `parsePptx` · `parsePpt` · `parseXlsx` · `parseXls` · `parseOdt` | PDF · DOCX · PPTX · PPT (PowerPoint 97-2003) · XLSX · XLS (Excel 97–2003, BIFF8) · ODT only |
 | `parseImage(buffer, options?)` | images (PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX) only — built-in OCR always on |
 | `detectFormat(buffer)` | synchronous magic-byte detection — returns `hwpx` for ZIP and `hwp` for OLE2 for backward compatibility |
 | `await detectZipFormat(buffer)` | ZIP entries → `hwpx` · `xlsx` · `docx` · `pptx` · `odt` · `unknown` |
@@ -604,7 +611,7 @@ Parsing, rendering, conversion, generation and lint tools run at most two at a t
 
 To tell ZIP formats apart, call `await detectZipFormat(buffer)` when `detectFormat()` returns `hwpx`.
 
-<a id="format-specific-functions"></a>**Format-specific functions** (`parseHwpx`, `parsePdf`, …) apply parser options only. They ignore the post-processing options `parse()` applies to the result: stripping image bytes for `images: false`, `classifyTables`, `plain`, `htmlTables`, `htmlCellLinks`, the per-page markdown `pages` result, and `signal`. Use `parse()` when you need the same result (per-page markdown is also available via `blocksToPages(result.blocks)`). Conflicting options (`htmlTables` with `tableFormat`), an unknown `tableFormat` value, and invalid OCR option values are rejected by the same rules as `parse()` (`success: false`).
+<a id="format-specific-functions"></a>**Format-specific functions** (`parseHwpx`, `parsePdf`, …) apply parser options only. They ignore the post-processing options `parse()` applies to the result: stripping image bytes for `images: false`, `classifyTables`, `plain`, `htmlTables`, `htmlCellLinks`, the per-page markdown `pages` result, and `signal`. Use `parse()` when you need the same result (per-page markdown is also available via `blocksToPages(result.blocks)`). Conflicting options (`htmlTables: true` with `tableFormat`), an unknown `tableFormat` value, and invalid OCR option values are rejected by the same rules as `parse()` (`success: false`).
 
 ### Compare · forms · editing
 
@@ -644,7 +651,8 @@ To tell ZIP formats apart, call `await detectZipFormat(buffer)` when `detectForm
 | Function | Description |
 |----------|-------------|
 | `lintGongmunText(text, { document?, parsed? })` | 27 official-notation rules + 2 AI-slop rules (`document: true` adds document-level attachment / "끝." checks; `parsed: true` for text parsed from a document skips manuscript-only rules) |
-| `redactMarkdown(text, options?)` / `redactText(...)` | PII detection + masking — text level (file level: CLI `redact`, MCP `redact_document`). Pass learned-model spans as `modelSpans` to merge them into names and addresses |
+| `redactMarkdown(text, options?)` / `redactText(...)` | PII detection + masking at text level (file level: CLI `redact`, MCP `redact_document`). Pass learned-model spans as `modelSpans` to merge them into names and addresses. `keep` leaves listed text unmasked and reports the count as `kept` |
+| `redactKeepMatcher(keep)` | The keep comparison used by masking, `(hit, text containing it, offset) => keep?`; `undefined` when no entry has two or more characters |
 | `loadPiiModel({ variant? })` | Person-name and address model (schift-ko-pii-ax-v1, int8 or q4) — feed `await m.detect(text)` to `redactMarkdown(text, { rules, modelSpans })` on the same `text` |
 | `blocksToChunks(blocks, options?)` | RAG structure chunks — heading/outline breadcrumbs + standalone table chunks |
 | `blocksToMarkdown(blocks)` | IRBlock[] → Markdown |
@@ -688,7 +696,8 @@ import type {
 | **XLS** (Excel 97–2003) | OLE2 + BIFF8 | Workbook stream, SST shared strings, cell/sheet extraction |
 | **DOCX** (Word) | ZIP + XML DOM | style-based headings, numbering (real number labels), footnotes, hyperlinks, image extraction |
 | **ODT** (OpenDocument Text) | ZIP + XML DOM | Paragraphs, headings, superscripts/subscripts, nested lists, links, merged and repeated table cells, and metadata. Reads text box and custom shape content in anchor order and extracts footnote and endnote text. Page ranges, image extraction, and encrypted documents are unsupported. |
-| **PPTX** (PowerPoint) | ZIP + XML DOM | presentation order (sldIdLst), one slide = one page, shapes in stored order (on-screen reading order with `pptxOrder: "position"`: top to bottom, left to right, title first), section names and title placeholders as headings, two-level body bullet lists, merged tables, speaker notes (as quotes), equations (OMML → LaTeX, inline `$…$`, display `$$…$$`), image extraction, hidden slides skipped. Chart/SmartArt text: warning only |
+| **PPTX** (PowerPoint) | ZIP + XML DOM | presentation order (sldIdLst), one slide = one page, shapes in stored order (on-screen reading order with `pptxOrder: "position"`: top to bottom, left to right, title first), section names and title placeholders as headings, two-level body bullet lists (bullets and numbering inherited from the shape, layout and master text styles), merged tables, speaker notes (as quotes), equations (OMML → LaTeX, inline `$…$`, display `$$…$$`), image extraction, hidden slides skipped. Chart/SmartArt text: warning only |
+| **PPT** (PowerPoint 97-2003) | OLE2 + records ([MS-PPT]) | live records only via the user-edit chain and persist directory, one slide = one page, shapes in drawing order, title placeholder headings, bulleted paragraphs as lists (paragraph levels → nested lists; bullets a paragraph leaves unset are inherited per text type from the main master, then the document defaults), auto-numbered paragraphs as numbered lists (scheme and start number from the PP9 extension → markers such as `a)`, `(1)`, `①`, `A.`), other text-box paragraphs, picture shapes as images in drawing order (`images`, PNG/JPEG/EMF/WMF/PICT/TIFF from the Pictures stream, DIB as BMP; QR, blank-image and format conversion work as for PPTX; with `imageAlt`, the description from the shape property table), speaker notes (quote), hidden slides skipped, slide number/date/footer placeholders dropped, summary information (title, author, dates). Master numbering styles, tables, comments and encrypted files are not covered yet |
 | **Images** (PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX) | sharp + built-in OCR (BMP and PCX via the built-in decoder, HEIC via `npm install libheif-js`) | screenshots, scans, faxes and phone photos as direct input, multi-page TIFF and DCX page by page, tables recovered from raster rules. JPEG 2000, PSD etc. are rejected with the format name |
 
 ---

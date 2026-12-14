@@ -7,7 +7,9 @@
  */
 
 import { formatNumber, type NumFmt } from "../hwp5/numbering.js"
-import { digitByDigit, HANGUL_DIGITS, HANJA_DIGITS, nativeKoreanNumber } from "../shared/numbering.js"
+import {
+  digitByDigit, HANGUL_DIGITS, HANJA_DIGITS, nativeKoreanNumber, cycleTable, repeatTable, tableOrDigits, GAPEUL_HANJA, ZODIAC_HANJA,
+} from "../shared/numbering.js"
 
 export interface LevelDef {
   numFmt: string; lvlText: string; start: number
@@ -21,11 +23,80 @@ export interface LevelDef {
 
 /** w:numFmt → 번호 글꼴 (모르는 형식은 아라비아 숫자) */
 const FMT: Record<string, NumFmt> = {
-  upperRoman: "romanUpper", lowerRoman: "romanLower", upperLetter: "latinUpper", lowerLetter: "latinLower",
-  ganada: "ganada", chosung: "jamo", decimalEnclosedCircle: "circled", koreanCounting: "hangulNum", ideographDigital: "hanjaNum",
+  upperRoman: "romanUpper", lowerRoman: "romanLower", koreanCounting: "hangulNum", ideographDigital: "hanjaNum",
+  // ECMA-376 ST_NumberFormat 의 한자로 세는 형식(chineseCounting·japaneseCounting·taiwaneseCounting 류)은 一·十·十一 로 낸다.
+  // 100 이상과 ...Thousand 형식은 아래 countingFormat. 라틴·가나다·초성·원 숫자는 아래 글자 표(REPEAT_TABLES·IDEOGRAPH_TABLES)
+  chineseCounting: "hanjaNum", chineseCountingThousand: "hanjaNum", japaneseCounting: "hanjaNum",
+  taiwaneseCounting: "hanjaNum", taiwaneseCountingThousand: "hanjaNum",
+}
+
+const HANJA_ONES = "零一二三四五六七八九"
+
+/**
+ * ECMA-376 ST_NumberFormat 의 규칙·예시:
+ *  - chineseCounting·taiwaneseCounting: 99 까지 一·十·十一·九十九, 100 부터 자리마다(一〇〇·一〇一). 영은 〇(U+3007)·○(U+25CB)
+ *  - chineseCountingThousand·taiwaneseCountingThousand: 단위(十·百·千·万/萬)로 세고 빈 자리는 零 하나(一百零五·一千零五·一万零五).
+ *    10~19 는 一十·一十一(chinese)·十·十一(taiwanese)
+ * japaneseCounting 은 명세 예시가 二十一 까지라 종전 한자 숫자(hanjaNum) 그대로. 0 이하·99999 넘는 번호도 hanjaNum
+ */
+function countingFormat(n: number, numFmt: string): string | undefined {
+  if (n < 100 && (numFmt === "chineseCounting" || numFmt === "taiwaneseCounting")) return undefined
+  if (numFmt === "chineseCounting") return digitByDigit(n, "〇" + HANJA_ONES.slice(1))
+  if (numFmt === "taiwaneseCounting") return digitByDigit(n, "○" + HANJA_ONES.slice(1))
+  if (numFmt !== "chineseCountingThousand" && numFmt !== "taiwaneseCountingThousand") return undefined
+  if (n < 10 || n > 99999) return undefined
+  const taiwanese = numFmt === "taiwaneseCountingThousand"
+  const units = ["", "十", "百", "千", taiwanese ? "萬" : "万"]
+  const digits = String(n).split("").map(Number)
+  let out = "", gap = false
+  digits.forEach((d, i) => {
+    const unit = digits.length - 1 - i
+    if (d === 0) { gap = out !== ""; return }
+    if (gap) { out += "零"; gap = false }
+    out += (taiwanese && unit === 1 && d === 1 && i === 0 ? "" : HANJA_ONES[d]) + units[unit]
+  })
+  return out
+}
+
+// ECMA-376 ST_NumberFormat 의 글자 표와 표를 넘는 번호. 표를 넘으면 아라비아 숫자:
+// ideographTraditional = 천간(甲乙丙…), ideographZodiac = 지지(子丑寅…), ideographEnclosedCircle = U+3220~U+3229(㈠~㈩, 예시 ㈩, 11),
+// decimalEnclosedCircle = U+2460~U+2473(①~⑳, 예시 ⑳, 21). decimalEnclosedCircleChinese 는 명세에서 decimalEnclosedCircle 과 같다
+const CIRCLED_DIGITS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+const IDEOGRAPH_TABLES: Record<string, string> = {
+  ideographTraditional: GAPEUL_HANJA,
+  ideographZodiac: ZODIAC_HANJA,
+  ideographEnclosedCircle: "㈠㈡㈢㈣㈤㈥㈦㈧㈨㈩",
+  decimalEnclosedCircle: CIRCLED_DIGITS,
+  decimalEnclosedCircleChinese: CIRCLED_DIGITS,
+}
+
+// 표를 다 쓸 때마다 같은 글자를 하나씩 더 겹쳐 쓰는 형식(명세 예시 Z, AA, BB · 하, 가가, 나나 · ｦ, ﾝ, ｱｱ, ｲｲ).
+// aiueoFullWidth 의 명세 글자 목록에는 ヰ(U+30F0)·ヱ(U+30F1)까지 48자가 있지만 설명은 "1~46 자리, 46 을 넘으면 처음부터"라
+// 반각 aiueo(46자)와 같이 둘을 뺀 46자를 쓴다
+const REPEAT_TABLES: Record<string, string> = {
+  upperLetter: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  lowerLetter: "abcdefghijklmnopqrstuvwxyz",
+  ganada: "가나다라마바사아자차카타파하",
+  chosung: "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ",
+  aiueo: "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ",
+  aiueoFullWidth: "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン",
+}
+
+// iroha(ｲﾛﾊ…)·irohaFullWidth(イロハ…)는 48자를 다 쓰면 처음 글자로 돌아간다(명세: 48 을 빼고 남은 값의 글자, 예시 ｽ, ﾝ, ｲ, ﾛ)
+const CYCLE_TABLES: Record<string, string> = {
+  iroha: "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽﾝ",
+  irohaFullWidth: "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン",
 }
 
 function format(n: number, numFmt: string): string {
+  const table = IDEOGRAPH_TABLES[numFmt]
+  if (table) return tableOrDigits(n, table)
+  const repeated = REPEAT_TABLES[numFmt]
+  if (repeated) return repeatTable(n, repeated)
+  const cycled = CYCLE_TABLES[numFmt]
+  if (cycled) return cycleTable(n, cycled)
+  const counted = countingFormat(n, numFmt)
+  if (counted !== undefined) return counted
   switch (numFmt) {
     case "decimalZero": return n < 10 ? `0${n}` : String(n)
     // ⑴~⒇ (U+2474~), ⒈~⒛ (U+2488~) — 20 을 넘으면 같은 모양의 괄호수·마침표수

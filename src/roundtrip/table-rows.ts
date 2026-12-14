@@ -19,10 +19,13 @@ import {
 import { alignUnits, sanitizeText, summarize } from "./markdown-units.js"
 import type { TablePatchCtx } from "./table-patch.js"
 import type { BorderVariants } from "./border-variants.js"
+import { styleParagraphRuns, EMPH_SCRIPT } from "./inline-edit.js"
 
 /** 삽입될 행의 셀 하나 — 마크다운에서 추출한 평문 라인들과 병합 시그니처 */
 export interface InsertCell {
   lines: string[]
+  /** 줄마다 서식 조각(styledInline segs·flags, 평문은 lines 와 같다). 주면 첨자·강조 조각을 그 비트의 글자 모양 run 으로 쓴다 */
+  styles?: Array<{ segs: string[]; flags: number[] }>
   colSpan: number
   rowSpan: number
 }
@@ -304,15 +307,30 @@ function buildRowFragment(
   if (!row || row.length !== cells.length) return null
 
   const splices: SpliceEdit[] = allLinesegRemovalSplices(wrapped)
+  /** 칸마다 문단에 쓸 줄과 줄마다 서식 조각(넘치는 줄을 마지막 문단에 합쳤으면 합친 것) */
+  const cellLines: string[][] = [], cellStyles: Array<InsertCell["styles"]> = []
   for (let i = 0; i < cells.length; i++) {
     const paras = row[i].paragraphs
     let lines = cells[i].lines
+    let styles = cells[i].styles
     if (lines.length > 0 && paras.length === 0) return null
     if (lines.length > paras.length) {
-      // 넘치는 줄은 마지막 문단에 병합 (applyCellEdit와 동일한 관행)
-      lines = [...lines.slice(0, paras.length - 1), lines.slice(paras.length - 1).join(" ")]
+      // 넘치는 줄은 마지막 문단에 병합 (applyCellEdit와 동일한 관행). 서식 조각도 같은 빈칸으로 이어 합친다:
+      // 종전엔 합친 문단의 첨자·강조를 버려 "30m<sup>2</sup><br>10<sub>3</sub>" 가 "30m2 103" 이 됐다
+      const keep = paras.length - 1
+      lines = [...lines.slice(0, keep), lines.slice(keep).join(" ")]
+      if (styles && styles.length === cells[i].lines.length) {
+        const rest = styles.slice(keep)
+        styles = [...styles.slice(0, keep), {
+          segs: rest.flatMap((s, k) => k ? [" ", ...s.segs] : s.segs),
+          flags: rest.flatMap((s, k) => k ? [0, ...s.flags] : s.flags),
+        }]
+      } else styles = undefined
       ctx.skipped.push({ reason: "삽입 행 셀의 줄 수가 문단 수 초과 — 마지막 문단에 병합 적용", after: summarize(cells[i].lines.join(" ")), partial: true })
+      if (!styles && cells[i].styles?.some(s => s.flags.some(Boolean))) ctx.skipped.push({ reason: EMPHASIS_ROW_NOTE, after: summarize(lines[lines.length - 1]), partial: true })
     }
+    cellLines[i] = lines
+    cellStyles[i] = styles
     for (let p = 0; p < paras.length; p++) {
       const sp = buildParagraphSplices(paras[p], lines[p] ?? "", wrapped)
       if (sp === null) return null
@@ -323,9 +341,27 @@ function buildRowFragment(
       if (sp) splices.push(sp)
     }
   }
-  const patched = applySplices(wrapped, splices)
+  let patched = applySplices(wrapped, splices)
+  // 칸 글의 첨자·강조 조각은 그 비트의 글자 모양 run 으로. 견본 행 run 에 평문으로 쓰면 "30m<sup>2</sup>" 가 "30m2" 가 됐다.
+  // 뒤 칸부터 고쳐 앞 칸 좌표를 지킨다
+  const book = ctx.charBook
+  if (book && cellStyles.some(Boolean)) {
+    const prow = scanSectionXml(patched, 0).tables[0]?.rows[0]
+    for (let i = cells.length - 1; prow && i >= 0; i--) {
+      const st = cellStyles[i], lines = cellLines[i]
+      const paras = prow[i]?.paragraphs ?? []
+      if (!st || lines.length > paras.length) continue
+      for (let p = Math.min(paras.length, st.length) - 1; p >= 0; p--) {
+        const r = styleParagraphRuns(patched, paras[p], lines[p], st[p].segs, st[p].flags, EMPH_SCRIPT, book)
+        if (r) patched = r.xml
+        if (r ? r.missed : st[p].flags.some(Boolean)) ctx.skipped.push({ reason: EMPHASIS_ROW_NOTE, after: summarize(lines[p]), partial: true })
+      }
+    }
+  }
   return patched.slice(FRAG_OPEN.length, patched.length - FRAG_CLOSE.length)
 }
+
+const EMPHASIS_ROW_NOTE = "삽입 행 칸의 첨자·강조 서식을 글자 모양으로 만들지 못함: 글만 적용, 기준 행 글자 모양 유지"
 
 /** 셀의 <hp:cellAddr> 태그에서 rowAddr 값만 교체하는 splice */
 function rowAddrRewrite(xml: string, cell: ScanCell, newRow: number): SpliceEdit | null {

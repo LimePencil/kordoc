@@ -1,13 +1,14 @@
 //! kordoc 어댑터용 문서 — 쪽마다 사건열(f64 배열)과 문자열 표(\u{1} 구분), 글꼴·그림·렌더·정보 사전·링크 주석
 use hayro_interpret::font::GlyphRun;
 use hayro_interpret::hayro_cmap::{load_embedded, BfString, CMap, CidFamily};
-use hayro_interpret::kurbo::{Affine, BezPath, PathEl, Rect, Shape};
+use hayro_interpret::kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 use hayro_interpret::{
     interpret, interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image,
     ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask,
 };
 use crate::shadow::{fast_bbox, path_as_rect, ClipShape, Cut, Item, MaskRec, Shadow, Work, RUN_FILL, RUN_INVISIBLE, RUN_STROKE};
 use hayro_syntax::content::{TypedIter, UntypedIter};
+use hayro_syntax::object::stream::decode_limit_hits;
 use hayro_syntax::page::Page;
 use std::rc::Rc;
 use hayro_syntax::Pdf;
@@ -199,7 +200,22 @@ fn is_shade(props: &DrawProps<'_>) -> bool {
     matches!(&props.paint, hayro_interpret::Paint::Pattern(p) if matches!(p.as_ref(), hayro_interpret::pattern::Pattern::Shading(sp) if sp.matrix == props.transform))
 }
 
-fn same_path(a: &BezPath, b: &BezPath) -> bool { a.elements() == b.elements() }
+/// 같은 셈의 두 결과가 같다(NaN 끼리도 같다). f32 를 넘는 수(TJ 간격·Tf·Tz·Tc 10^40)는 hayro 와 그림자 해석기가 똑같이 셈해도
+/// 무한대에 0 을 곱한 자리가 NaN 이 되고, NaN != NaN 이라 쪽 전체가 어긋남 오류로 사라졌다
+fn same_f64(a: f64, b: f64) -> bool { a == b || (a.is_nan() && b.is_nan()) }
+fn same_point(a: Point, b: Point) -> bool { same_f64(a.x, b.x) && same_f64(a.y, b.y) }
+fn same_affine(a: &Affine, b: &Affine) -> bool { a.as_coeffs().iter().zip(b.as_coeffs().iter()).all(|(x, y)| same_f64(*x, *y)) }
+fn same_rect(a: &Rect, b: &Rect) -> bool { same_f64(a.x0, b.x0) && same_f64(a.y0, b.y0) && same_f64(a.x1, b.x1) && same_f64(a.y1, b.y1) }
+
+fn same_path(a: &BezPath, b: &BezPath) -> bool {
+    a.elements().len() == b.elements().len() && a.elements().iter().zip(b.elements()).all(|(x, y)| match (x, y) {
+        (PathEl::MoveTo(p), PathEl::MoveTo(q)) | (PathEl::LineTo(p), PathEl::LineTo(q)) => same_point(*p, *q),
+        (PathEl::QuadTo(p1, p2), PathEl::QuadTo(q1, q2)) => same_point(*p1, *q1) && same_point(*p2, *q2),
+        (PathEl::CurveTo(p1, p2, p3), PathEl::CurveTo(q1, q2, q3)) => same_point(*p1, *q1) && same_point(*p2, *q2) && same_point(*p3, *q3),
+        (PathEl::ClosePath, PathEl::ClosePath) => true,
+        _ => false,
+    })
+}
 
 /// path.rs fill_path_impl 의 그리기 — (사건 코드, 선 굵기, 사각형, 경로). 넓이가 거의 0 이면 대각선 긋기
 fn fill_shape(t: &Affine, path: &BezPath) -> (f64, f64, Option<Rect>, BezPath) {
@@ -312,7 +328,7 @@ impl<'a> Events<'_, 'a> {
                 let legacy = (nb != lb).then(|| {
                     let (ec, _, er, ep) = fill_shape(&props.transform, &(ctm.inverse() * nb.to_path(0.1)));
                     let code = if matches!(mode, DrawMode::Stroke(_)) { 3.0 } else { 1.0 };
-                    let same = ec == code && match (rect, path, er) { (Some(r), _, Some(e)) => *r == e, (_, Some(p), None) => same_path(p, &ep), _ => false };
+                    let same = ec == code && match (rect, path, er) { (Some(r), _, Some(e)) => same_rect(r, &e), (_, Some(p), None) => same_path(p, &ep), _ => false };
                     same.then(|| fill_shape(&props.transform, &(ctm.inverse() * lb.to_path(0.1))))
                 }).flatten();
                 (mask, legacy, None, None, 0)
@@ -348,7 +364,7 @@ impl<'a> Events<'_, 'a> {
         let t = props.transform.as_coeffs();
         self.buf.extend_from_slice(&[PATH, code, c[0], c[1], c[2], c[3], lw, t[0], t[1], t[2], t[3], t[4], t[5]]);
         // 콘텐츠가 그린 경로 그대로(hayro 는 사각형 모양이면 사각형으로 준다)
-        let form = form.filter(|f| zero_fill || match (rect, path) { (Some(r), _) => path_as_rect(&f.path) == Some(*r), (_, Some(p)) => same_path(p, &f.path), _ => false });
+        let form = form.filter(|f| zero_fill || match (rect, path) { (Some(r), _) => path_as_rect(&f.path).is_some_and(|fr| same_rect(&fr, r)), (_, Some(p)) => same_path(p, &f.path), _ => false });
         if let Some(f) = form { push_path_form(&mut self.buf, &f.path, &f.re) }
         else if let Some(r) = rect { self.buf.extend_from_slice(&[-1.0, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0]) }
         else if let Some(p) = path { push_path(&mut self.buf, p) }
@@ -376,7 +392,7 @@ impl<'a> Device<'a> for Events<'_, 'a> {
         let Some(it) = self.next("push_clip_rect", false) else { return };
         match it {
             Item::Clip(true, c) if c.rect.is_some() => {
-                if c.rect != Some(*r) { return self.fail(format!("p{}: clip rect differs from the plan", self.page)) }
+                if !c.rect.is_some_and(|cr| same_rect(&cr, r)) { return self.fail(format!("p{}: clip rect differs from the plan", self.page)) }
                 self.emit_clip(&c);
             }
             it => self.mismatch("push_clip_rect", &it),
@@ -393,7 +409,7 @@ impl<'a> Device<'a> for Events<'_, 'a> {
         let gs = run.glyphs();
         if m != pm || gs.len() != plan.len() { return self.fail(format!("p{}: glyph run differs from the plan (mode {}/{}, {} glyphs vs {})", self.page, m, pm, gs.len(), plan.len())) }
         for (g, p) in gs.iter().zip(plan.iter()) {
-            if g.char_code() != p.code || g.transform() != p.t { return self.fail(format!("p{}: glyph code {} differs from the plan code {} (or its transform)", self.page, g.char_code(), p.code)) }
+            if g.char_code() != p.code || !same_affine(&g.transform(), &p.t) { return self.fail(format!("p{}: glyph code {} differs from the plan code {} (or its transform)", self.page, g.char_code(), p.code)) }
         }
         self.mask(props.soft_mask.as_ref(), rec.as_ref());
         // 채우고 긋기(Tr 2)는 같은 묶음이 채우기·긋기로 두 번 온다 — 글은 한 번만 낸다(pdfjs 와 같게)
@@ -468,23 +484,35 @@ pub struct Doc {
     /// 쪽마다 hayro 로 해석한 범위와 그 쪽을 해석한 일: 그림을 다시 디코딩할 때 같은 범위만 해석하고 그 일을 문서 상한에 더한다
     page_cuts: HashMap<usize, (Span, Work)>,
     /// 마지막 events 쪽: 상한에 닿아 덜 읽었는지와 그 쪽의 일
-    last: (bool, Work) }
+    last: (bool, Work),
+    /// 마지막 events 쪽: 내용 스트림 하나를 읽을 수 없는 자리에서 멈춰 끝까지 읽지 못했는지
+    last_aborted: bool,
+    /// 마지막 events 쪽: 풀면 크기 상한을 넘어 읽지 않은 스트림 수
+    last_limits: usize }
 
 impl Doc {
     pub fn new(data: Vec<u8>) -> Result<Doc, hayro_syntax::LoadPdfError> {
         let size = data.len();
         let pdf: &'static Pdf = Box::leak(Box::new(Pdf::new(data)?));
         Ok(Doc { pdf, cache: InterpreterCache::new(), shadow: Shadow::new(pdf.xref(), size), strs: String::new(), fonts: HashMap::new(), images: HashMap::new(), image_pages: HashMap::new(), held: Default::default(), held_bytes: 0,
-            page_cuts: HashMap::new(), last: (false, Work::default()) })
+            page_cuts: HashMap::new(), last: (false, Work::default()), last_aborted: false, last_limits: 0 })
     }
     /// 문서 상한을 다 썼다: 남은 쪽은 읽지 않는다
     pub fn exhausted(&self) -> bool { self.shadow.exhausted() }
     /// 마지막 events 쪽: 상한에 닿아 덜 읽었는지와 그 쪽의 일
     pub fn last_page(&self) -> (bool, Work) { self.last }
+    /// 마지막 events 쪽 내용 스트림 하나(쪽·폼·주석)를 읽을 수 없는 자리에서 멈춰 끝까지 읽지 못했다
+    pub fn last_aborted(&self) -> bool { self.last_aborted }
+    /// 마지막 events 쪽에서 처음 푼 스트림 가운데 풀면 크기 상한을 넘어 읽지 않은 것의 수
+    pub fn last_limits(&self) -> usize { self.last_limits }
     /// 쪽(0부터)의 사건열. 문자열 표는 이어서 strings() 로 받는다. 쪽마다 그때 해석한다: 글꼴·자원 캐시는 문서 하나로 쪽 사이에 쥔다.
     /// 상한에 닿은 쪽은 계획을 끊은 자리까지만 hayro 로 해석한다(last_page 가 알린다)
     pub fn events(&mut self, index: usize) -> Result<Vec<f64>, String> {
         self.last = (false, Work::default());
+        self.last_aborted = false;
+        self.last_limits = 0;
+        // 풀린 스트림은 문서가 쥐므로(쪽 내용·글꼴·객체 스트림) 상한에 닿은 스트림은 처음 푼 쪽에서 센다
+        let hits = decode_limit_hits();
         let Some(page) = self.pdf.pages().get(index) else { return Ok(Vec::new()) };
         let (mut plan, cut) = self.shadow.page(page);
         let span = match cut {
@@ -503,6 +531,8 @@ impl Doc {
         self.shadow.end_page();
         self.page_cuts.insert(index, (span, work));
         self.last = (cut.is_some() || mask_cut, work);
+        self.last_aborted = self.shadow.aborted();
+        self.last_limits = decode_limit_hits() - hits;
         match err {
             None => { self.strs = strs.join("\u{1}"); Ok(buf) }
             Some(e) => Err(format!("hayro event alignment: {}", e)),
@@ -694,7 +724,64 @@ fn bounding_box(d: &Dict<'_>, key: &[u8]) -> Option<[f64; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::cut_at;
+    use super::{cut_at, GLYPH};
+
+    /// 쪽 하나에 내용 스트림 content 를 담은 PDF
+    fn one_page_pdf(content: &str) -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), content),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offs = vec![];
+        for (i, o) in objs.iter().enumerate() { offs.push(out.len()); out.push_str(&format!("{} 0 obj\n{}\nendobj\n", i + 1, o)); }
+        let x = out.len();
+        out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
+        for o in offs { out.push_str(&format!("{:010} 00000 n \n", o)); }
+        out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", objs.len() + 1, x));
+        out.into_bytes()
+    }
+
+    /// 사건열에 글자 c(유니코드·글자 코드 같음)가 있는가
+    fn has_glyph(ev: &[f64], c: char) -> bool { ev.windows(3).any(|w| w == [GLYPH, c as u32 as f64, c as u32 as f64]) }
+
+    #[test]
+    fn a_bad_path_operator_is_skipped_and_the_rest_is_read() {
+        let after = "BT /F1 12 Tf 72 720 Td (After) Tj ET";
+        for bad in ["0 0 m 1 l S", "0 0 m 1.5.5 0 l S", "0 0 m 1e4 0 l S", "1 2 3 re f"] {
+            let mut d = super::Doc::new(one_page_pdf(&format!("BT /F1 12 Tf 72 760 Td (Before) Tj ET\n{}\n{}", bad, after))).unwrap();
+            let ev = d.events(0).unwrap();
+            assert!(has_glyph(&ev, 'A'), "{}", bad);
+            assert!(!d.last_aborted(), "{}", bad);
+        }
+    }
+
+    #[test]
+    fn a_stream_that_stops_early_is_reported() {
+        for bad in ["BT (unclosed Tj ET", ") q Q", "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 m"] {
+            let mut d = super::Doc::new(one_page_pdf(&format!("BT /F1 12 Tf 72 760 Td (Before) Tj ET\n{}\nBT /F1 12 Tf 72 720 Td (After) Tj ET", bad))).unwrap();
+            d.events(0).unwrap();
+            assert!(d.last_aborted(), "{}", bad);
+        }
+        let mut d = super::Doc::new(one_page_pdf("0 0 m 1 1 l S\nBT /F1 12 Tf 72 720 Td (After) Tj ET")).unwrap();
+        d.events(0).unwrap();
+        assert!(!d.last_aborted());
+    }
+
+    #[test]
+    fn numbers_past_f32_do_not_break_the_page() {
+        // hayro 와 그림자 해석기가 같은 자리에 NaN 을 낸다: 어긋남이 아니다
+        let big = format!("1{}", "0".repeat(40));
+        for line in [format!("BT /F1 12 Tf 72 640 Td [(A) -{} (B)] TJ ET", big), format!("BT /F1 {} Tf 72 640 Td (B) Tj ET", big),
+            format!("BT /F1 12 Tf {} Tz 72 640 Td (B) Tj ET", big), format!("BT /F1 12 Tf {} Tc 72 640 Td (BB) Tj ET", big)] {
+            let mut d = super::Doc::new(one_page_pdf(&format!("{}\nBT /F1 12 Tf 72 720 Td (Zed) Tj ET", line))).unwrap();
+            let ev = d.events(0).unwrap_or_else(|e| panic!("{}: {}", line, e));
+            assert!(has_glyph(&ev, 'Z'), "{}", line);
+        }
+    }
 
     #[test]
     fn cut_at_stops_before_the_kth_operator() {

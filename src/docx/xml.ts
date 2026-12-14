@@ -3,6 +3,7 @@
 import { DOMParser, warnInto } from "../xml/dom.js"
 import type { ParseWarning } from "../types.js"
 import { stripDtd } from "../utils.js"
+import { childrenByLocalName, findChildByLocalName } from "../shared/xml.js"
 
 // ─── XML 헬퍼 ──────────────────────────────────────────
 
@@ -64,6 +65,30 @@ export function effectiveChildElements(parent: Element | Document): Element[] {
   return result
 }
 
+/**
+ * 문단의 인라인 자식: effectiveChildElements 에 더해 mc:AlternateContent 는 첫 mc:Choice(없으면 mc:Fallback)의 자식으로 펼친다
+ * (그림·글상자·수식을 읽는 다른 걸음과 같이 Choice 쪽). 펼치지 않으면 문단 안 Choice 에 든 실행 글이 빠졌다. 겹쳐도 스택으로
+ */
+export function inlineChildElements(p: Element): Element[] {
+  const out: Element[] = []
+  const stack: Array<{ list: Element[]; i: number }> = [{ list: effectiveChildElements(p), i: 0 }]
+  while (stack.length) {
+    const top = stack[stack.length - 1]
+    if (top.i >= top.list.length) { stack.pop(); continue }
+    const el = top.list[top.i++]
+    if (!matchesLocal(el, "AlternateContent")) { out.push(el); continue }
+    let branch: Element | undefined
+    for (let j = 0; j < el.childNodes.length; j++) {
+      const c = el.childNodes[j] as Element
+      if (c.nodeType !== 1) continue
+      if (matchesLocal(c, "Choice")) { branch = c; break }
+      if (!branch && matchesLocal(c, "Fallback")) branch = c
+    }
+    if (branch) stack.push({ list: effectiveChildElements(branch), i: 0 })
+  }
+  return out
+}
+
 /** 네임스페이스 무시 + sdt 투명 처리 직속 자식 검색 — DOCX는 네임스페이스가 많음 */
 export function getChildElements(parent: Element | Document, localName: string): Element[] {
   return effectiveChildElements(parent).filter(el => matchesLocal(el, localName))
@@ -76,15 +101,20 @@ export function getChildElements(parent: Element | Document, localName: string):
  */
 export function inlineRuns(parent: Element): Element[] {
   const runs: Element[] = []
-  for (const el of effectiveChildElements(parent)) {
+  // 재귀 대신 스택으로(차례는 같다): 하이퍼링크 5,000겹 문단이 호출 스택을 넘겨 문서 전체가 실패했다
+  const stack: Array<{ list: Element[]; i: number }> = [{ list: effectiveChildElements(parent), i: 0 }]
+  while (stack.length) {
+    const top = stack[stack.length - 1]
+    if (top.i >= top.list.length) { stack.pop(); continue }
+    const el = top.list[top.i++]
     if (matchesLocal(el, "r")) runs.push(el)
-    else if (!matchesLocal(el, "Fallback")) runs.push(...inlineRuns(el))
+    else if (!matchesLocal(el, "Fallback")) stack.push({ list: effectiveChildElements(el), i: 0 })
   }
   return runs
 }
 
-/** 재귀적으로 localName 매칭 — getElementsByTagName 대안 */
-export function findElements(parent: Element | Document, localName: string): Element[] {
+/** 재귀적으로 localName 매칭(getElementsByTagName 대안). skipFallback 이면 mc:Fallback(mc:Choice 의 사본) 아래로 내려가지 않는다 */
+export function findElements(parent: Element | Document, localName: string, skipFallback = false): Element[] {
   const result: Element[] = []
   // 문서 차례(앞 순회)를 스택으로: 재귀로 걸으면 4000겹 중첩에서 호출 스택이 넘쳐 문서 전체가 실패했다
   const stack: Array<{ list: ArrayLike<Node>; i: number }> = [{ list: parent.childNodes as unknown as ArrayLike<Node>, i: 0 }]
@@ -94,7 +124,7 @@ export function findElements(parent: Element | Document, localName: string): Ele
     const child = top.list[top.i++]
     if (child.nodeType !== 1) continue
     const el = child as Element
-    if (isRemoved(el)) continue
+    if (isRemoved(el) || (skipFallback && matchesLocal(el, "Fallback"))) continue
     if (el.localName === localName || el.tagName?.endsWith(`:${localName}`)) result.push(el)
     stack.push({ list: el.childNodes as unknown as ArrayLike<Node>, i: 0 })
   }
@@ -107,6 +137,22 @@ export function getAttr(el: Element, localName: string): string | null {
   for (let i = 0; i < attrs.length; i++) {
     const attr = attrs[i]
     if (attr.localName === localName || attr.name === localName) return attr.value
+  }
+  return null
+}
+
+/** 그림 a:blip 이 가리키는 그림 관계 id (r:embed). a:blip 에 없으면 확장 a:extLst > a:ext > asvg:svgBlip 의 r:embed:
+ *  SVG 그림은 a:blip 의 r:embed 에 대신 그림(PNG)을 두고 svgBlip 에 SVG 를 두는데([MS-ODRAWXML] 의 Office 2016 SVG 확장 svgBlip),
+ *  대신 그림 없이 svgBlip 만 있는 파일도 있다(실측). 대신 그림이 있으면 종전처럼 그것을 쓴다. DOCX·PPTX 가 같이 쓴다 */
+export function blipEmbedId(blip: Element): string | null {
+  const own = getAttr(blip, "embed")
+  if (own) return own
+  const extLst = findChildByLocalName(blip, "extLst")
+  if (!extLst) return null
+  for (const ext of childrenByLocalName(extLst, "ext")) {
+    const svg = findChildByLocalName(ext, "svgBlip")
+    const id = svg ? getAttr(svg, "embed") : null
+    if (id) return id
   }
   return null
 }

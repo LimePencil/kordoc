@@ -16,7 +16,7 @@ import {
   TAG_BIN_DATA, TAG_NUMBERING, TAG_BULLET, TAG_DOC_PARA_SHAPE, TAG_DOC_STYLE,
   type HwpDocInfo,
 } from "../src/hwp5/record.js"
-import { NumberingState, formatNumber, expandNumberingFormat } from "../src/hwp5/numbering.js"
+import { NumberingState, formatNumber, formatHwpNumber, expandNumberingFormat, shapeFormatToNumFmt } from "../src/hwp5/numbering.js"
 import { extractHwp5Images } from "../src/hwp5/images.js"
 import { blocksToMarkdown } from "../src/table/builder.js"
 import type { IRBlock, ParseWarning } from "../src/types.js"
@@ -462,6 +462,27 @@ describe("번호 포맷터 (rhwp format_number 포팅)", () => {
     assert.equal(formatNumber(21, "circled"), "㉑") // 정본(shared/numbering)은 ㊿(50)까지
     assert.equal(formatNumber(51, "circled"), "(51)") // 50 초과 → 괄호수 폴백 (gongmun 규칙)
     assert.equal(formatNumber(15, "ganada"), "거") // 14 초과 → 단모음 연속 (편람 규칙)
+    // 원 라틴은 26자를 다 쓰면 처음으로(rhwp format_number 와 렌더가 같다. 종전 27번째는 "AA"·"aa")
+    assert.deepEqual([26, 27, 28].map(n => formatNumber(n, "circledLatinUpper")), ["Ⓩ", "Ⓐ", "Ⓑ"])
+    assert.deepEqual([26, 27].map(n => formatNumber(n, "circledLatinLower")), ["ⓩ", "ⓐ"])
+    // 한/글 문서(번호 머리·자동 번호·각주 번호)는 formatHwpNumber: 차례를 넘으면 처음 글자로(한/글 12.30 인쇄 ⑳ 다음 ①, Z 다음 A, 히 다음 가)
+    assert.deepEqual([20, 21, 51].map(n => formatHwpNumber(n, "circled")), ["⑳", "①", "⑪"])
+    assert.deepEqual([26, 27, 28].map(n => formatHwpNumber(n, "latinUpper")), ["Z", "A", "B"])
+    assert.deepEqual([15, 84, 85].map(n => formatHwpNumber(n, "ganada")), ["거", "히", "가"])
+    assert.deepEqual([14, 15].map(n => formatHwpNumber(n, "circledGanada")), ["㉻", "㉮"])
+    assert.deepEqual([15].map(n => formatHwpNumber(n, "jamo")), ["ㄱ"])
+    assert.deepEqual([15].map(n => formatHwpNumber(n, "circledJamo")), ["㉠"])
+    assert.deepEqual([0, 3].map(n => formatHwpNumber(n, "circled")), ["0", "③"])
+  })
+
+  it("표 43 의 14~16: 원 한자 숫자·갑을병·甲乙丙 (열 개 다음은 처음으로)", () => {
+    assert.deepEqual([1, 2, 10, 11].map(n => formatNumber(n, shapeFormatToNumFmt(14))), ["㊀", "㊁", "㊉", "㊀"])
+    assert.deepEqual([1, 3, 10, 11].map(n => formatNumber(n, shapeFormatToNumFmt(15))), ["갑", "병", "계", "갑"])
+    assert.deepEqual([1, 3, 10, 11].map(n => formatNumber(n, shapeFormatToNumFmt(16))), ["甲", "丙", "癸", "甲"])
+    // 문단 번호 머리 "^1." · "(^2)" 에서도 같은 형식으로 낸다 (종전: "2." · "(1)")
+    const numbering = { levelFormats: ["", "", "", "", "", "", ""], numberFormats: [15, 16, 0, 0, 0, 0, 0], startNumbers: [1, 1, 1, 1, 1, 1, 1] }
+    assert.equal(expandNumberingFormat("^1.", [2, 0, 0, 0, 0, 0, 0], numbering), "을.")
+    assert.equal(expandNumberingFormat("(^2)", [2, 1, 0, 0, 0, 0, 0], numbering), "(甲)")
   })
 
   it("NumberingState: 하위 수준 리셋 + numberingId 히스토리 복원", () => {

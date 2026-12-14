@@ -3,17 +3,40 @@
 import { escapeLiteralTags } from "../script-tags.js"
 import type JSZip from "jszip"
 import type { IRBlock, ParseWarning, ExtractedImage } from "../types.js"
-import { partExtension } from "../utils.js"
+import { isScriptedSvg, partExtension } from "../utils.js"
 import { escapeLiteralDollar, type TableCellBudget } from "../table/builder.js"
 import { detectImageMime } from "../hwp5/images.js"
 import { readZipEntry } from "../hwpx/parser-shared.js"
-import { parseChartXml, smartArtBlocks } from "../shared/chart-xml.js"
+import { parseChartXml, readsAsXml, smartArtBlocks } from "../shared/chart-xml.js"
 import { budgetedChartBlocks } from "../shared/chart-budget.js"
 import { cleanImageAlt } from "../shared/image-alt.js"
-import { effectiveChildElements, findElements, getAttr, getChildElements, isRemoved, matchesLocal } from "./xml.js"
+import { blipEmbedId, effectiveChildElements, findElements, getAttr, getChildElements, isRemoved, matchesLocal } from "./xml.js"
 
 /** 그림이 아닌 미디어·OLE 임베드 — 파서가 어느 때도 풀지 않는다(ZIP 상한에서 늘 뺀다) */
 export const NEVER_READ_RE = /^word\/(?:embeddings\/.*|media\/.+\.(?:mp4|m4v|mov|avi|wmv|mpe?g|mkv|webm|mp3|wav|m4a|wma|aac|ogg|flac|mid|bin))$/i
+/** 그림·개체 파트: images:false 면 풀지 않으니 ZIP 상한에서도 뺀다 (#108) */
+export const MEDIA_PART_RE = /^word\/(?:media|embeddings)\//
+
+/** "."·".." 를 푼 ZIP 경로 (압축 해제 사전 검사가 이름을 견주는 꼴) */
+function normalizePartPath(path: string): string {
+  const out: string[] = []
+  for (const seg of path.split("/")) {
+    if (seg === "..") out.pop()
+    else if (seg && seg !== ".") out.push(seg)
+  }
+  return out.join("/")
+}
+
+/**
+ * 관계가 가리키는 XML 파트(머리글·바닥글·차트·SmartArt). 그림·개체 폴더(word/media·word/embeddings) 파트는 압축 해제 사전 검사가
+ * 합계에서 빼고 세므로 XML 로 풀지 않는다: 머리글·차트 관계가 그 폴더를 가리키면 1.9MB DOCX 가 상한(100MB) 밖에서 1.9GB 를 풀었다
+ */
+export function xmlPartFile(zip: JSZip, path: string, warnings?: ParseWarning[]): JSZip.JSZipObject | null {
+  const file = zip.file(path)
+  if (!file || !MEDIA_PART_RE.test(normalizePartPath(path))) return file
+  warnings?.push({ code: "PARTIAL_PARSE", message: `DOCX 그림·개체 폴더의 파트는 XML 로 읽지 않습니다: ${path}` })
+  return null
+}
 
 // ─── 이미지 추출 ────────────────────────────────────────
 
@@ -38,7 +61,7 @@ export async function buildImageMap(
   // mc:Fallback 안 imagedata는 Choice(drawing) blip과 같은 내용의 사본이라 제외한다.
   const imageRefs: string[] = []
   for (const blip of findElements(doc.documentElement, "blip")) {
-    const embedId = getAttr(blip, "embed")
+    const embedId = blipEmbedId(blip)
     if (embedId) imageRefs.push(embedId)
   }
   for (const imagedata of collectNonFallbackImagedata(doc.documentElement)) {
@@ -46,6 +69,9 @@ export async function buildImageMap(
     if (embedId) imageRefs.push(embedId)
   }
 
+  // 그림 파트 → 파일명: 관계 여럿이 같은 파트를 가리키면 한 번만 풀고 같은 파일명을 쓴다(PPTX imageNames 와 같다).
+  // 관계마다 바이트를 새로 풀어 따로 담아 33KB DOCX(30MB 그림 1개, 관계 80개)가 RSS 2.66GB 였다
+  const byPart = new Map<string, string>()
   for (const embedId of imageRefs) {
     if (imageMap.has(embedId)) continue
     const target = rels.get(embedId)
@@ -54,6 +80,8 @@ export async function buildImageMap(
     const imgPath = target.startsWith("/") ? target.slice(1)
       : target.startsWith("word/") ? target
       : `word/${target}`
+    const known = byPart.get(imgPath)
+    if (known) { imageMap.set(embedId, known); continue }
 
     const imgFile = zip.file(imgPath)
     if (!imgFile) continue
@@ -75,13 +103,16 @@ export async function buildImageMap(
         gif: "image/gif", bmp: "image/bmp", wmf: "image/wmf", emf: "image/emf",
         tif: "image/tiff", tiff: "image/tiff", svg: "image/svg+xml",
       }
-      const filename = `image_${String(imgIdx).padStart(3, "0")}.${ext}`
+      // 스크립트·이벤트 속성이 든 SVG 는 그림으로 내지 않는다(HWPX 와 같다): 이름도 .bin
+      const scripted = !!data && ext === "svg" && isScriptedSvg(data)
+      const filename = `image_${String(imgIdx).padStart(3, "0")}.${scripted ? "bin" : ext}`
       if (data) {
         // 미지 확장자를 image/png 로 단정하던 폴백 제거 — 매직바이트 실측 후 그래도 모르면 octet-stream (#70)
-        const mimeType = mimeMap[ext] ?? detectImageMime(data) ?? "application/octet-stream"
+        const mimeType = scripted ? "application/octet-stream" : mimeMap[ext] ?? detectImageMime(data) ?? "application/octet-stream"
         images.push({ filename, data, mimeType, source: imgPath })
       }
       imageMap.set(embedId, filename)
+      byPart.set(imgPath, filename)
     } catch (err) {
       warnings.push({
         code: "SKIPPED_IMAGE",
@@ -147,8 +178,8 @@ export function emitParagraphImages(
   withAlt = false,
 ): void {
   for (const blip of collectParagraphBlips(p)) {
-    // a:blip은 r:embed, v:imagedata는 r:id
-    const embedId = getAttr(blip, "embed") ?? getAttr(blip, "id")
+    // a:blip은 r:embed(없으면 svgBlip 의 r:embed), v:imagedata는 r:id
+    const embedId = blipEmbedId(blip) ?? getAttr(blip, "id")
     if (!embedId) continue
     const filename = imageMap.get(embedId)
     if (!filename) continue
@@ -164,20 +195,39 @@ export function emitParagraphImages(
  */
 export async function loadGraphicParts(zip: JSZip, rels: Map<string, string>, warnings?: ParseWarning[], budget?: TableCellBudget): Promise<Map<string, IRBlock[]>> {
   const out = new Map<string, IRBlock[]>()
+  // 같은 파트는 한 번만 풀고 읽는다: 관계 여럿이 한 차트 파트를 가리키면 관계마다 다시 풀어 94KB DOCX(90MB 주석 차트 파트 1개,
+  // 관계 40개)가 11.6초·해제 합계 3.6GB 였다. 뒤 관계는 처음 읽은 블록을 같이 쓴다(본문에 낼 때 블록마다 사본을 만든다)
+  const read = new Map<string, IRBlock[] | undefined>()
   for (const [id, target] of rels) {
     const isChart = /(^|\/)charts\/chart\d*\.xml$/i.test(target), isDiagram = /(^|\/)diagrams\/data\d*\.xml$/i.test(target)
     if (!isChart && !isDiagram) continue
-    const file = zip.file(target.startsWith("/") ? target.slice(1) : `word/${target.replace(/^\.\//, "")}`)
+    const path = target.startsWith("/") ? target.slice(1) : `word/${target.replace(/^\.\//, "")}`
+    const key = `${isDiagram ? "d" : "c"}:${normalizePartPath(path)}`
+    if (read.has(key)) {
+      const blocks = read.get(key)
+      if (blocks) out.set(id, blocks)
+      continue
+    }
+    read.set(key, undefined)
+    const file = xmlPartFile(zip, path, warnings)
     if (!file) continue
     try {
       const xml = await readZipEntry(file, "text")
-      if (isDiagram) { const b = smartArtBlocks(xml); if (b.length) out.set(id, b) }
-      else { const c = parseChartXml(xml, warnings); if (c) out.set(id, budgetedChartBlocks(c, budget)) }
-    } catch {
-      // 깨진 차트 파트는 건너뛴다 — 본문 파싱을 막지 않는다
+      let blocks: IRBlock[] | undefined
+      if (isDiagram) { const b = smartArtBlocks(xml); if (b.length) blocks = b }
+      else { const c = parseChartXml(xml, warnings); if (c) blocks = budgetedChartBlocks(c, budget) }
+      if (blocks) { out.set(id, blocks); read.set(key, blocks) }
+      else if (!readsAsXml(xml)) brokenGraphicPart(warnings, path, "XML 이 아닙니다")
+    } catch (err) {
+      // 깨진 차트 파트는 건너뛰고 알린다(본문 파싱은 막지 않는다). 종전엔 경고 없이 버렸다
+      brokenGraphicPart(warnings, path, err instanceof Error ? err.message : String(err))
     }
   }
   return out
+}
+
+function brokenGraphicPart(warnings: ParseWarning[] | undefined, path: string, reason: string): void {
+  warnings?.push({ code: "PARTIAL_PARSE", message: `DOCX 차트·SmartArt 파트를 읽지 못해 건너뜁니다(${path}): ${reason}` })
 }
 
 /** 문단 안 a:graphicData 의 차트(c:chart r:id)·SmartArt(dgm:relIds r:dm)를 문서 순서대로. mc:Fallback 사본은 건너뛴다 */
@@ -188,7 +238,8 @@ export function emitParagraphGraphics(p: Element, parts: Map<string, IRBlock[]>,
     if (matchesLocal(el, "chart") || matchesLocal(el, "relIds")) {
       const id = getAttr(el, matchesLocal(el, "chart") ? "id" : "dm")
       const blocks = id ? parts.get(id) : undefined
-      if (blocks) out.push(...blocks.map(b => ({ ...b })))
+      // 펼침 인자로 넘기지 않는다: SmartArt 노드 20만 개면 블록 20만 개라 호출 스택이 넘쳐 문서 전체가 실패했다
+      if (blocks) for (const b of blocks) out.push({ ...b })
       continue
     }
     emitParagraphGraphics(el, parts, out, depth + 1)

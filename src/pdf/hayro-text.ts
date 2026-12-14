@@ -57,6 +57,25 @@ export interface HayroTextPage {
   cut: boolean
   /** MAX_GLYPH_TEXT 자를 넘어 자른 글리프 글(문자열 표 항목) 수 */
   clippedGlyphTexts: number
+  /** 내용 스트림이 있는데 글자·경로·그림·폼을 하나도 얻지 못했다(엔진이 잘못된 연산자에서 해석을 멈춘 쪽 등) */
+  unread: boolean
+  /** 내용 스트림이 비었다(없거나, 압축 폭탄이라 풀지 않았거나) */
+  emptyContent: boolean
+  /** 엔진이 내용 스트림 하나(쪽·폼·주석)를 읽을 수 없는 피연산자·연산자에서 멈춰 뒷부분을 읽지 않았다 */
+  aborted: boolean
+  /** 이 쪽에서 처음 푼 스트림 가운데 풀린 크기 상한을 넘어 읽지 않은 것의 수 */
+  decodeLimits: number
+  /** 쪽 밖(또는 자리가 NaN)에 찍혀 버린 글자 수. 큰 cm·Tc 뒤 글은 보이는 자리에 없다 */
+  offPage: number
+}
+
+/** 사건열에 글자·경로·그림·폼 그리기가 하나라도 있는가 */
+function drawsAnything(ev: ArrayLike<number>): boolean {
+  for (let i = 0; i < ev.length; i += eventLength(ev, i)) {
+    const t = ev[i]!
+    if (t === EV.GLYPH || t === EV.PATH || t === EV.IMAGE || t === EV.XOBJECT || t === EV.FORM_BEGIN) return true
+  }
+  return false
 }
 
 export interface HayroFontInfo { name: string; subtype: string; composite: boolean; differences: Array<[number, string]>; toUnicode: Array<[number, string]> }
@@ -119,11 +138,13 @@ function clipGlyphTexts(ev: ArrayLike<number>, strs: string[]): number {
 
 /** 쪽(1부터)의 글 조각과 사건열 */
 export function hayroTextPage(doc: HayroDoc, pageNumber: number): HayroTextPage {
-  const { events, strings, cut } = doc.events(pageNumber - 1)
+  const { events, strings, cut, ops, aborted, decodeLimits } = doc.events(pageNumber - 1)
   // /ActualText 로 바꾼 글(묶음 하나에 한 번씩 싣는다)은 자르지 않게 그 앞에서
   const clippedGlyphTexts = clipGlyphTexts(events, strings)
   applyActualText(events, strings)
-  return { ...buildItems(events, strings, doc.pageView(pageNumber - 1)), events, strings, cut, clippedGlyphTexts }
+  // 첫 연산자에서 멈춘 쪽은 센 일이 0 이어도 내용 스트림이 있다
+  return { ...buildItems(events, strings, doc.pageView(pageNumber - 1)), events, strings, cut, clippedGlyphTexts, unread: (ops > 0 || aborted) && !drawsAnything(events),
+    emptyContent: ops === 0 && !aborted, aborted, decodeLimits }
 }
 
 /** 글꼴 열쇠(hy_객체번호_세대)의 사전 정보 */
@@ -156,8 +177,9 @@ function unrotate(x: number, y: number, m: number[], lx: number, ly: number, pm:
 const PJ = 16
 
 /** @param view pdfjs page.view [x0,y0,x1,y1] — 이 상자 밖에 찍히는 글자는 pdfjs 처럼 버린다(자리만 나아가고 조각·끝자리는 그대로) */
-function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit<HayroTextPage, "events" | "strings" | "cut" | "clippedGlyphTexts"> {
+function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit<HayroTextPage, "events" | "strings" | "cut" | "clippedGlyphTexts" | "unread" | "emptyContent" | "aborted" | "decodeLimits"> {
   const items: PdfTextItem[] = []
+  let offPage = 0
   const fonts: string[] = []
   const fontNames = new Map<string, string>()
   /** font 는 글꼴 열쇠(FONT_KEY 뒤에는 글꼴 사전 객체), res 는 Tf 의 자원 이름 — pdfjs 는 같은 이름·크기의 Tf 에서 조각을 끊지 않는다 */
@@ -249,8 +271,9 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
       if (cat?.[3]) continue
       // pdfjs isZeroWidthDiacritic — 결합 문자(\p{Mn})는 자리 비교 없이 지금 조각에 붙이고 폭은 0 이다(크레이트 Pj::glyph 도 나아가지 않는다)
       const diacritic = !!cat?.[2]
-      // pdfjs compareWithLastPosition 첫 검사 — 글자 폭은 텍스트 공간 값 그대로 더한다(pdfjs 와 같은 셈)
-      if (!diacritic && view.length === 4 && (x + sd < view[0]! || x > view[2]! || y < view[1]! || y > view[3]!)) continue
+      // pdfjs compareWithLastPosition 첫 검사: 글자 폭은 텍스트 공간 값 그대로 더한다(pdfjs 와 같은 셈).
+      // 자리가 NaN 인 글자(행렬에 무한대가 섞여 ∞ − ∞ 가 된 자리)도 쪽 밖으로 본다: 비교가 모두 거짓이라 그냥 두면 NaN 조각이 읽기 순서를 흐트러뜨린다
+      if (!diacritic && view.length === 4 && !(x + sd >= view[0]! && x <= view[2]! && y >= view[1]! && y <= view[3]!)) { offPage++; continue }
       // pdfjs compareWithLastPosition — 조각을 끊은 뒤에도 마지막 글자 끝자리(prevTransform)와 비교한다
       const prev = tci.prev
       if (!diacritic && prev && (x !== prev[4] || y !== prev[5])) {
@@ -289,5 +312,5 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
     }
   }
   flush()
-  return { items, fonts, fontNames }
+  return { items, fonts, fontNames, offPage }
 }

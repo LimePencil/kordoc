@@ -1,4 +1,4 @@
-import { closeSync, createReadStream, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs"
+import { chmodSync, closeSync, createReadStream, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs"
 import { open } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
@@ -43,10 +43,24 @@ export class JobStore {
     this.files = join(directory, "files")
     // Built-in SQLite is loaded only when the service is requested. Other CLI paths run on Node 20.
     const { DatabaseSync }: { DatabaseSync: new (filename: string) => Database } = createRequire(import.meta.url)("node:sqlite")
-    if (process.platform !== "win32" && (statSync(directory).mode & 0o022) !== 0) {
-      throw new Error("The service data directory must not be writable by other users.")
+    const database = join(directory, "jobs.sqlite")
+    if (process.platform !== "win32") {
+      const mode = statSync(directory).mode
+      if ((mode & 0o022) !== 0) throw new Error("The service data directory must not be writable by other users.")
+      if ((mode & 0o077) !== 0) {
+        process.stderr.write(`[kordoc] Warning: other users can open the service data directory. Run chmod 700 on ${directory}.\n`)
+      }
+      // DB 와 WAL 에는 멱등성 키 원문이 든다. SQLite 는 WAL 을 DB 파일과 같은 권한으로 만드니 DB 를 0600 으로 먼저 만든다
+      closeSync(openSync(database, "a", 0o600))
+      for (const file of [database, database + "-wal", database + "-shm"]) {
+        try {
+          chmodSync(file, 0o600)
+        } catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
+        }
+      }
     }
-    this.db = new DatabaseSync(join(directory, "jobs.sqlite"))
+    this.db = new DatabaseSync(database)
     try {
       // In WAL mode an exclusive connection holds the SQLite lock until close, including between jobs.
       this.db.exec(`
@@ -73,6 +87,9 @@ export class JobStore {
         CREATE INDEX IF NOT EXISTS jobs_expiry ON jobs(finished) WHERE finished IS NOT NULL;
         COMMIT;
       `)
+      if (!this.db.prepare("PRAGMA table_info(jobs)").all().some(column => column.name === "sync_only")) {
+        this.db.exec("ALTER TABLE jobs ADD COLUMN sync_only INTEGER NOT NULL DEFAULT 0")
+      }
       mkdirSync(this.files, { mode: 0o700, recursive: true })
       if (!lstatSync(this.files).isDirectory()) throw new Error("The service files directory must be a local directory.")
     } catch (error) {
@@ -88,6 +105,15 @@ export class JobStore {
     `).run(Date.now(), maxAttempts)
     this.db.exec("UPDATE jobs SET status = 'queued' WHERE status = 'running'")
     this.cleanOrphans()
+  }
+
+  unpublishedJobs() {
+    return this.db.prepare("SELECT id, status, error FROM jobs WHERE sync_only = 1").all()
+      .map(job => row.parse(job))
+  }
+
+  publish(id: string) {
+    this.db.prepare("UPDATE jobs SET sync_only = 0 WHERE id = ?").run(id)
   }
 
   releaseRunning() {
@@ -111,11 +137,17 @@ export class JobStore {
     `).get())
   }
 
-  insert(id: string, options: JobOptions, bytes: number, key: string | undefined, digest: string) {
+  /** 가장 오래된 끝난 기록의 완료 시각. 끝난 기록이 없으면 undefined */
+  oldestFinished(): number | undefined {
+    const finished = this.db.prepare("SELECT MIN(finished) AS finished FROM jobs").get()?.finished
+    return finished === null ? undefined : z.number().parse(finished)
+  }
+
+  insert(id: string, options: JobOptions, bytes: number, key: string | undefined, digest: string, syncOnly = false) {
     this.db.prepare(`
-      INSERT INTO jobs (id, options, status, ocr, input_bytes, request_key, digest)
-      VALUES (?, ?, 'queued', ?, ?, ?, ?)
-    `).run(id, JSON.stringify(options), Number(options.ocr !== "false"), bytes, key ?? null, digest)
+      INSERT INTO jobs (id, options, status, ocr, input_bytes, request_key, digest, sync_only)
+      VALUES (?, ?, 'queued', ?, ?, ?, ?, ?)
+    `).run(id, JSON.stringify(options), Number(options.ocr !== "false"), bytes, key ?? null, digest, Number(syncOnly))
   }
 
   claim(allowOcr: boolean) {
@@ -138,6 +170,7 @@ export class JobStore {
       WHERE status = 'queued' AND ocr = 1 RETURNING id
     `).all(Date.now())
     for (const job of failed) this.removeInput(jobId.parse(job.id))
+    return failed.length
   }
 
   retainedBytes(): number {
@@ -161,6 +194,13 @@ export class JobStore {
   remove(id: string) {
     this.db.prepare("DELETE FROM jobs WHERE id = ?").run(id)
     rmSync(this.resultPath(id), { force: true })
+  }
+
+  /** 아직 워커가 잡지 않은 작업을 원본과 함께 지운다. 지웠으면 true */
+  cancelQueued(id: string): boolean {
+    const removed = this.db.prepare("DELETE FROM jobs WHERE id = ? AND status = 'queued' RETURNING id").all(id)
+    if (removed.length) this.removeInput(id)
+    return removed.length > 0
   }
 
   prune(ttl: number) {

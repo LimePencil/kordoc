@@ -13,6 +13,7 @@ import { isComFallbackAvailable, extractTextViaCom, comResultToParseResult } fro
 import { isDistributionSentinel } from "./hwp5/sentinel.js"
 import { parseXlsxDocument } from "./xlsx/parser.js"
 import { parseXlsDocument } from "./xls/parser.js"
+import { parsePptDocument } from "./ppt/parser.js"
 import { parseDocxDocument } from "./docx/parser.js"
 import { OdtCorruptError, parseOdtDocument } from "./odt/parser.js"
 import { parsePptxDocument } from "./pptx/parser.js"
@@ -44,6 +45,16 @@ import { blocksToPages } from "./page-markdown.js"
  * ```
  */
 export async function parse(input: string | ArrayBuffer | Buffer, options?: ParseOptions): Promise<ParseResult> {
+  return parseWith(input, options, true)
+}
+
+/** parse 와 같되 쪽별 마크다운(pages)을 짓지 않는다: markdown 만 쓰는 내부 호출(서식 보존 가리기)용.
+ *  pages 는 블록을 쪽마다 다시 마크다운으로 짓는 일이라 1만 5천 줄 명부에서 0.1초와 마크다운 한 벌이 더 들었다 */
+export async function parseWithoutPages(input: string | ArrayBuffer | Buffer, options?: ParseOptions): Promise<ParseResult> {
+  return parseWith(input, options, false)
+}
+
+async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOptions | undefined, withPages: boolean): Promise<ParseResult> {
   // 취소 신호: 읽기 전, 파서 안 쪽·구역·시트 사이(abortable), 파서가 끝난 뒤에 본다
   options?.signal?.throwIfAborted()
   let buffer: ArrayBuffer
@@ -92,7 +103,7 @@ export async function parse(input: string | ArrayBuffer | Buffer, options?: Pars
   if (result.success && opts?.pages && result.pageCount && parsePageRange(opts.pages, result.pageCount).size === 0) {
     out = { ...result, warnings: [...(result.warnings ?? []), { code: "PARTIAL_PARSE", message: `요청한 쪽 범위(${opts.pages})가 문서 쪽(1~${result.pageCount})과 겹치지 않습니다` }] }
   }
-  if (out.success && !out.pages) {
+  if (withPages && out.success && !out.pages) {
     const pages = blocksToPages(out.blocks, bs => blocksToMarkdown(bs, { tableFormat: opts?.tableFormat }))
     if (pages) out = { ...out, pages }
   }
@@ -150,11 +161,10 @@ function dropImageBytes(blocks: IRBlock[] | undefined, depth = 0): void {
   }
 }
 
-/** HWP·XLS 스트림이 없는 OLE2 문서의 오류 문구 */
+/** HWP·XLS·PPT 스트림이 없는 OLE2 문서의 오류 문구 */
 const OTHER_OLE2: Partial<Record<ReturnType<typeof inspectOle2Format>, string>> = {
   doc: "Word 97-2003 문서(.doc)는 지원하지 않습니다. Word 등에서 .docx 로 저장한 뒤 다시 시도하세요.",
-  ppt: "PowerPoint 97-2003 문서(.ppt)는 지원하지 않습니다. PowerPoint 등에서 .pptx 로 저장한 뒤 다시 시도하세요.",
-  "other-ole2": "HWP 5.x·XLS 스트림이 없는 OLE2 복합 문서라 지원하지 않습니다. 한컴오피스 등에서 HWP·HWPX·PDF 로 저장한 뒤 다시 시도하세요.",
+  "other-ole2": "HWP 5.x·XLS·PowerPoint 스트림이 없는 OLE2 복합 문서라 지원하지 않습니다. 한컴오피스 등에서 HWP·HWPX·PDF 로 저장한 뒤 다시 시도하세요.",
 }
 
 async function dispatch(
@@ -176,10 +186,11 @@ async function dispatch(
       return parseHwpx(buffer, opts)
     }
     case "hwp": {
-      // OLE2 기반 포맷 세분화: HWP 5.x vs XLS (Excel 97-2003). HWP 스트림이 없는 OLE2(Word·PowerPoint 97-2003 등)는
+      // OLE2 기반 포맷 세분화: HWP 5.x vs XLS (Excel 97-2003) vs PPT (PowerPoint 97-2003). 그 밖 OLE2(Word 97-2003 등)는
       // HWP 파서로 보내면 "FileHeader 스트림 없음" 이 되므로 무엇인지와 할 일을 알린다
       const ole2Format = inspectOle2Format(buffer)
       if (ole2Format === "xls") return parseXls(buffer, opts)
+      if (ole2Format === "ppt") return parsePpt(buffer, opts)
       const other = OTHER_OLE2[ole2Format]
       if (other) return { success: false, fileType: "unknown", error: other, code: "UNSUPPORTED_FORMAT" }
       return parseHwp(buffer, opts)
@@ -452,6 +463,24 @@ export async function parseXlsx(buffer: ArrayBuffer, options?: ParseOptions): Pr
     return { success: true, fileType: "xlsx", markdown: md, blocks, metadata, warnings, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }
   } catch (err) {
     return { success: false, fileType: "xlsx", error: sanitizeError(err), code: classifyError(err) }
+  }
+}
+
+/** PPT (PowerPoint 97-2003) 파일을 Markdown으로 변환: 슬라이드 구조·글·그림·발표자 노트.
+ *  파서 옵션만 적용(parse() 의 후처리 옵션은 보지 않음, docs/usage.md 형식별 함수) */
+export async function parsePpt(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
+  const optionError = rejectedOptions(options)
+  if (optionError) return { success: false, fileType: "ppt", error: optionError }
+  try {
+    const { markdown, blocks, metadata, outline, warnings, images } = await parsePptDocument(buffer, options)
+    // 그림 후처리(QR·빈 그림·형식 바꾸기)는 PPTX 와 같다
+    const budget = newPixelBudget()
+    const qr = await withImageQr(blocks, markdown, warnings, images, options, budget)
+    const blank = await withoutBlankImages(blocks, qr.markdown, qr.warnings, images, options, budget)
+    const webp = await withImageFormat(blocks, blank.markdown, blank.warnings, images, options, budget)
+    return { success: true, fileType: "ppt", markdown: webp.markdown, blocks, metadata, outline, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount }
+  } catch (err) {
+    return { success: false, fileType: "ppt", error: sanitizeError(err), code: classifyError(err) }
   }
 }
 

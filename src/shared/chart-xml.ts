@@ -36,6 +36,9 @@ const parse = (xml: string): Document | null => {
   }
 }
 
+/** 파트 글이 XML 로 읽히는가(루트 요소가 있는가). 차트·SmartArt 블록이 비었을 때 깨진 파트인지 가려 알리는 데 쓴다 */
+export const readsAsXml = (xml: string): boolean => parse(xml)?.documentElement != null
+
 /** 하위에서 이름이 name 인 첫 요소(깊이 우선) */
 function findDeep(el: Element, name: string): Element | null {
   for (const c of elementChildren(el)) {
@@ -62,7 +65,8 @@ function cacheValues(ref: Element | null): string[] {
   if (direct && !findDeep(ref, "pt")) return [textOf(direct)]
   const levels = childrenByLocalName(findDeep(ref, "multiLvlStrCache") ?? ref, "lvl")
   const groups = levels.length ? levels : [findDeep(ref, "strCache") ?? findDeep(ref, "numCache") ?? findDeep(ref, "strLit") ?? findDeep(ref, "numLit") ?? ref]
-  const count = Math.max(0, ...groups.map(g => Number(findChildByLocalName(g, "ptCount")?.getAttribute("val") ?? 0)))
+  // 펼침 인자 대신 reduce: 단(c:lvl) 수십만 개에서 호출 스택이 넘쳤다
+  const count = groups.reduce((m, g) => Math.max(m, Number(findChildByLocalName(g, "ptCount")?.getAttribute("val") ?? 0)), 0)
   const cols: string[][] = groups.map(g => {
     const out: string[] = []
     for (const pt of childrenByLocalName(g, "pt")) {
@@ -71,7 +75,7 @@ function cacheValues(ref: Element | null): string[] {
     }
     return out
   })
-  const n = Math.min(MAX_CHART_POINTS, Math.max(Number.isFinite(count) ? count : 0, ...cols.map(c => c.length)))
+  const n = Math.min(MAX_CHART_POINTS, cols.reduce((m, c) => Math.max(m, c.length), Number.isFinite(count) ? count : 0))
   // 다단 항목: 첫 lvl 이 가장 안쪽 단이다. 바깥 단 이름은 그 묶음의 첫 칸에만 있어 앞 값을 이어 쓴다
   const filled = cols.map(c => { let last = ""; return Array.from({ length: n }, (_, i) => (c[i] ? (last = c[i]) : levels.length ? last : "")) })
   return Array.from({ length: n }, (_, i) => filled.slice().reverse().map(c => c[i]).filter(Boolean).join(" / "))
@@ -178,14 +182,18 @@ export function smartArtBlocks(xml: string, pageNumber?: number): IRBlock[] {
     if (type !== "node" && type !== "asst") continue
     const t = findChildByLocalName(pt, "t")
     const body = t ? childrenByLocalName(t, "p").map(textOf).filter(Boolean).join(" ") : ""
-    if (body) text.set(id, body)
+    // 노드 글도 차트 글·본문 글처럼 리터럴 $ 는 \$, 태그 모양 글자는 \<sub>: 그대로 두면 "$10 ~ $20" 이 마크다운 수식이 됐다
+    if (body) text.set(id, escapeLiteralTags(escapeLiteralDollar(body)))
   }
   const kids = new Map<string, Array<{ id: string; ord: number }>>()
   const cxnList = findDeep(root, "cxnLst")
   for (const cxn of cxnList ? childrenByLocalName(cxnList, "cxn") : []) {
     if ((cxn.getAttribute("type") ?? "parOf") !== "parOf") continue
     const src = cxn.getAttribute("srcId") ?? ""
-    kids.set(src, [...(kids.get(src) ?? []), { id: cxn.getAttribute("destId") ?? "", ord: Number(cxn.getAttribute("srcOrd") ?? 0) }])
+    // 제자리에 더한다: 연결마다 배열을 펼쳐 복사하면 한 부모를 가리키는 연결 32만 개가 118초였다(제곱)
+    let list = kids.get(src)
+    if (!list) kids.set(src, (list = []))
+    list.push({ id: cxn.getAttribute("destId") ?? "", ord: Number(cxn.getAttribute("srcOrd") ?? 0) })
   }
   const seen = new Set<string>()
   const build = (id: string, depth: number): IRBlock[] => {
@@ -196,13 +204,14 @@ export function smartArtBlocks(xml: string, pageNumber?: number): IRBlock[] {
       seen.add(k.id)
       const children = build(k.id, depth + 1)
       const t = text.get(k.id)
-      if (t) out.push({ type: "list", text: t, listType: "unordered", ...(children.length ? { children } : {}), ...(pageNumber ? { pageNumber } : {}) })
-      else out.push(...children)
+      // 부호(listMarker "-")를 단다: 부호 없는 목록은 마크다운이 둘째 단까지만 그려 조직도 셋째 단(팀)부터 글이 빠졌다
+      if (t) out.push({ type: "list", text: t, listType: "unordered", listMarker: "-", ...(children.length ? { children } : {}), ...(pageNumber ? { pageNumber } : {}) })
+      else for (const c of children) out.push(c) // 펼침 인자로 넘기면 자식 수십만 개에서 호출 스택이 넘친다
     }
     return out
   }
   const tree = docId ? build(docId, 0) : []
   // 연결이 없거나 끊긴 노드는 나온 차례대로 덧붙인다
-  for (const [id, t] of text) if (!seen.has(id)) tree.push({ type: "list", text: t, listType: "unordered", ...(pageNumber ? { pageNumber } : {}) })
+  for (const [id, t] of text) if (!seen.has(id)) tree.push({ type: "list", text: t, listType: "unordered", listMarker: "-", ...(pageNumber ? { pageNumber } : {}) })
   return tree
 }

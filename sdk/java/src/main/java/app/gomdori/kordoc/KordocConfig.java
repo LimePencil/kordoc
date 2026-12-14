@@ -120,7 +120,8 @@ public final class KordocConfig {
     /**
      * path(PATH 값)에서 실행 파일 name 을 찾는다. Windows 면 .exe·.cmd 를 붙여서도 찾는다(npm 전역 설치의 kordoc 은 kordoc.cmd).
      * Windows PATH 항목은 따옴표로 감쌀 수 있어("C:\Program Files\nodejs") 따옴표를 걷고, 경로로 쓸 수 없는 항목은 건너뛴다
-     * (종전엔 Path.of 예외로 클라이언트 시작이 실패했다)
+     * (종전엔 Path.of 예외로 클라이언트 시작이 실패했다). 빈 항목·상대 항목("."·"bin")은 현재 폴더 기준이라 건너뛴다(종전엔 현재 폴더의
+     * 같은 이름 실행 파일을 골랐다)
      */
     static String which(String name, String path, boolean windows) {
         if (path == null) return null;
@@ -133,6 +134,7 @@ public final class KordocConfig {
                 } catch (InvalidPathException e) {
                     break;
                 }
+                if (!p.isAbsolute()) break; // 빈 항목·상대 항목
                 if (Files.isRegularFile(p) && Files.isExecutable(p)) return p.toString();
             }
         }
@@ -202,8 +204,20 @@ public final class KordocConfig {
         /** 예외에 붙일 워커 stderr 끝부분 크기 */
         public Builder stderrTailBytes(int n) { this.stderrTailBytes = n; return this; }
 
-        /** 워커 환경에 덧붙일 변수(KORDOC_OFFLINE, KORDOC_MODEL_CACHE 등). 나머지는 현재 환경을 물려받는다 */
-        public Builder env(String name, String value) { this.env.put(name, value); return this; }
+        /**
+         * 워커 환경에 덧붙일 변수(KORDOC_OFFLINE, KORDOC_MODEL_CACHE 등). 나머지는 현재 환경을 물려받는다. 이름은 비지 않고 '=' 와 NUL 이
+         * 없어야 하며 값에는 NUL 이 없어야 한다(아니면 IllegalArgumentException, null 은 NullPointerException). 종전엔 검사 없이 받아
+         * 워커를 띄울 때 ProcessBuilder 의 예외가 그대로 샜다
+         */
+        public Builder env(String name, String value) {
+            Objects.requireNonNull(name, "env 이름");
+            Objects.requireNonNull(value, "env 값");
+            if (name.isEmpty() || name.indexOf('=') >= 0 || name.indexOf('\0') >= 0 || value.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException("env 이름은 비지 않고 '=' 와 NUL 이 없어야 하며, 값에는 NUL 이 없어야 합니다: " + name);
+            }
+            this.env.put(name, value);
+            return this;
+        }
 
         /** parseBytes 임시 파일 위치(기본: java.io.tmpdir) */
         public Builder tempDir(Path dir) { this.tempDir = dir; return this; }

@@ -19,7 +19,8 @@ const testOptions = { skip: supported ? false : "serve requires Node.js 24.15+",
 
 type StartOptions = {
   token?: string
-  worker?: "hold" | "crash" | "gate-second"
+  worker?: "hold" | "crash" | "gate-second" | "provider"
+  providers?: string
   socketTimeoutMs?: number
   clock?: boolean
   emfile?: boolean
@@ -30,6 +31,13 @@ async function start(dataDir: string, args: string[] = [], options: StartOptions
   delete env.KORDOC_SANDBOX
   delete env.KORDOC_SERVE_TOKEN
   if (options.token) env.KORDOC_SERVE_TOKEN = options.token
+  if (options.worker === "provider") {
+    // Spreading process.env loses case-insensitive lookup on Windows.
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === "KORDOC_ORT_PROVIDERS") delete env[key]
+    }
+    if (options.providers !== undefined) env.KORDOC_ORT_PROVIDERS = options.providers
+  }
   const preloads: URL[] = []
   if (options.worker) {
     const preload = new URL("./fixtures/serve-worker.mjs", import.meta.url)
@@ -69,7 +77,7 @@ async function start(dataDir: string, args: string[] = [], options: StartOptions
   try {
     for (let i = 0; i < 1_000 && !done; i++) {
       const url = /http:\/\/(?:127\.0\.0\.1|\[::1\]):\d+/.exec(stderr)?.[0]
-      if (url) return { url, stop, advanceClock }
+      if (url) return { url, stop, advanceClock, stderr: () => stderr }
       await delay(10)
     }
     assert.fail(`serve did not start: ${stderr}`)
@@ -165,6 +173,22 @@ test("serve parses bytes, reuses a job on retry, and persists its result across 
   }
 })
 
+for (const providers of [undefined, "auto", "cuda,cpu"]) {
+  test(`serve forwards OCR providers (${providers ?? "unset"}) while keeping the parser offline`, testOptions, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "kordoc-http-"))
+    let server: Awaited<ReturnType<typeof start>> | undefined
+    try {
+      server = await start(dir, [], { worker: "provider", providers })
+      const response = await upload(server.url + "/v1/parse?ocr=true", await readFile(fixture))
+      assert.equal(response.status, 200)
+      assert.deepEqual(JSON.parse((await response.json()).markdown), [providers ?? null, "1", "1"])
+    } finally {
+      await server?.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+}
+
 test("serve enforces authentication, body and query limits, and reports parse errors", testOptions, async () => {
   const dir = await mkdtemp(join(tmpdir(), "kordoc-http-"))
   let server: Awaited<ReturnType<typeof start>> | undefined
@@ -251,6 +275,56 @@ test("serve preserves a queued OCR job when startup cannot bind its port", posix
     assert.match(job.result.markdown, /서면자문 의견서/)
   } finally {
     occupied.close()
+    await server?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("serve reserves a non-OCR slot and warns when restarting with OCR disabled", testOptions, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kordoc-http-"))
+  let server: Awaited<ReturnType<typeof start>> | undefined
+  try {
+    const bytes = await readFile(fixture)
+    server = await start(dir, ["--workers", "2", "--ocr-workers", "2"], { worker: "hold" })
+    const first = await submitJob(server.url, bytes, "?ocr=true")
+    const second = await submitJob(server.url, bytes, "?ocr=force")
+    const plain = await submitJob(server.url, bytes)
+    await poll(server.url + first, ["running"])
+    await poll(server.url + plain, ["running"])
+    await poll(server.url + second, ["queued"])
+    await server.stop()
+
+    server = await start(dir, ["--ocr-workers", "0"], { worker: "hold" })
+    assert.match(server.stderr(), /OCR disabled: 2 pending OCR jobs failed/)
+    for (const path of [first, second]) {
+      const job = await poll(server.url + path)
+      assert.equal(job.status, "failed")
+      assert.equal(job.error.code, "OCR_DISABLED")
+      const id = path.slice("/v1/jobs/".length)
+      await assert.rejects(access(join(dir, "files", id + ".upload")), { code: "ENOENT" })
+    }
+    await poll(server.url + plain, ["running"])
+    const response = await upload(server.url + "/v1/jobs?ocr=true", bytes)
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error.code, "OCR_DISABLED")
+    await server.stop()
+
+    server = await start(dir, ["--ocr-workers", "0"], { worker: "hold" })
+    assert.doesNotMatch(server.stderr(), /OCR disabled:/)
+  } finally {
+    await server?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("serve lets a single worker run OCR", testOptions, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kordoc-http-"))
+  let server: Awaited<ReturnType<typeof start>> | undefined
+  try {
+    server = await start(dir, ["--workers", "1"], { worker: "hold" })
+    const path = await submitJob(server.url, await readFile(fixture), "?ocr=true")
+    await poll(server.url + path, ["running"])
+  } finally {
     await server?.stop()
     await rm(dir, { recursive: true, force: true })
   }
@@ -370,6 +444,143 @@ test("serve returns a pollable 504 after the socket goes idle during a synchrono
     const job = await statusReply.json()
     assert.equal(job.jobId, jobId)
     assert.equal(job.status, "running")
+  } finally {
+    await server?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function waitForSecondAttempt(dir: string) {
+  const attempts = join(dir, "worker-attempts.log")
+  for (let i = 0; (await readFile(attempts, "utf8")) !== "parse\nparse\n"; i++) {
+    assert.ok(i < 500, "worker did not start")
+    await delay(10)
+  }
+}
+
+test("serve frees a disconnected synchronous job after the worker finishes", testOptions, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kordoc-http-"))
+  let server: Awaited<ReturnType<typeof start>> | undefined
+  const controller = new AbortController()
+  try {
+    server = await start(dir, ["--workers", "1", "--max-retained-jobs", "2"], { worker: "gate-second" })
+    const bytes = await readFile(fixture)
+    const url = server.url + "/v1/parse"
+    const first = await submitJob(server.url, bytes)
+    assert.equal((await poll(server.url + first)).result.markdown, "result 1")
+    const pending = fetch(url, {
+      method: "POST", body: bytes, headers: { "content-type": "application/octet-stream" },
+      signal: controller.signal,
+    })
+    await waitForSecondAttempt(dir)
+    controller.abort()
+    await assert.rejects(pending, { name: "AbortError" })
+    await writeFile(join(dir, "release-worker"), "")
+    for (let i = 0; ; i++) {
+      const next = await upload(url, bytes)
+      const result = await next.json()
+      if (next.status === 200) {
+        assert.equal(result.markdown, "result 3")
+        assert.equal((await poll(server.url + first)).result.markdown, "result 1")
+        break
+      }
+      assert.equal(result.error.code, "CAPACITY")
+      assert.ok(i < 100, "disconnected job still occupies the last slot")
+      await delay(20)
+    }
+  } finally {
+    controller.abort()
+    await server?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("serve frees abandoned results across restart but preserves async jobs and 504 locations", testOptions, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kordoc-http-"))
+  let server: Awaited<ReturnType<typeof start>> | undefined
+  const controller = new AbortController()
+  const args = ["--workers", "1", "--max-retained-jobs", "4"]
+  try {
+    server = await start(dir, [...args, "--sync-timeout-ms", "5000"], { worker: "gate-second" })
+    const bytes = await readFile(fixture)
+    const retained = await submitJob(server.url, bytes)
+    assert.equal((await poll(server.url + retained)).result.markdown, "result 1")
+    const abandoned = fetch(server.url + "/v1/parse", {
+      method: "POST", body: bytes, headers: { "content-type": "application/octet-stream" },
+      signal: controller.signal,
+    })
+    await waitForSecondAttempt(dir)
+    controller.abort()
+    await assert.rejects(abandoned, { name: "AbortError" })
+    const queued = await submitJob(server.url, bytes)
+    const timeout = await upload(server.url + "/v1/parse", bytes)
+    assert.equal(timeout.status, 504)
+    const location = timeout.headers.get("location")
+    assert.ok(location)
+    assert.equal((await timeout.json()).error.code, "WAIT_TIMEOUT")
+    await server.stop()
+
+    server = await start(dir, args)
+    assert.equal((await poll(server.url + queued)).status, "succeeded")
+    assert.equal((await poll(server.url + location)).status, "succeeded")
+    assert.equal((await poll(server.url + retained)).result.markdown, "result 1")
+    const next = await submitJob(server.url, bytes)
+    assert.equal((await poll(server.url + next)).status, "succeeded")
+  } finally {
+    controller.abort()
+    await server?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("serve keeps the completed result when the synchronous client received a 504 location", testOptions, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kordoc-http-"))
+  let server: Awaited<ReturnType<typeof start>> | undefined
+  try {
+    server = await start(dir, ["--workers", "1", "--sync-timeout-ms", "250"], { worker: "gate-second" })
+    const bytes = await readFile(fixture)
+    const first = await submitJob(server.url, bytes)
+    assert.equal((await poll(server.url + first)).status, "succeeded")
+    const reply = await upload(server.url + "/v1/parse", bytes)
+    assert.equal(reply.status, 504)
+    const location = reply.headers.get("location")
+    assert.ok(location)
+    assert.equal((await reply.json()).error.code, "WAIT_TIMEOUT")
+    await writeFile(join(dir, "release-worker"), "")
+    assert.equal((await poll(server.url + location)).result.markdown, "result 2")
+  } finally {
+    await server?.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("serve preserves polling URLs issued before the sync_only migration", testOptions, async () => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const dir = await mkdtemp(join(tmpdir(), "kordoc-http-"))
+  let server: Awaited<ReturnType<typeof start>> | undefined
+  try {
+    server = await start(dir, ["--workers", "1", "--sync-timeout-ms", "250"], { worker: "hold" })
+    const bytes = await readFile(fixture)
+    const reply = await upload(server.url + "/v1/parse", bytes)
+    assert.equal(reply.status, 504)
+    const location = reply.headers.get("location")
+    assert.ok(location)
+    assert.equal((await reply.json()).error.code, "WAIT_TIMEOUT")
+    const queued = await submitJob(server.url, bytes)
+    await server.stop()
+
+    const db = new DatabaseSync(join(dir, "jobs.sqlite"))
+    try {
+      db.exec("ALTER TABLE jobs DROP COLUMN sync_only")
+    } finally {
+      db.close()
+    }
+    server = await start(dir)
+    for (const path of [location, queued]) {
+      const job = await poll(server.url + path)
+      assert.equal(job.status, "succeeded")
+      assert.match(job.result.markdown, /서면자문 의견서/)
+    }
   } finally {
     await server?.stop()
     await rm(dir, { recursive: true, force: true })

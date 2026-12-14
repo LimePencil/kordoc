@@ -14,7 +14,7 @@ import { parse } from "./parse.js"
 import { blocksToMarkdown } from "./table/builder.js"
 import { toArrayBuffer } from "./utils.js"
 
-export { parse, parseImage, parseHwp3, parseHwpx, parseHwp, parsePdf, parseXlsx, parseXls, parseDocx, parsePptx, parseOdt, parseHwpml } from "./parse.js"
+export { parse, parseImage, parseHwp3, parseHwpx, parseHwp, parsePdf, parseXlsx, parseXls, parseDocx, parsePptx, parsePpt, parseOdt, parseHwpml } from "./parse.js"
 
 // ─── 서식 채우기 API ────────────────────────────────
 
@@ -184,6 +184,7 @@ export type { PatchResult, PatchSkip, PatchOptions } from "./types.js"
 export { validateHwpx } from "./validate.js"
 export type { ValidateResult, ValidateIssue } from "./validate.js"
 export { redactText, redactMarkdown, DEFAULT_REDACT_RULES } from "./redact.js"
+export { redactKeepMatcher, type RedactKeep } from "./redact-keep.js"
 export type { RedactRule, RedactHit, RedactTextResult, RedactOptions } from "./redact.js"
 export { loadPiiModel, getPiiModelsDir } from "./redact-model.js"
 export type { PiiModel, PiiModelOptions, PiiModelVariant, ModelSpan } from "./redact-model.js"

@@ -10,9 +10,11 @@ import {
 } from "./gen-ids.js"
 import { sanitizeHref, BARE_URL, isGfmUrl, unescapeHtml, unescapeLinkLabel } from "../utils.js"
 import { generateEquationXml, latexLikeToEqEdit } from "./equation-generate.js"
-import { splitHtmlCaption } from "../roundtrip/markdown-units.js"
+import { splitGfmRow, splitHtmlCaption } from "../roundtrip/markdown-units.js"
 import { inlineMatches, stripInline } from "./md-emphasis.js"
 import { plainScripts } from "../script-tags.js"
+import { charPrBook } from "../roundtrip/char-pr.js"
+import { EMPH_SCRIPT, EMPH_SUP, EMPH_SUB } from "../roundtrip/inline-edit.js"
 
 // ─── 인라인 문서 컨텍스트 — 하이퍼링크·각주 (v4.5.0) ──
 //
@@ -36,13 +38,15 @@ interface InlineDocCtx {
   /** 인라인 `$…$` → treatAsChar 수식 (opt-in, #150) — 꺼지면 종전처럼 글자 */
   inlineMath: boolean
   mathSeq: number
+  /** 첨자 <sup>·<sub> 를 첨자 run 으로 (generateRuns 가 kordocScript 표시를 달고 조립 끝에 resolveScriptRuns 가 글자 모양으로 바꾼다) */
+  scripts: boolean
 }
 
 let inlineDoc: InlineDocCtx | null = null
 
 /** 문서 단위 인라인 채널 시작 — 각주 정의 주입 + 필드/각주/수식 카운터 리셋 */
-export function beginInlineDoc(footnotes: Map<string, string>, inlineMath = false): void {
-  inlineDoc = { footnotes, fieldSeq: 0, noteSeq: 0, inNote: false, inlineMath, mathSeq: 0 }
+export function beginInlineDoc(footnotes: Map<string, string>, inlineMath = false, scripts = false): void {
+  inlineDoc = { footnotes, fieldSeq: 0, noteSeq: 0, inNote: false, inlineMath, mathSeq: 0, scripts }
 }
 
 export function endInlineDoc(): void {
@@ -342,8 +346,7 @@ export function parseMarkdownToBlocks(md: string): MdBlock[] {
           const sepCells = row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|")
           if (sepCells.every(c => /^\s*:?-+:?\s*$/.test(c))) { sepSeen = true; i++; continue }
         }
-        // 이스케이프되지 않은 | 로만 분할 + 셀 내 \| → | 복원 (parseGfmTable과 동일)
-        const cells = row.split(/(?<!\\)\|/).slice(1, -1).map(c => c.trim().replace(/\\\|/g, "|"))
+        const cells = splitGfmRow(row).map(c => c.replace(/\\\|/g, "|"))
         if (cells.length > 0) tableRows.push(cells)
         i++
       }
@@ -422,6 +425,14 @@ export function parseMarkdownToBlocks(md: string): MdBlock[] {
       i++; continue
     }
 
+    // setext 제목: 글 줄 바로 다음 줄이 "===" 이면 1단계, "---" 이면 2단계 제목(CommonMark). 종전엔 "제목\n===" 를 문단 두 개로,
+    // "제목\n---" 를 문단과 가로줄로 읽었다
+    const setext = i + 1 < lines.length ? /^ {0,3}(=+|-{2,})[ \t]*$/.exec(lines[i + 1]) : null
+    if (setext) {
+      blocks.push({ type: "heading", text: line.trim(), level: setext[1][0] === "=" ? 1 : 2 })
+      i += 2; continue
+    }
+
     // 일반 단락
     blocks.push({ type: "paragraph", text: line.trim() })
     i++
@@ -443,6 +454,59 @@ interface InlineSpan {
   note?: string
   /** 인라인 수식 — text 는 `$` 를 벗긴 LaTeX 원문, 이 위치에 equation 개체 방출 */
   math?: boolean
+  /** 첨자 글 (parseInlineMarkdown scripts 옵션) */
+  script?: "sup" | "sub"
+}
+
+/**
+ * generateRuns 가 첨자 run 의 hp:t 에 다는 임시 속성: 조립 끝에 resolveScriptRuns 가 글자 모양으로 바꾸고 지운다. run 여는 태그는
+ * 그대로 두어 첫 run 에 구역 정의·쪽 번호 제어를 넣는 정규식(<hp:run charPrIDRef="N">)이 첨자 run 도 찾는다
+ */
+const SCRIPT_RUN_ATTR = "kordocScript"
+
+/**
+ * 첨자 표시 run → 그 run 글자 모양에 위·아래첨자만 더한 글자 모양 (header 에 없으면 charProperties 끝에 덧붙인다, 패치와 같은 char-pr 책).
+ * 생성기가 첨자를 "10^4" 글로 펴던 것: 서식 채우기(fillForm "hwpx")가 칸 이름표 "성명<sup>1)</sup>" 를 "성명^(1))" 로 썼다
+ */
+export function resolveScriptRuns(headerXml: string, sectionXml: string): { headerXml: string; sectionXml: string } {
+  if (!sectionXml.includes(` ${SCRIPT_RUN_ATTR}="`)) return { headerXml, sectionXml }
+  const book = charPrBook(headerXml)
+  const re = new RegExp(`<hp:run charPrIDRef="(\\d+)">((?:(?!</?hp:run\\b)[\\s\\S])*?)<hp:t ${SCRIPT_RUN_ATTR}="(sup|sub)">`, "g")
+  const out = sectionXml.replace(re, (_, id: string, mid: string, kind: string) => {
+    const f = book.flagsOf(id)
+    const v = f === undefined ? undefined : book.variant(id, (f & ~EMPH_SCRIPT) | (kind === "sup" ? EMPH_SUP : EMPH_SUB))
+    return `<hp:run charPrIDRef="${v ?? id}">${mid}<hp:t>`
+  }).replace(new RegExp(`<hp:t ${SCRIPT_RUN_ATTR}="(?:sup|sub)">`, "g"), "<hp:t>") // 못 찾은 표시는 지운다(첨자 없이 글만)
+  return { headerXml: book.apply(headerXml), sectionXml: out }
+}
+
+/** 첨자 여닫이 센티널 (parseInlineMarkdown scripts) */
+const SCRIPT_MARK = { sup: ["﷐", "﷑"], sub: ["﷒", "﷓"] } as const
+const SCRIPT_MARK_RE = /[﷐-﷓]/
+
+/** span 글의 첨자 센티널로 span 을 가르고 첨자 표시를 단다. 코드·수식 span 은 태그 글로 되돌린다 */
+function splitScriptSpans(spans: InlineSpan[]): InlineSpan[] {
+  let cur: InlineSpan["script"]
+  const out: InlineSpan[] = []
+  for (const span of spans) {
+    if (span.code || span.math) {
+      out.push({ ...span, text: span.text.replace(/[﷐-﷓]/g, c => ({ "﷐": "<sup>", "﷑": "</sup>", "﷒": "<sub>", "﷓": "</sub>" })[c]!) })
+      continue
+    }
+    if (!SCRIPT_MARK_RE.test(span.text)) { out.push(cur ? { ...span, script: cur } : span); continue }
+    let buf = ""
+    const flush = (): void => {
+      if (buf) out.push({ ...span, text: buf, ...(cur ? { script: cur } : {}) })
+      buf = ""
+    }
+    for (const c of span.text) {
+      if (c === SCRIPT_MARK.sup[0] || c === SCRIPT_MARK.sub[0]) { flush(); cur = c === SCRIPT_MARK.sup[0] ? "sup" : "sub" }
+      else if (c === SCRIPT_MARK.sup[1] || c === SCRIPT_MARK.sub[1]) { flush(); cur = undefined }
+      else buf += c
+    }
+    flush()
+  }
+  return out
 }
 
 // 인라인 수식 `$…$` (Pandoc tex_math_dollars 규칙) — 여는 $ 뒤·닫는 $ 앞은 공백 아님, 닫는 $ 뒤는 숫자 아님,
@@ -470,7 +534,7 @@ export function flattenScripts(text: string): string {
     /\p{N}/u.test(body) ? plainScripts(tag) : body)
 }
 
-export function parseInlineMarkdown(text: string): InlineSpan[] {
+export function parseInlineMarkdown(text: string, opts?: { scripts?: boolean }): InlineSpan[] {
   // 마크다운 백슬래시 이스케이프(\* \~ \| \< \$ 등 — kordoc 파서 escapeGfm·escapeLiteralDollar 출력 포함)를
   // 센티널로 마스킹 — 강조/링크 정규식이 이스케이프된 문자를 델리미터로 오인해
   // 소비하는 것을 차단. span 조립 후 리터럴로 복원한다.
@@ -505,7 +569,11 @@ export function parseInlineMarkdown(text: string): InlineSpan[] {
   text = text.replace(/~~([^~]+)~~/g, "$1")
   // 전처리: <u>밑줄</u> → 텍스트만 (취소선과 동일 정책 — 서식 마커는 생성 시 평문화)
   text = text.replace(/<u>([^<]*)<\/u>/g, "$1")
-  text = flattenScripts(text)
+  // 첨자: run 을 만드는 쪽(scripts)은 센티널로 두었다가 span 을 가르고, 글만 쓰는 쪽은 "10^4" 꼴로 편다
+  const scripts = !!opts?.scripts && text.includes("<su")
+  text = scripts
+    ? text.replace(/(?<!\\)<(sup|sub)>([^<]*)<\/\1>/g, (_, kind: "sup" | "sub", body: string) => SCRIPT_MARK[kind][0] + body + SCRIPT_MARK[kind][1])
+    : flattenScripts(text)
   text = rewrapStrippedBold(text)
 
   let spans: InlineSpan[]
@@ -552,7 +620,7 @@ export function parseInlineMarkdown(text: string): InlineSpan[] {
       return span.code || span.math ? "\\" + c : c
     })
   }
-  return spans
+  return scripts ? splitScriptSpans(spans) : spans
 }
 
 // 패턴: `code`, ***bolditalic***, **bold**, *italic*, __bold__, _italic_
@@ -668,7 +736,7 @@ function footnoteXml(note: string, mapCharId?: (id: number) => number): string {
 }
 
 export function generateRuns(text: string, defaultCharPr: number = CHAR_NORMAL, mapCharId?: (id: number) => number): string {
-  const spans = parseInlineMarkdown(text)
+  const spans = parseInlineMarkdown(text, { scripts: inlineDoc?.scripts })
   const mapped = (id: number) => (mapCharId ? mapCharId(id) : id)
   const out: string[] = []
   // 연속 동일 href span 묶음을 fieldBegin/fieldEnd ctrl-run으로 감싼다 (extent = anchor)
@@ -702,7 +770,8 @@ export function generateRuns(text: string, defaultCharPr: number = CHAR_NORMAL, 
     }
     // 문단 안 <br> 은 한 문단 안 줄바꿈(hp:lineBreak)이다. 종전엔 "&lt;br&gt;" 글자로 들어갔다 (#250). 표 칸은 gen-table 이 먼저 문단으로 가른다
     const body = span.code ? escapeTextXml(span.text) : escapeTextXml(span.text).replace(/&lt;br\s*\/?&gt;/gi, "<hp:lineBreak/>")
-    out.push(`<hp:run charPrIDRef="${mapped(charId)}"><hp:t>${body}</hp:t></hp:run>`)
+    // 첨자 run 은 표시만 단다. 첨자 글자 모양은 header 가 다 모인 뒤 resolveScriptRuns 가 만든다
+    out.push(`<hp:run charPrIDRef="${mapped(charId)}"><hp:t${span.script ? ` ${SCRIPT_RUN_ATTR}="${span.script}"` : ""}>${body}</hp:t></hp:run>`)
   }
   closeField()
   return out.join("")

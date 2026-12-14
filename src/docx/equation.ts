@@ -22,18 +22,47 @@ import {
   childrenByLocalName as kids,
   findChildByLocalName as firstKid,
   elementChildren as eachChild,
+  markDepthCut,
 } from "../shared/xml.js"
 
-/** <m:r> 내부 <m:t> 텍스트 집계. `#`·`%` 는 LaTeX 특수문자(매개변수·주석)라 이스케이프 (#106) */
+/** <m:r> 내부 <m:t> 텍스트 집계. 원문 글자는 LaTeX 문법이 아니라 글자다 */
 function runToLatex(r: Element): string {
   let out = ""
   for (const t of kids(r, "t")) out += t.textContent ?? ""
-  return out.replace(/[#%]/g, "\\$&")
+  return literalLatex(out)
+}
+
+/** 수식 배열 안 & 의 뜻: 여러 줄 배열에서는 Word 정렬 표지(keep), 한 줄 배열에서는 맞출 줄이 없어 뺀다(drop), 그 밖은 글자(escape) */
+let amp: "escape" | "keep" | "drop" = "escape"
+function withAmp<T>(mode: typeof amp, fn: () => T): T {
+  const prev = amp
+  amp = mode
+  try { return fn() } finally { amp = prev }
+}
+
+/** 원문 글자 → LaTeX 글자. `#`·`%` 는 매개변수·주석(#106), `{`·`}` 는 묶음, `\` 는 명령 시작, `&` 는 칸 나눔이라 이스케이프.
+ *  그대로 두면 "A\B" 가 없는 명령 \B, 짝 없는 "{" 가 수식 전체를 깨뜨렸다 */
+function literalLatex(s: string): string {
+  return s.replace(/[#%{}&\\]/g, c => c === "\\" ? "\\backslash " : c === "&" ? (amp === "keep" ? "&" : amp === "drop" ? "" : "\\&") : "\\" + c)
 }
 
 /** 이어 붙이기 — 글자로 끝나는 명령(`\langle`) 뒤에 글자가 오면 한 칸 띄운다. `\langlex` 는 없는 명령 (#106) */
 function join(a: string, b: string): string {
   return /\\[A-Za-z]+$/.test(a) && /^[A-Za-z]/.test(b) ? a + " " + b : a + b
+}
+
+const isLetter = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+
+/** 이어 붙인 글 끝의 꼴: 명령(`\` + 영문자)·역슬래시·그 밖 */
+type Tail = "cmd" | "slash" | "other"
+
+/** 앞 글 끝 꼴이 prev 일 때 s(빈 글 아님)를 붙인 뒤의 끝 꼴. s 의 끝 영문자만 거슬러 본다 */
+function tailAfter(prev: Tail, s: string): Tail {
+  let i = s.length - 1
+  while (i >= 0 && isLetter(s.charCodeAt(i))) i--
+  if (i < 0) return prev === "other" ? "other" : "cmd"
+  if (i < s.length - 1) return s.charCodeAt(i) === 0x5c ? "cmd" : "other"
+  return s.charCodeAt(i) === 0x5c ? "slash" : "other"
 }
 
 /** Word 수식 번호 "식#(43)" — 수식 배열 줄 끝의 `#` 와 괄호 번호 (runToLatex 가 `#` 를 `\#` 로 바꾼 뒤) */
@@ -82,6 +111,16 @@ const NARY_MAP: Record<string, string> = {
   "⨀": "\\bigodot",
 }
 
+/** 한 글자 속성(ST_Char: m:begChr·m:endChr·m:sepChr·m:chr 의 m:val): 첫 글자만 쓴다. 속성이 없으면 null.
+ *  긴 글을 그대로 쓰면 구분자가 항목마다 되풀이돼 1.7KB DOCX 가 990만 자, 2.6KB 가 3GB 를 넘었다 */
+function charVal(el: Element | null): string | null {
+  if (!el) return null
+  const v = el.getAttribute("m:val") ?? el.getAttribute("val")
+  if (v === null) return null
+  const cp = v.codePointAt(0)
+  return cp === undefined ? "" : String.fromCodePoint(cp)
+}
+
 /** OOXML on/off 값 — "0"/"false"/"off"는 false, 그 외(속성 생략 포함)는 true */
 function onOffVal(v: string | null): boolean {
   return v !== "0" && v !== "false" && v !== "off"
@@ -92,12 +131,12 @@ function mapDelim(ch: string, isLeft: boolean): string {
   const l: Record<string, string> = {
     "(": "(", "[": "[", "{": "\\{", "⟨": "\\langle",
     "|": "|", "‖": "\\|", "⌊": "\\lfloor", "⌈": "\\lceil",
-    "": ".",
+    "\\": "\\backslash", "": ".",
   }
   const r: Record<string, string> = {
     ")": ")", "]": "]", "}": "\\}", "⟩": "\\rangle",
     "|": "|", "‖": "\\|", "⌋": "\\rfloor", "⌉": "\\rceil",
-    "": ".",
+    "\\": "\\backslash", "": ".",
   }
   const map = isLeft ? l : r
   return map[ch] ?? ch
@@ -129,12 +168,36 @@ function grp(body: string): string {
 
 /** 엘리먼트 리스트를 연결한 LaTeX 문자열로 변환 */
 function childrenToLatex(parent: Element): string {
-  let out = ""
-  for (const ch of eachChild(parent)) {
-    out = join(out, nodeToLatex(ch))
+  // 깊이 상한: 더 안쪽은 읽지 않고 문서에 표시한다(파서가 경고). 분수 1,000겹이 호출 스택을 넘겨 문서 전체가 실패했다
+  if (depth >= MAX_OMML_DEPTH) {
+    if (eachChild(parent).length) markDepthCut(parent)
+    return ""
   }
-  return out
+  depth++
+  try {
+    // join 과 같은 띄움을 조각 배열로: 앞 글 전체를 조각마다 정규식으로 훑으면 m:r 10만 개 수식이 60초였다(제곱)
+    const parts: string[] = []
+    let tail: Tail = "other"
+    for (const ch of eachChild(parent)) {
+      // 변경 추적으로 지운 수식 글(w:del)·옮기기 전 자리(w:moveFrom)는 본문 글처럼 내지 않는다. 넣은 글(w:ins)은 아래 기본 갈래가 펼친다
+      const tag = lname(ch)
+      if (tag === "del" || tag === "moveFrom") continue
+      const s = nodeToLatex(ch)
+      if (!s) continue
+      if (tail === "cmd" && isLetter(s.charCodeAt(0))) { parts.push(" "); tail = "other" }
+      parts.push(s)
+      tail = tailAfter(tail, s)
+    }
+    return parts.join("")
+  } finally {
+    depth--
+  }
 }
+
+/** 수식 요소 깊이 상한(childrenToLatex 겹). 분수 하나가 두 겹(m:f·m:num)이라 분수 약 30겹 */
+const MAX_OMML_DEPTH = 64
+/** 지금 변환 중인 겹. 변환은 동기라 모듈 변수로 센다 */
+let depth = 0
 
 /** 노드(Element) 하나 → LaTeX */
 function nodeToLatex(el: Element): string {
@@ -220,9 +283,9 @@ function nodeToLatex(el: Element): string {
       if (naryPr) {
         const chr = firstKid(naryPr, "chr")
         if (chr) {
-          const v = chr.getAttribute("m:val") ?? chr.getAttribute("val") ?? ""
+          const v = charVal(chr) ?? ""
           if (v && NARY_MAP[v]) op = NARY_MAP[v]
-          else if (v) op = v
+          else if (v) op = literalLatex(v)
         } else {
           // chr 생략 시 기본값은 integral (OMML 스펙)
           op = "\\int"
@@ -263,12 +326,12 @@ function nodeToLatex(el: Element): string {
         const begChr = firstKid(dPr, "begChr")
         const endChr = firstKid(dPr, "endChr")
         const sepChr = firstKid(dPr, "sepChr")
-        if (begChr) beg = begChr.getAttribute("m:val") ?? begChr.getAttribute("val") ?? beg
-        if (endChr) end = endChr.getAttribute("m:val") ?? endChr.getAttribute("val") ?? end
-        if (sepChr) sep = sepChr.getAttribute("m:val") ?? sepChr.getAttribute("val") ?? sep
+        beg = charVal(begChr) ?? beg
+        end = charVal(endChr) ?? end
+        sep = charVal(sepChr) ?? sep
       }
       const items = kids(el, "e").map(childrenToLatex)
-      const body = items.join(sep)
+      const body = items.join(withAmp("escape", () => literalLatex(sep)))
       return join("\\left" + mapDelim(beg, true), body) + "\\right" + mapDelim(end, false)
     }
 
@@ -276,7 +339,7 @@ function nodeToLatex(el: Element): string {
     case "m": {
       const rows: string[] = []
       for (const mr of kids(el, "mr")) {
-        const cells = kids(mr, "e").map(childrenToLatex)
+        const cells = withAmp("escape", () => kids(mr, "e").map(childrenToLatex))
         rows.push(cells.join(" & "))
       }
       return "\\begin{matrix}" + rows.join(" \\\\ ") + "\\end{matrix}"
@@ -348,12 +411,19 @@ function nodeToLatex(el: Element): string {
     case "groupChr":
       return childrenToLatex(firstKid(el, "e") ?? el)
 
-    // 수식 배열 — 한 줄짜리 끝의 수식 번호 `#(43)` 는 \tag{43} (#106). 여러 줄은 종전대로 이어 붙인다
+    // 수식 배열: 한 줄짜리 끝의 수식 번호 `#(43)` 는 \tag{43} (#106).
+    // 여러 줄은 줄마다 `\\` 로 나눈다(이어 붙이면 "x=1" 과 "y=2" 가 x=1y=2 가 됐다). Word 정렬 표지 & 가 있으면 aligned, 없으면 가운데 맞춤 gathered
     case "eqArr": {
       const rows = kids(el, "e")
-      const one = rows.length === 1 ? childrenToLatex(rows[0]) : ""
+      if (rows.length > 1) {
+        const lines = withAmp("keep", () => rows.map(childrenToLatex))
+        const env = lines.some(l => /(^|[^\\])&/.test(l)) ? "aligned" : "gathered"
+        return "\\begin{" + env + "}" + lines.join(" \\\\ ") + "\\end{" + env + "}"
+      }
+      if (rows.length === 0) return childrenToLatex(el)
+      const one = withAmp("drop", () => childrenToLatex(rows[0]))
       const m = one.match(EQ_NUMBER_RE)
-      return m ? one.slice(0, m.index) + " \\tag{" + (m[1] ?? m[2]).trim() + "}" : childrenToLatex(el)
+      return m ? one.slice(0, m.index) + " \\tag{" + (m[1] ?? m[2]).trim() + "}" : one
     }
 
     // box/borderBox/phantom/… 는 자식 본문만 유지

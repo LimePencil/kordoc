@@ -5,13 +5,15 @@
 
 import { createRequire } from "module"
 import JSZip from "jszip"
-import { redactText, normalizeForDetect, mdMarkerRanges, type RedactRule, type RedactHit } from "./redact.js"
+import { redactText, normalizeForDetect, mdMarkerRanges, dropKeptHits, type RedactRule, type RedactHit } from "./redact.js"
 import { nameParticleAt } from "./redact-name-address.js"
+import type { RedactKeep } from "./redact-keep.js"
 import { deflateSync, inflateSync } from "zlib"
 
 /** PNG 압축 텍스트 청크(zTXt·iTXt) 해제 상한 — 작은 청크가 수 GB 로 풀리는 폭탄으로 개인정보 지우기가 죽지 않게 */
 const PNG_TEXT_MAX = 16 * 1024 * 1024
 import { readZipEntry } from "./hwpx/parser-shared.js"
+import { assertCfbLibraryInput } from "./hwp5/cfb-read.js"
 
 const require = createRequire(import.meta.url)
 const CFB: { parse(data: Buffer): { FileIndex: Array<{ type?: number; content?: Buffer | Uint8Array }>; FullPaths: string[] } } = require("cfb")
@@ -44,6 +46,9 @@ export interface ScrubCtx {
   rules: readonly RedactRule[]
   maskChar: string
   literals: readonly Literal[]
+  /** 남길 글(redact-keep.ts): 글 단위 탐지(findPii)에서 뺀다. keepList 는 그 원래 목록(마크다운 재검사가 redactMarkdown 에 넘긴다) */
+  keep?: RedactKeep
+  keepList?: readonly string[]
 }
 
 /** 어떤 룰도 못 걸리는 텍스트 빠른 배제 — "@" 가 없고 숫자가 4개 미만 (바이너리 문자열 조각 대부분) */
@@ -59,12 +64,16 @@ function cannotContainPii(text: string): boolean {
 
 /**
  * 리터럴 색인 — 정규화 값 앞 6글자 → 후보 (긴 값 우선), 6글자보다 짧은 값(인명 "홍길동")은 앞 2글자로 따로.
- * 목록마다 1회. 수천 개(대형 명단)여도 본문 길이에 선형
+ * 후보는 길이별 값 사전으로 둔다: 앞 글자가 같은 값이 많으면(명부 1만 5천 줄의 "김가…" 이름 3천 개, "서울특별시 …" 주소)
+ * 자리마다 후보를 하나씩 맞대 보던 것이 본문 길이 × 후보 수였다. 이제 자리마다 후보 길이 가짓수만큼만 본다.
+ * 목록마다 1회
  */
 const LIT_KEY = 6
 const LIT_KEY_SHORT = 2
-const literalIndex = new WeakMap<readonly Literal[], { long: Map<string, Literal[]>; short: Map<string, Literal[]> }>()
-function literalBuckets(lits: readonly Literal[]): { long: Map<string, Literal[]>; short: Map<string, Literal[]> } {
+/** 앞 글자가 같은 후보: 길이(긴 것부터)와 값 → 리터럴 (같은 값이 둘이면 앞의 것) */
+interface LitBucket { lens: number[]; byNorm: Map<string, Literal> }
+const literalIndex = new WeakMap<readonly Literal[], { long: Map<string, LitBucket>; short: Map<string, LitBucket> }>()
+function literalBuckets(lits: readonly Literal[]): { long: Map<string, LitBucket>; short: Map<string, LitBucket> } {
   let m = literalIndex.get(lits)
   if (!m) {
     m = { long: new Map(), short: new Map() }
@@ -72,9 +81,11 @@ function literalBuckets(lits: readonly Literal[]): { long: Map<string, Literal[]
       const short = l.norm.length < LIT_KEY
       const k = l.norm.slice(0, short ? LIT_KEY_SHORT : LIT_KEY)
       const map = short ? m.short : m.long
-      const list = map.get(k)
-      if (list) list.push(l)
-      else map.set(k, [l])
+      let b = map.get(k)
+      if (!b) map.set(k, (b = { lens: [], byNorm: new Map() }))
+      if (b.byNorm.has(l.norm)) continue
+      b.byNorm.set(l.norm, l)
+      if (b.lens[b.lens.length - 1] !== l.norm.length) b.lens.push(l.norm.length)
     }
     literalIndex.set(lits, m)
   }
@@ -100,8 +111,14 @@ export function findLiterals(norm: string, lits: readonly Literal[]): Array<{ in
   const out: Array<{ index: number; lit: Literal }> = []
   if (lits.length === 0) return out
   const { long, short } = literalBuckets(lits)
-  const hit = (cand: Literal[] | undefined, i: number): Literal | undefined =>
-    cand?.find((l) => norm.startsWith(l.norm, i) && literalBoundaryOk(norm, i, l))
+  const hit = (cand: LitBucket | undefined, i: number): Literal | undefined => {
+    if (!cand) return undefined
+    for (const len of cand.lens) {
+      const l = cand.byNorm.get(norm.slice(i, i + len))
+      if (l && literalBoundaryOk(norm, i, l)) return l
+    }
+    return undefined
+  }
   for (let i = 0; i + LIT_KEY_SHORT <= norm.length; i++) {
     if (isAlnum(norm[i - 1]) && isAlnum(norm[i])) continue
     const lit = (long.size > 0 ? hit(long.get(norm.slice(i, i + LIT_KEY)), i) : undefined)
@@ -132,12 +149,16 @@ function binaryCtx(ctx: ScrubCtx): ScrubCtx {
 export function findPii(text: string, ctx: ScrubCtx): RedactHit[] {
   // 빠른 배제는 번호형 룰에만 — 리터럴(짧은 이름 포함)은 따로 본다
   const textRules = ctx.rules.some((r) => TEXT_RULES.has(r))
-  const hits = textRules ? redactText(text, { rules: ctx.rules, maskChar: ctx.maskChar }).hits
+  const found = textRules ? redactText(text, { rules: ctx.rules, maskChar: ctx.maskChar }).hits
     : text.length < 5 || cannotContainPii(text) ? [] : redactText(text, { rules: ctx.rules, maskChar: ctx.maskChar }).hits
+  const keep = ctx.keep
+  /** 남길 글이면 뺀다 (자리는 text 기준. 폭 없는 글자는 탐지처럼 빼고 맞댄다) */
+  const kept = (index: number, length: number): boolean => keep !== undefined && dropKeptHits(text, [{ rule: "name", masked: "", index, length }], keep).length === 0
+  const hits = keep ? dropKeptHits(text, found, keep) : found
   if (ctx.literals.length === 0) return hits
   for (const { index: i, lit } of findLiterals(normalizeForDetect(text), ctx.literals)) {
     const end = i + lit.norm.length
-    if (hits.some((h) => i < h.index + h.length && end > h.index)) continue
+    if (hits.some((h) => i < h.index + h.length && end > h.index) || kept(i, lit.norm.length)) continue
     let masked = ""
     for (let k = 0; k < lit.norm.length; k++) masked += lit.masked[k] !== lit.value[k] ? ctx.maskChar : text[i + k]
     hits.push({ rule: lit.rule, masked, index: i, length: lit.norm.length })
@@ -149,7 +170,7 @@ export function findPii(text: string, ctx: ScrubCtx): RedactHit[] {
     for (const { index: i, lit } of findLiterals(normalizeForDetect(view.text), ctx.literals)) {
       const start = view.pos[i]
       const end = view.pos[i + lit.norm.length - 1] + 1
-      if (hits.some((h) => start < h.index + h.length && end > h.index)) continue
+      if (hits.some((h) => start < h.index + h.length && end > h.index) || kept(start, end - start)) continue
       const chars = text.slice(start, end).split("")
       for (let k = 0; k < lit.norm.length; k++) if (lit.masked[k] !== lit.value[k]) chars[view.pos[i + k] - start] = ctx.maskChar
       hits.push({ rule: lit.rule, masked: chars.join(""), index: start, length: end - start })
@@ -725,7 +746,12 @@ function checkXmlText(xml: string, ctx: ScrubCtx, onHit: (h: RedactHit) => void)
  */
 export async function checkEmbeddedOle(data: Buffer, ctx: ScrubCtx, onHit: (h: RedactHit) => void): Promise<void> {
   let inner: ReturnType<typeof CFB.parse>
-  try { inner = CFB.parse(data.subarray(data.indexOf(OLE_SIG))) } catch { scrubUtf16Runs(Buffer.from(data), ctx, "check", onHit); return }
+  try {
+    const ole = data.subarray(data.indexOf(OLE_SIG))
+    // 순환 사슬·깊은 디렉터리 개체는 라이브러리에 넘기지 않고 원시 조각만 본다 (라이브러리가 끝없이 돌았다)
+    assertCfbLibraryInput(ole)
+    inner = CFB.parse(ole)
+  } catch { scrubUtf16Runs(Buffer.from(data), ctx, "check", onHit); return }
   for (let i = 0; i < inner.FullPaths.length; i++) {
     const e = inner.FileIndex[i]
     if (e.type !== 2 || !e.content) continue

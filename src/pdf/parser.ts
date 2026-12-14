@@ -1,7 +1,7 @@
 /**
  * PDF 텍스트 추출 — PDF 엔진은 hayro(wasm, hayro.ts). 글 조각·연산자 목록·글꼴·그림은 hayro 어댑터(hayro-text·hayro-ops)가 만든다.
  *
- * 이 파일은 엔트리(파이프라인 오케스트레이션)와 메타데이터 추출만 담당한다.
+ * 이 파일은 엔트리(파이프라인 오케스트레이션)만 담당한다. PDF 열기·메타데이터 추출은 document-info.ts.
  * 세부 단계는 모듈로 분리: text-line(아이템/줄), xy-cut(읽기 순서),
  * columns(열 감지), page-blocks(블록 추출), block-detect(후처리 감지),
  * text-clean(마크다운 정리), formula-ocr(수식).
@@ -17,7 +17,8 @@ import { unframeLayoutTables, CONTENT_CELLS, CELL_BASELINES } from "../table/lay
 import { CELL_LINES, CLIP_TABLES, IMAGE_CELLS } from "./table-meta.js"
 import { extractImageRegions, extractLines } from "./line-detector.js"
 import { mergeOcrImageRegions, type ImageRegion } from "./ocr-region-merge.js"
-import { openHayro, HayroOpenError, HayroLimitError, type HayroDoc } from "./hayro.js"
+import { HayroLimitError, guardedCopy } from "./hayro.js"
+import { MAX_NESTING, MAX_CONTENT_BYTES } from "./input-guard.js"
 import { hayroTextPage, hayroFontInfo, MAX_GLYPH_TEXT } from "./hayro-text.js"
 import { hayroOps, hayroFontData } from "./hayro-ops.js"
 import { pdfInfo, pdfLinkAnnotations } from "./hayro-meta.js"
@@ -61,6 +62,8 @@ import { handwritingFallbackModels, ocrModelsCached, resolveOcrModels } from "..
 import { validateOcrOptions } from "../ocr/options.js"
 import { splitContactTables } from "./contact-table.js"
 import { pushAll } from "./large-arrays.js"
+import { loadPdf, extractPdfMetadata, isHancomPdf, isPreciseGapProducer } from "./document-info.js"
+export { isPreciseGapProducer, extractPdfMetadataOnly } from "./document-info.js"
 
 // 기존 공개 API 경로 유지 — 이동된 함수의 re-export
 
@@ -85,17 +88,6 @@ export { detectTableCaptions, detectKoreanListBlocks, removeHeaderFooterBlocks }
 // ─── 안전 한계값 (구조적 파싱과 무관) ────────────────
 const MAX_PAGES = 5000
 const MAX_TOTAL_TEXT = 100 * 1024 * 1024 // 100MB
-/** PDF 를 연다 — 읽을 수 없거나 암호가 걸린 PDF 는 KordocError */
-async function loadPdf(buffer: ArrayBuffer): Promise<HayroDoc> {
-  try {
-    return await openHayro(new Uint8Array(buffer))
-  } catch (e) {
-    if (!(e instanceof HayroOpenError)) throw e
-    throw new KordocError(e.reason === "password" ? "암호로 보호된 PDF 파일입니다 (PDF 열기 암호는 지원하지 않습니다)"
-      : e.reason === "encryption" ? "지원하지 않는 PDF 암호화입니다" : "PDF 파일을 읽을 수 없습니다")
-  }
-}
-
 /** 이 시간(ms)마다 쪽 사이에서 이벤트 루프에 차례를 넘긴다 */
 const YIELD_EVERY_MS = 50
 
@@ -116,6 +108,7 @@ function yieldToEventLoop(): Promise<void> {
 
 export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptions): Promise<InternalParseResult> {
   // The engine copies its input; both OCR paths can reuse the caller's original bytes.
+  // pdfium(OCR·수식·쪽 그림)에는 입력 훑기가 고친 사본을 넘긴다(아래 pdfiumBuffer): 원본이면 hayro 가 건너뛴 압축 폭탄을 pdfium 이 다 푼다
   const formulaBuffer: ArrayBuffer | null = options?.formulaOcr ? buffer : null
   // ocr 을 지정하지 않으면(false 아님) 텍스트층 없는 쪽과 큰 그림 속 글을 자동 OCR — 내장 모델이 이미 캐시에 있을 때만(다운로드하지 않는다)
   // 모델을 골랐으면(ocrDet·ocrRec·ocrRecDict) 자동 OCR 은 고른 모델 파일이 있을 때만
@@ -125,6 +118,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     (options?.ocrRec !== "auto" || await ocrModelsCached(handwritingFallbackModels(resolveOcrModels(options))))
   const ocrBuffer: ArrayBuffer | null = options?.ocr || autoOcr ? buffer : null
   const doc = await loadPdf(buffer)
+  let guarded: ArrayBuffer | undefined
+  const pdfiumBuffer = (): ArrayBuffer => guarded ??= guardedCopy(buffer, doc.inputGuard.edits)
   // 그림 화소는 hayro 가 디코딩한다 — 그림을 읽는 판정 모듈(글머리 그림·화살표·그림 추출)은 쪽 객체의 objs 로 받는다
   const imageObjs = { get(id: string, cb?: (data: unknown) => void) { const v = doc.image(id); cb?.(v); return v } }
   const imagePage = { objs: imageObjs, commonObjs: imageObjs }
@@ -159,6 +154,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
 
     const blocks: IRBlock[] = []
     const warnings: ParseWarning[] = []
+    if (doc.openDecodeLimits) warnings.push({ message: `PDF 를 여는 동안 스트림 ${doc.openDecodeLimits}개가 풀면 ${MAX_CONTENT_BYTES / 1048576}MB 를 넘어 읽지 않았습니다 (압축 폭탄 의심)`, code: "PARTIAL_PARSE" })
+    if (doc.inputGuard.deepValues) warnings.push({ message: `PDF 객체 값 ${doc.inputGuard.deepValues}곳이 ${MAX_NESTING}단 넘게 겹쳐 있어 빈 값(null)으로 읽었습니다`, code: "PARTIAL_PARSE" })
     const pageQuality: PageQuality[] = []
     let totalChars = 0
     let totalTextBytes = 0
@@ -226,6 +223,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     }
 
     let parsedPages = 0
+    /** 내용 스트림이 있는데 글·그림을 하나도 얻지 못한 쪽, 내용 스트림이 빈 쪽 */
+    const unreadPages: number[] = [], emptyPages: number[] = []
+    /** 풀면 상한을 넘는 스트림(압축 폭탄 의심)을 건너뛴 쪽: OCR(pdfium)이 그 스트림을 다시 다 풀지 않게 OCR 하지 않는다 */
+    const bombPages = new Set<number>()
+    /** 글자를 그렸는데 모두 쪽 밖에 찍힌 쪽(되돌리지 않은 큰 cm·Tc 뒤의 글) */
+    const offPagePages: number[] = []
     let lastYield = Date.now()
     for (let i = 1; i <= effectivePageCount; i++) {
       if (pageFilter && !pageFilter.has(i)) continue
@@ -235,6 +238,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       try {
         const page = hayroTextPage(doc, i)
         if (page.cut) warnings.push({ page: i, message: `페이지 ${i} 해석이 일 상한(연산자·폼 그리기·계획 크기)에 닿아 뒷부분을 읽지 않았습니다`, code: "PARTIAL_PARSE" })
+        if (page.unread) unreadPages.push(i)
+        if (page.emptyContent) emptyPages.push(i)
+        if (page.offPage && !page.items.length) offPagePages.push(i)
+        if (page.aborted) warnings.push({ page: i, message: `페이지 ${i} 내용 스트림이 읽을 수 없는 피연산자·연산자에서 끝나 뒷부분을 읽지 않았습니다`, code: "PARTIAL_PARSE" })
+        if (page.decodeLimits) bombPages.add(i)
+        if (page.decodeLimits) warnings.push({ page: i, message: `페이지 ${i}: 스트림 ${page.decodeLimits}개가 풀면 ${MAX_CONTENT_BYTES / 1048576}MB 를 넘어 읽지 않았습니다 (압축 폭탄 의심)`, code: "PARTIAL_PARSE" })
         if (page.clippedGlyphTexts) warnings.push({ page: i, message: `페이지 ${i}: 글리프 ${page.clippedGlyphTexts}개의 유니코드 매김(ToUnicode)이 ${MAX_GLYPH_TEXT}자를 넘어 앞 ${MAX_GLYPH_TEXT}자만 읽었습니다`, code: "PARTIAL_PARSE" })
         const rotate = doc.pageRotate(i - 1)
         // Text and paths use unrotated user coordinates, including the CropBox origin.
@@ -445,6 +454,14 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       }
     }
 
+    // 압축 폭탄으로 풀지 않은 내용 스트림: 내용이 빈 쪽이 그 쪽이다(빈 쪽이 없으면 문서 단위로)
+    if (doc.inputGuard.contentBombs) {
+      const bomb = `풀면 ${MAX_CONTENT_BYTES / 1048576}MB 를 넘어 읽지 않았습니다 (압축 폭탄 의심)`
+      if (emptyPages.length) for (const p of emptyPages) { bombPages.add(p); warnings.push({ page: p, message: `페이지 ${p} 내용 스트림이 ${bomb}`, code: "PARTIAL_PARSE" }) }
+      else warnings.push({ message: `내용 스트림 ${doc.inputGuard.contentBombs}개가 ${bomb}`, code: "PARTIAL_PARSE" })
+    }
+    /** pdfium(OCR·쪽 그림·수식)에 맡기지 않는 쪽: 압축 폭탄 의심 쪽, 문서를 여는 동안 걸렸으면 모든 쪽 */
+    const bombSuspect = (p: number) => doc.openDecodeLimits > 0 || bombPages.has(p)
     const parsedPageCount = parsedPages || (pageFilter ? pageFilter.size : effectivePageCount)
     // 문서 단위 이미지 기반 판정 (평균 10자/페이지 미만 = 텍스트층 부재)
     const isImageBased = pageFilter?.size !== 0 && totalChars / Math.max(parsedPageCount, 1) < 10
@@ -483,6 +500,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         }
         for (const p of ocrRegions.keys()) targets.add(p)
       }
+      // 압축 폭탄 의심 쪽(문서를 열 때 걸렸으면 문서 전체)은 OCR 하지 않는다: pdfium 은 풀린 크기 상한 없이 그 스트림을 다 푼다
+      const skipped = [...targets].filter(bombSuspect)
+      for (const p of skipped) {
+        targets.delete(p)
+        warnings.push({ page: p, message: `페이지 ${p}: 압축 폭탄이 의심되는 스트림이 있어 OCR 하지 않았습니다`, code: "PARTIAL_PARSE" })
+      }
       if (targets.size > 0) {
         try {
           const { runPdfOcr } = await import("../ocr/pdf-ocr.js")
@@ -493,7 +516,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           const { builtinOcrConfig } = await import("../ocr/pdf-ocr.js")
           // 자동 OCR 은 모델을 받지 않는다: 캐시 파일을 SHA-256 으로 검증만 하고 깨졌으면 OCR 실행 불가로 둔다
           const ocrConfig = autoOcr ? { ...builtinOcrConfig(options), noFetch: true as const } : builtinOcrConfig(options)
-          const ocrPageBlocks = await runPdfOcr(ocrBuffer, targets, mode, warnings, options?.onProgress, options?.tables !== false, vectorPageOps, regionPages, ocrConfig, ocrLinesOut, pageRasters ?? undefined)
+          const ocrPageBlocks = await runPdfOcr(pdfiumBuffer(), targets, mode, warnings, options?.onProgress, options?.tables !== false, vectorPageOps, regionPages, ocrConfig, ocrLinesOut, pageRasters ?? undefined)
           // OCR 글은 첨자를 가르지 않는다 — 검출 박스 높이·위치로는 기준선을 믿을 수 없다(scriptTags 를 켜도)
           for (const obs of ocrPageBlocks.values()) stripScriptTags({ blocks: obs })
           if (ocrPageBlocks.size > 0) {
@@ -543,10 +566,14 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // pageImages — OCR 한 페이지는 OCR 이 읽은 래스터를 위에서 받았다. 나머지는 같은 배율로 렌더링만 한다(ocr: false 포함)
     if (pageRasters) {
       const rest: number[] = []
-      for (let i = 1; i <= effectivePageCount; i++) if ((!pageFilter || pageFilter.has(i)) && !pageRasters.has(i)) rest.push(i)
+      for (let i = 1; i <= effectivePageCount; i++) {
+        if ((pageFilter && !pageFilter.has(i)) || pageRasters.has(i)) continue
+        if (bombSuspect(i)) warnings.push({ page: i, message: `페이지 ${i}: 압축 폭탄이 의심되는 스트림이 있어 쪽 그림을 만들지 않았습니다`, code: "SKIPPED_IMAGE" })
+        else rest.push(i)
+      }
       try {
         const { renderPdfPageImages } = await import("../ocr/pdf-ocr.js")
-        await renderPdfPageImages(buffer, rest, pageRasters, warnings)
+        await renderPdfPageImages(pdfiumBuffer(), rest, pageRasters, warnings)
       } catch (e) {
         // 환경 오류(의존성) — 글 파싱 결과는 살리고 원인을 경고로 남긴다 (OCR 실행 불가와 같은 처리)
         warnings.push({ message: `pageImages 실행 불가: ${e instanceof Error ? e.message : String(e)}`, code: "SKIPPED_IMAGE" })
@@ -554,7 +581,15 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     }
     const pageImages = pageRasters?.finish(warnings)
 
-    if (isImageBased && ocrDone.size === 0 && textKept.size === 0) {
+    // 그림도 글자 경로도 없고, 내용 스트림이 있는데 그린 것이 없는 쪽(엔진이 잘못된 연산자에서 해석을 멈춘 쪽 등)이나 압축 폭탄으로 건너뛴
+    // 내용 스트림뿐이면 OCR 로도 읽을 것이 없다: "OCR 이 필요합니다" 대신 읽지 못한 내용으로 알린다
+    const nothingToOcr = pagesWithLargeImage.size === 0 && uncoveredImageRegions.size === 0 && !pageQuality.some(q => q.ocrReason === "vector_text")
+    if (isImageBased && ocrDone.size === 0 && textKept.size === 0 && nothingToOcr && (doc.inputGuard.contentBombs > 0 || unreadPages.length > 0 || offPagePages.length > 0)) {
+      const list = (p: number[]) => `${p.slice(0, 10).join(", ")}${p.length > 10 ? " …" : ""}`
+      const where = unreadPages.length ? `내용 스트림이 있는데 글·그림을 하나도 얻지 못한 쪽 ${list(unreadPages)}`
+        : offPagePages.length ? `글자를 모두 쪽 밖에 찍은 쪽 ${list(offPagePages)}` : "압축 폭탄으로 건너뛴 내용 스트림"
+      warnings.push({ message: `PDF (${pageCount}페이지, 텍스트 ${totalChars}자): ${totalChars ? "읽지 못한 내용이 있습니다" : "읽은 내용이 없습니다"}(${where}). 빈 쪽이거나 내용 스트림 해석이 중간에 멈췄습니다. 그림이 없어 OCR 로도 읽을 수 없습니다`, code: "PARTIAL_PARSE" })
+    } else if (isImageBased && ocrDone.size === 0 && textKept.size === 0) {
       // OCR 미설정/실패 — 빈 출력을 무경고로 내보내지 않고 경고 + 플래그로 가시화 (v3.0)
       warnings.push({
         message: ocrRequested
@@ -642,7 +677,10 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // 실패 시 경고만 기록하고 일반 텍스트 추출 결과는 그대로 반환한다.
     if (options?.formulaOcr && formulaBuffer) {
       try {
-        await applyFormulaOcr(formulaBuffer, blocks, pageFilter, effectivePageCount, warnings, options.onProgress)
+        // 압축 폭탄 의심 쪽은 수식 OCR 도 하지 않는다(쪽 범위에서 뺀다)
+        const formulaPages = new Set<number>()
+        for (let i = 1; i <= effectivePageCount; i++) if ((!pageFilter || pageFilter.has(i)) && !bombSuspect(i)) formulaPages.add(i)
+        await applyFormulaOcr(pdfiumBuffer(), blocks, formulaPages.size === effectivePageCount ? pageFilter : formulaPages, effectivePageCount, warnings, options.onProgress)
       } catch (e) {
         warnings.push({
           message: `수식 OCR 실패: ${e instanceof Error ? e.message : String(e)}`,
@@ -757,50 +795,6 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
 }
 
 // ─── PDF 메타데이터 추출 ────────────────────────────
-
-function extractPdfMetadata(info: Record<string, string>, metadata: DocumentMetadata): void {
-  if (info.Title?.trim()) metadata.title = info.Title.trim()
-  if (info.Author?.trim()) metadata.author = info.Author.trim()
-  if (info.Creator?.trim()) metadata.creator = info.Creator.trim()
-  if (info.Subject?.trim()) metadata.description = info.Subject.trim()
-  if (info.Keywords?.trim()) {
-    metadata.keywords = info.Keywords.split(/[,;]/).map((k: string) => k.trim()).filter(Boolean)
-  }
-  if (typeof info.CreationDate === "string") metadata.createdAt = parsePdfDate(info.CreationDate)
-  if (typeof info.ModDate === "string") metadata.modifiedAt = parsePdfDate(info.ModDate)
-}
-
-/** 한컴 PDF — Producer "Hancom PDF 1.3.0.xxx" 또는 Creator "Hwp 2018·2020 …" (법령 별표 273건 271건·표 정답 세트 한컴 산출물 실측).
- *  정보 사전이 없거나 다른 제작기면 아니다 */
-function isHancomPdf(info: Record<string, string>): boolean {
-  return [info.Producer, info.Creator].some(v => typeof v === "string" && /^\s*(?:hancom\b|hwp\b)/i.test(v))
-}
-
-/** 반올림 전 좌표 공백 규칙을 같이 쓰는 제작기 — 한글 문서를 Windows "Microsoft: Print To PDF" 로 찍은 PDF(글 자리는 한컴 조판 그대로),
- *  LibreOffice PDF(낱말 사이 공백 글리프를 따로 찍고 글 아이템 폭이 정확하다 — lo-pairs 5문서 어절 F1 상승·하락 0) */
-export function isPreciseGapProducer(info: Record<string, string>): boolean {
-  return [info.Producer, info.Creator].some(v => typeof v === "string" && /^\s*(?:microsoft: print to pdf|libreoffice)\b/i.test(v))
-}
-
-/** PDF 날짜 형식 (D:YYYYMMDDHHmmSS) → ISO 8601 변환 */
-function parsePdfDate(dateStr: string): string | undefined {
-  const m = dateStr.match(/D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?/)
-  if (!m) return undefined
-  const [, year, month = "01", day = "01", hour = "00", min = "00", sec = "00"] = m
-  return `${year}-${month}-${day}T${hour}:${min}:${sec}`
-}
-
-/** 메타데이터만 추출 (전체 파싱 없이) — MCP parse_metadata용 */
-export async function extractPdfMetadataOnly(buffer: ArrayBuffer): Promise<DocumentMetadata> {
-  const doc = await loadPdf(buffer)
-  try {
-    const metadata: DocumentMetadata = { pageCount: doc.pageCount() }
-    extractPdfMetadata(pdfInfo(doc), metadata)
-    return metadata
-  } finally {
-    doc.close()
-  }
-}
 
 /** 쪽 여백의 세로 글 — 돌린 글 띠(시계 반대 90°는 기준점 왼쪽으로 글자 높이만큼)의 높이 범위에 놓인 가로 글이 모두 한쪽에만 있을 때 */
 function marginStamp(items: NormItem[]): NormItem[] {

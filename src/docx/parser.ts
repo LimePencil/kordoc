@@ -17,18 +17,17 @@ import { docxComments } from "./comments.js"
 import { locateMemoBlocks } from "../memo-notes.js"
 import { blockTextLength, spendText, textBudget, xmlTextLength } from "../text-budget.js"
 import { parsePageRange } from "../page-range.js"
-import { effectiveChildElements, findElements, getAttr, matchesLocal, parseXml } from "./xml.js"
+import { depthCutWarning } from "../shared/xml.js"
+import { blipEmbedId, effectiveChildElements, findElements, getAttr, matchesLocal, parseXml } from "./xml.js"
 import { parseNumbering, parseRels, parseStyles, type NumberingInfo, type StyleInfo } from "./parts.js"
 import { HIDDEN_RUN_RE, parseFootnotes } from "./inline.js"
 import { collectTextboxParagraphs, parseParagraph, parseTable } from "./blocks.js"
 import {
-  NEVER_READ_RE, buildImageMap, emitParagraphGraphics, emitParagraphImages, imageAltOf, loadGraphicParts,
+  MEDIA_PART_RE, NEVER_READ_RE, buildImageMap, emitParagraphGraphics, emitParagraphImages, imageAltOf, loadGraphicParts, xmlPartFile,
 } from "./images.js"
 
 /** ZIP 압축 해제 누적 최대 크기 (100MB) — ZIP bomb 방지 */
 const MAX_DECOMPRESS_SIZE = unzipLimitBytes(100 * 1024 * 1024)
-/** 그림·개체 파트 — images:false 면 풀지 않으니 ZIP 상한에서도 뺀다 (#108) */
-const MEDIA_PART_RE = /^word\/(?:media|embeddings)\//
 
 interface RenderedPageBreaks {
   /** 첫 글자 앞 표지 수 — 요소가 새 쪽에서 시작한다 */
@@ -143,7 +142,7 @@ async function parseHeaderFooterBlocks(
     const target = rels.get(getAttr(ref, "id") ?? "")
     if (!target) continue
     const path = target.startsWith("/") ? target.slice(1) : `word/${target}`
-    const file = seenParts.has(path) ? null : zip.file(path)
+    const file = seenParts.has(path) ? null : xmlPartFile(zip, path, warnings)
     seenParts.add(path)
     if (!file) continue
     const xml = await readZipEntry(file, "text")
@@ -154,7 +153,7 @@ async function parseHeaderFooterBlocks(
     const found: IRBlock[] = []
     for (const el of partDoc.documentElement ? effectiveChildElements(partDoc.documentElement) : []) {
       if (matchesLocal(el, "p")) {
-        for (const p of [el, ...collectTextboxParagraphs(el)]) {
+        for (const p of [el].concat(collectTextboxParagraphs(el))) {
           const b = parseParagraph(p, styles, numbering, footnotes, partRels)
           if (b) found.push(b.type === "heading" ? { type: "paragraph", text: b.text } : b)
         }
@@ -162,6 +161,7 @@ async function parseHeaderFooterBlocks(
         for (const t of parseTable(el, styles, numbering, footnotes, partRels, undefined, tableBudget)) found.push(t)
       }
     }
+    depthCutWarning(partDoc, `DOCX ${path}`, warnings)
     // 쪽 번호 크롬 — 쪽 번호 필드가 있고 남은 글에 문자가 없으면("－ii－"·"- 7 -" → "－－"·"- -") 통째로 뺀다 (HWPX hasPageAutoNum 과 같은 판정)
     const hasPageField = /(?:w:instr="|<w:instrText[^>]*>)\s*(?:PAGE|NUMPAGES|SECTIONPAGES)\b/i.test(xml)
     if (hasPageField && !found.some(b => /\p{L}/u.test(b.text ?? "") || b.table)) continue
@@ -303,13 +303,16 @@ export async function parseDocxDocument(
     if (breaks) {
       page += breaks.leading
       for (const blip of breaks.imageBreaks.keys()) {
-        const embedId = getAttr(blip, "embed") ?? getAttr(blip, "id")
+        const embedId = blipEmbedId(blip) ?? getAttr(blip, "id")
         if (embedId && !imagePages.has(embedId)) imagePages.set(embedId, pageOf!(blip))
       }
     }
 
-    const pieces = breaks?.inside && localName === "p" ? splitTextParagraph(el, breaks.leading) : undefined
-    if (breaks?.inside && !pieces) {
+    const split = breaks?.inside && localName === "p" ? splitTextParagraph(el, breaks.leading) : undefined
+    // 문단을 실제로 가르는 것은 쪽 범위를 요청했을 때만이다. 문서 전체를 읽을 때 가르면 Word 조판의 쪽 끝에서
+    // 문단이 두 문단이 되고 낱말까지 끊긴다("국외 문헌(알" / "파벳 순)"). 그때는 종전처럼 시작 쪽 한 문단으로 둔다
+    const pieces = options?.pages ? split : undefined
+    if (breaks?.inside && !split) {
       warnings.push({ code: "PAGE_BOUNDARY_APPROXIMATE", page, message: `DOCX ${page}쪽에서 다음 쪽으로 이어지는 표나 문단을 시작 쪽에 표시했습니다. 이어지는 쪽도 원본에서 확인하세요.` })
     }
     if (pieces) {
@@ -345,13 +348,15 @@ export async function parseDocxDocument(
     }
   }
 
+  depthCutWarning(doc, "DOCX word/document.xml", warnings)
+
   // 본문 워크에서 링크되지 않은 이미지(표 셀 안 등)는 문서 끝에 참조 추가 —
   // 위치는 부정확하지만 "파일만 저장되고 본문 링크 없음"을 방지
   // 설명은 그 그림을 가리키는 첫 a:blip 의 것
   const trailingAlt = new Map<string, string>()
   if (withAlt && linkedImages.size < imageMap.size) {
     for (const blip of findElements(doc.documentElement, "blip")) {
-      const embedId = getAttr(blip, "embed")
+      const embedId = blipEmbedId(blip)
       if (!embedId || linkedImages.has(embedId) || trailingAlt.has(embedId)) continue
       const alt = imageAltOf(blip)
       if (alt) trailingAlt.set(embedId, alt)
@@ -366,7 +371,10 @@ export async function parseDocxDocument(
   // 쪽 범위(-p·pages) — Word 조판 쪽으로 거른다. 표지가 없는 문서는 쪽이 없어 종전처럼 거르지 않는다
   if (rendered && options?.pages) {
     const keep = parsePageRange(options.pages, page)
-    blocks.splice(0, blocks.length, ...blocks.filter(b => b.pageNumber === undefined || keep.has(b.pageNumber)))
+    // 펼침 인자로 넘기지 않는다(블록 수십만 개에서 호출 스택이 넘친다)
+    const kept = blocks.filter(b => b.pageNumber === undefined || keep.has(b.pageNumber))
+    blocks.length = 0
+    for (const b of kept) blocks.push(b)
   } else if (options?.pages) {
     // 쪽 정보(Word 가 저장한 쪽 나눔)가 없으면 거르지 못한다는 것을 알린다: 범위를 말없이 무시해 1쪽 글이 그대로 나왔다
     warnings.push({ code: "PAGE_BOUNDARY_APPROXIMATE", message: "이 DOCX 에는 쪽 나눔 정보가 없어 쪽 범위를 적용하지 못하고 문서 전체를 읽었습니다(Word 밖에서 만든 문서)." })
@@ -384,7 +392,9 @@ export async function parseDocxDocument(
   if (rendered && options?.pages) {
     // 걸러진 쪽의 그림은 결과 이미지에서도 뺀다
     const shown = new Set(blocks.filter(b => b.type === "image").map(b => b.text))
-    images.splice(0, images.length, ...images.filter(img => shown.has(img.filename)))
+    const shownImages = images.filter(img => shown.has(img.filename))
+    images.length = 0
+    for (const img of shownImages) images.push(img)
   }
 
   // 7. 메타데이터

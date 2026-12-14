@@ -1,15 +1,59 @@
 /** kordoc MCP 도구 — 문서 읽기 — parse_document·detect_format·parse_metadata·parse_pages·parse_table·compare_documents·parse_chunks */
 
 import { z } from "zod"
-import { parse, detectFormat, detectZipFormat, detectOle2Format, blocksToMarkdown, compare } from "../index.js"
+import { parse, detectFormat, detectZipFormat, blocksToMarkdown, compare } from "../index.js"
 import { KordocError } from "../utils.js"
 import { extractHwp5MetadataOnly } from "../hwp5/parser.js"
 import { extractHwpxMetadataOnly } from "../hwpx/parser.js"
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { inspectOle2Format, inspectZipFormat, UNSUPPORTED_OLE2_LABEL } from "../detect.js"
 import { flattenStructuredListItems } from "../table/builder.js"
-import { PARSE_EXTENSIONS, READ_DOCUMENT_EXTENSIONS, MAX_FILE_SIZE, safePath, describeError, capResponseText, MAX_METADATA_FILE_SIZE, readValidatedFile, detectFormatFromHeader, withPasswordHints } from "./shared.js"
+import { PARSE_EXTENSIONS, READ_DOCUMENT_EXTENSIONS, MAX_FILE_SIZE, safePath, describeError, capResponseText, MAX_RESPONSE_CHARS, MAX_METADATA_FILE_SIZE, readValidatedFile, detectFormatFromHeader, withPasswordHints } from "./shared.js"
 import { heavyTool } from "./limits.js"
+
+/**
+ * parse_chunks 응답: 상한 안이면 청크 배열 그대로, 넘거나 offset 을 주면 청크 경계에서 끊은 { total, offset, next_offset, chunks }.
+ * 종전엔 JSON 글을 상한에서 그냥 잘라 파싱할 수 없는 JSON 을 냈고 상한 뒤 청크를 받을 길이 없었다. 청크 하나가 상한을 넘으면 그 글을 잘라
+ * text_truncated 를 단다
+ */
+export function chunkPage<T extends { text: string }>(chunks: T[], offset: number | undefined, maxChars = MAX_RESPONSE_CHARS): string {
+  // 청크마다 객체 안 배열 자리 크기(들여쓰기 4칸 + 쉼표·줄바꿈, 경로·칸 포함). 전체를 한 번에 글로 만들지 않는다: 청크가 많으면
+  // 문자열 상한을 넘어 "Invalid string length" 로 실패했다. 다 합쳐 상한 안일 때만 배열 그대로 낸다
+  const sizeOf = (c: T, indent = 4): number => {
+    const s = JSON.stringify(c, null, 2)
+    return s.length + indent * (s.split("\n").length) + 2
+  }
+  if (offset === undefined) {
+    // 배열 그대로(들여쓰기 2칸)의 길이: "[\n" + 청크마다 (글 + 줄마다 2칸 + ",\n" 또는 "\n]")
+    let sum = 2
+    for (let k = 0; k < chunks.length && sum <= maxChars; k++) sum += sizeOf(chunks[k], 2)
+    if (sum <= maxChars) return JSON.stringify(chunks, null, 2)
+  }
+  const from = Math.min(offset ?? 0, chunks.length)
+  const page = (list: unknown[], next?: number) =>
+    JSON.stringify({ total: chunks.length, offset: from, ...(next !== undefined ? { next_offset: next } : {}), chunks: list }, null, 2)
+  const budget = maxChars - page([], chunks.length).length - 16
+  let used = 0, end = from
+  while (end < chunks.length) {
+    const size = sizeOf(chunks[end])
+    if (used + size > budget) break
+    used += size
+    end++
+  }
+  if (end === from && from < chunks.length) {
+    // 한 청크가 상한보다 크다: 글을 줄여 싣는다. 칸 행렬(includeTableCells)만으로도 넘으면 칸 행렬을 빼고 cells_truncated 를 단다
+    const c = chunks[from]
+    const next = from + 1 < chunks.length ? from + 1 : undefined
+    let one: T & Record<string, unknown> = { ...c }
+    const table = (c as { table?: { rows: number; cols: number; cells?: unknown } }).table
+    if (table?.cells && page([one], next).length - maxChars > c.text.length) one = { ...one, table: { rows: table.rows, cols: table.cols }, cells_truncated: true }
+    const over = page([one], next).length - maxChars
+    return over > 0 ? page([{ ...one, text: c.text.slice(0, Math.max(0, c.text.length - over - 64)), text_truncated: true }], next) : page([one], next)
+  }
+  let out = page(chunks.slice(from, end), end < chunks.length ? end : undefined)
+  while (out.length > maxChars && end > from + 1) out = page(chunks.slice(from, --end), end)
+  return out
+}
 
 export function registerParseTools(mcp: McpServer): void {
   const server = withPasswordHints(mcp)
@@ -177,8 +221,8 @@ export function registerParseTools(mcp: McpServer): void {
           // OLE2 도 동일하게 세분화 — .xls(Excel 97-2003)를 'hwp'로 보고하던 누락 (parse()와 판정 일치)
           const { buffer } = await readValidatedFile(file_path, MAX_FILE_SIZE, PARSE_EXTENSIONS)
           const ole2Format = inspectOle2Format(buffer)
-          // HWP·XLS 스트림 없는 OLE2(.doc·.ppt 등)는 "hwp" 대신 지원하지 않는 형식이라고 알린다
-          if (ole2Format === "hwp" || ole2Format === "xls") format = ole2Format
+          // HWP·XLS·PPT 스트림 없는 OLE2(.doc 등)는 "hwp" 대신 지원하지 않는 형식이라고 알린다
+          if (ole2Format === "hwp" || ole2Format === "xls" || ole2Format === "ppt") format = ole2Format
           else format = UNSUPPORTED_OLE2_LABEL[ole2Format] ?? format
         }
         return {
@@ -222,7 +266,8 @@ export function registerParseTools(mcp: McpServer): void {
           const zipFormat = await inspectZipFormat(buffer)
           if (zipFormat !== "unknown") effectiveFormat = zipFormat === "unsupported-odf" ? "unknown" : zipFormat
         } else if (format === "hwp") {
-          if (detectOle2Format(buffer) === "xls") effectiveFormat = "xls"
+          const ole2Format = inspectOle2Format(buffer)
+          if (ole2Format === "xls" || ole2Format === "ppt") effectiveFormat = ole2Format
         }
         switch (effectiveFormat) {
           case "hwp":
@@ -252,7 +297,8 @@ export function registerParseTools(mcp: McpServer): void {
           case "xls":
           case "xlsx":
           case "docx":
-          case "pptx": {
+          case "pptx":
+          case "ppt": {
             // 전용 metadata 추출기가 없는 포맷은 전체 파싱 후 metadata 반환
             const result = await parse(buffer, { signal })
             metadata = result.success ? result.metadata : undefined
@@ -440,13 +486,14 @@ export function registerParseTools(mcp: McpServer): void {
 
   server.tool(
     "parse_chunks",
-    "문서를 RAG용 구조 청크 JSON으로 파싱합니다. 헤딩·개조식 위계(□○- / 1.·가.·1))가 breadcrumb 경로로 보존되고 표는 독립 청크로 나옵니다 — 임베딩·인덱싱 전처리용. 자르기(토큰 상한·오버랩)는 소비자 몫입니다.",
+    "문서를 RAG용 구조 청크 JSON으로 파싱합니다. 헤딩·개조식 위계(□○- / 1.·가.·1))가 breadcrumb 경로로 보존되고 표는 독립 청크로 나옵니다. 임베딩·인덱싱 전처리용. 자르기(토큰 상한·오버랩)는 소비자 몫입니다. 응답이 200,000자를 넘거나 chunk_offset 을 주면 청크 경계에서 끊은 { total, offset, next_offset, chunks } 객체로 답합니다: next_offset 을 chunk_offset 에 넣어 이어 받으세요.",
     {
       file_path: z.string().min(1).describe("대상 문서의 절대 경로 (HWP/HWPX/PDF/XLSX/DOCX/ODT)"),
       granularity: z.enum(["section", "block"]).default("section").describe("section=같은 breadcrumb 아래 연속 텍스트 병합(기본), block=IRBlock 1개=청크 1개"),
-      include_table_cells: z.boolean().default(false).describe("표 청크에 셀 텍스트 2차원 배열 포함 여부"),
+      include_table_cells: z.boolean().default(false).describe("표 청크에 셀 텍스트 2차원 배열(과 합친 칸 merges) 포함 여부"),
+      chunk_offset: z.number().int().min(0).optional().describe("이 순번(0부터) 청크부터 답합니다. 앞 응답의 next_offset 을 넣어 이어 받기"),
     },
-    async ({ file_path, granularity, include_table_cells }, extra) => heavyTool(extra, async (signal) => {
+    async ({ file_path, granularity, include_table_cells, chunk_offset }, extra) => heavyTool(extra, async (signal) => {
       try {
         const { buffer, resolved } = await readValidatedFile(file_path, MAX_FILE_SIZE, PARSE_EXTENSIONS)
         const parsed = await parse(buffer, { filePath: resolved, signal })
@@ -455,7 +502,7 @@ export function registerParseTools(mcp: McpServer): void {
         }
         const { blocksToChunks } = await import("../chunks.js")
         const chunks = blocksToChunks(parsed.blocks, { granularity, includeTableCells: include_table_cells })
-        return { content: [{ type: "text", text: capResponseText(JSON.stringify(chunks, null, 2)) }] }
+        return { content: [{ type: "text", text: chunkPage(chunks, chunk_offset) }] }
       } catch (err) {
         return { content: [{ type: "text", text: `청크 파싱 실패: ${describeError(err)}` }], isError: true }
       }

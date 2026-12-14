@@ -1,68 +1,29 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { open } from "node:fs/promises"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
-import { isIP } from "node:net"
+import { isIP, type Socket } from "node:net"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
+import { setTimeout as delay } from "node:timers/promises"
 import { JobStore, type SucceededJob, type TerminalJob } from "./store.js"
-import { jobError, jobId, parserErrorCode, queryOptions, type JobOptions, type ServeOptions } from "./types.js"
+import { jobError, jobId, parserErrorCode, type JobOptions, type ServeOptions } from "./types.js"
 import { ParseWorker } from "./worker.js"
+import { HttpError, capacity, checkedOptions, isLoopback, isLoopbackHeader, isResourceLimit, sendError, sendJson } from "./http.js"
 
-class HttpError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
-    super(message)
-  }
-}
-
-function capacity() {
-  return new HttpError(503, "CAPACITY", "The service is at capacity. Retry later.")
-}
-
-/** 요청 하나가 겪는 일시적 자원 부족(디스크·할당량·열린 파일 수). 서비스를 멈추지 않고 503 으로 답한다 */
-function isResourceLimit(error: unknown): boolean {
-  return error instanceof Error && "code" in error &&
-    (error.code === "ENOSPC" || error.code === "EDQUOT" || error.code === "EMFILE" || error.code === "ENFILE")
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown, close = false) {
-  if (res.destroyed || res.writableEnded) return
-  res.writeHead(status, {
-    "Content-Type": "application/json",
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-    ...(close ? { Connection: "close" } : {}),
-  })
-  res.end(JSON.stringify(body))
-}
-
-function sendError(res: ServerResponse, error: HttpError) {
-  if (res.destroyed || res.writableEnded) return
-  if (error.status === 503) res.setHeader("Retry-After", "1")
-  sendJson(res, error.status, { error: { code: error.code, message: error.message } }, true)
-}
-
-function isLoopback(host: string) {
-  if (host === "localhost" || isIP(host) === 4 && host.startsWith("127.")) return true
-  return isIP(host) === 6 && new URL(`http://[${host.split("%", 1)[0]}]`).hostname === "[::1]"
-}
-
-function isLoopbackHeader(header: string | undefined) {
-  const host = /^([A-Za-z\d.-]+|\[[A-Fa-f\d:]+\])(?::\d{1,5})?$/.exec(header ?? "")?.[1]
-  return !!host && isLoopback(host.toLowerCase().replace(/^\[|\]$/g, ""))
-}
-
-function checkedOptions(url: URL) {
-  const params = Object.fromEntries(url.searchParams)
-  if (Object.keys(params).length !== [...url.searchParams].length) {
-    throw new HttpError(400, "INVALID_OPTIONS", "Query options must not repeat.")
-  }
-  const result = queryOptions.safeParse(params)
-  if (!result.success) {
-    throw new HttpError(400, "INVALID_OPTIONS", "Use only ocr=false|true|force, blocks=false|true, and ascending page ranges.")
-  }
-  return result.data
-}
-
+/** 연결한 뒤 첫 요청 머리를 다 보내야 하는 시간 */
+const FIRST_REQUEST_TIMEOUT_MS = 5_000
+/** 길이를 모르는 업로드가 한 번에 잡는 대기 용량 */
+const RESERVE_STEP_BYTES = 1024 * 1024
+/** 업로드 조각을 모아 파일에 쓰는 크기 */
+const WRITE_BATCH_BYTES = 64 * 1024
+/** 이보다 짧은 토큰은 시작할 때 경고한다 */
+const MIN_TOKEN_LENGTH = 16
+/** 인증 실패 응답을 늦추는 시간과, 한 주소에서 늦추는 중인 실패가 이만큼이면 토큰을 보지 않고 429 */
+const AUTH_FAILURE_DELAY_MS = 1_000
+const AUTH_FAILURES_PER_ADDRESS = 4
+/** 결과 파일 쓰기가 일시적 자원 부족에 걸렸을 때 시도 횟수와 간격 */
+const RESULT_WRITE_ATTEMPTS = 3
+const RESULT_WRITE_RETRY_MS = 1_000
 const sha256 = (value: string) => createHash("sha256").update(value).digest()
 const jobUrl = (id: string) => `/v1/jobs/${id}`
 
@@ -80,8 +41,24 @@ export async function serve(options: ServeOptions) {
   if (token && (token.length > 4096 || !/^[A-Za-z\d._~+/-]+=*$/.test(token))) {
     throw new Error("KORDOC_SERVE_TOKEN must be a valid bearer token.")
   }
+  // 이미 쓰는 짧은 토큰을 막으면 재시작이 깨지므로 경고만 한다
+  if (token && token.length < MIN_TOKEN_LENGTH) {
+    process.stderr.write(`[kordoc] Warning: KORDOC_SERVE_TOKEN is shorter than ${MIN_TOKEN_LENGTH} characters. Use a long random value such as the output of "openssl rand -base64 32".\n`)
+  }
 
-  const service = new ParseService({ ...options, host }, loopback, token ? sha256(token) : undefined)
+  // 한 건 상한이 합계 상한보다 크면 그 사이 크기는 언제 다시 보내도 503 이다. 합계 상한으로 줄여 413·RESULT_TOO_LARGE 로 답한다.
+  // 이미 쓰는 설정이 재시작에서 멈추지 않게 거부하지 않고 경고한다.
+  const limits = { ...options, host }
+  for (const [one, total, oneFlag, totalFlag] of [
+    ["maxUploadBytes", "maxPendingBytes", "--max-upload-bytes", "--max-pending-bytes"],
+    ["maxResultBytes", "maxRetainedBytes", "--max-result-bytes", "--max-retained-bytes"],
+  ] as const) {
+    if (limits[one] <= limits[total]) continue
+    process.stderr.write(`[kordoc] Warning: ${oneFlag} (${limits[one]}) is larger than ${totalFlag} (${limits[total]}). Using ${limits[total]}.\n`)
+    limits[one] = limits[total]
+  }
+
+  const service = new ParseService(limits, loopback, token ? sha256(token) : undefined)
   await service.run()
 }
 
@@ -94,7 +71,8 @@ class ParseService {
   private readonly ocrLimit: number
   private readonly waiters = new Map<string, (job: TerminalJob) => void>()
   private readonly requests = new Set<Promise<void>>()
-  private readonly server = createServer({ headersTimeout: 10_000, requestTimeout: 0, connectionsCheckingInterval: 1_000 })
+  private readonly unsent = new Map<Socket, NodeJS.Timeout>()
+  private readonly server
   private stop = () => {}
   private stopping = false
   private failure?: Error
@@ -103,15 +81,39 @@ class ParseService {
   private reservedInputBytes = 0
   private reservedResultBytes = 0
   private runningOcr = 0
+  private readonly authFailures = new Map<string, number>()
 
   constructor(private readonly options: ServeOptions, private readonly loopback: boolean, private readonly tokenHash?: Buffer) {
     this.store = new JobStore(options.dataDir)
     this.slots = Array.from({ length: options.workers }, () => ({
-      worker: new ParseWorker(options.jobTimeoutMs, options.maxResultBytes),
+      worker: new ParseWorker(options.jobTimeoutMs, options.maxResultBytes, { heapMb: options.workerHeapMb, rssMb: options.workerRssMb }),
     }))
     this.ocrLimit = Math.min(options.ocrWorkers, Math.max(1, options.workers - 1))
+    // 요청 하나를 다 받는 시간 상한. 업로드는 --upload-timeout-ms 가 먼저 408 로 끊고, 이 상한은 그 밖의 느린 요청을 끊는다.
+    this.server = createServer({
+      headersTimeout: 10_000, requestTimeout: Math.max(10_000, options.uploadTimeoutMs + 5_000), connectionsCheckingInterval: 1_000,
+    })
     this.server.maxConnections = Math.max(128, options.maxUploads + options.maxJobs + 32)
     this.server.setTimeout(60_000)
+    // 요청 머리를 하나도 다 보내지 않은 연결은 인증 전이라 누구나 열 수 있다. 수와 시간을 따로 묶어
+    // 빈 연결로 maxConnections 를 채워 정상 요청을 끊지 못하게 한다. 넘치면 가장 오래 기다린 연결부터 닫는다.
+    const limit = Math.max(16, Math.floor(this.server.maxConnections / 4))
+    this.server.on("connection", (socket: Socket) => {
+      this.unsent.set(socket, setTimeout(() => this.dropUnsent(socket), FIRST_REQUEST_TIMEOUT_MS))
+      socket.once("close", () => this.sent(socket))
+      if (this.unsent.size > limit) this.dropUnsent(this.unsent.keys().next().value!)
+    })
+  }
+
+  /** 요청 머리를 다 받은 연결은 빈 연결 상한에서 뺀다 */
+  private sent(socket: Socket) {
+    clearTimeout(this.unsent.get(socket))
+    this.unsent.delete(socket)
+  }
+
+  private dropUnsent(socket: Socket) {
+    this.sent(socket)
+    socket.destroy()
   }
 
   async run() {
@@ -130,7 +132,12 @@ class ParseService {
       })
       this.store.recover()
       this.store.prune(this.options.jobTtlMs)
-      if (!this.ocrLimit) this.store.disableOcr()
+      if (!this.ocrLimit) {
+        const count = this.store.disableOcr()
+        if (count > 0) {
+          process.stderr.write(`[kordoc] OCR disabled: ${count} pending OCR job${count === 1 ? "" : "s"} failed and the input files were removed.\n`)
+        }
+      }
       this.server.on("request", this.receive)
       this.server.on("checkContinue", this.receive)
       process.on("SIGINT", onSignal)
@@ -142,6 +149,11 @@ class ParseService {
       expiry = setInterval(() => {
         try { this.store.prune(this.options.jobTtlMs) } catch (error) { this.halt(error) }
       }, Math.min(60_000, Math.max(1_000, this.options.jobTtlMs)))
+      // 앞 실행에서 조회 주소를 받지 못한 동기 작업은 받을 사람이 없다. recover() 가 도는 작업을 대기열로 돌려 두었다.
+      for (const job of this.store.unpublishedJobs()) {
+        if (job.status === "queued" || job.status === "running") this.store.cancelQueued(job.id)
+        else this.store.remove(job.id)
+      }
       this.pump()
       await stop
       shutdownRequested = true
@@ -172,6 +184,7 @@ class ParseService {
   }
 
   private receive = (req: IncomingMessage, res: ServerResponse) => {
+    this.sent(req.socket)
     res.on("timeout", () => {
       if (res.headersSent) res.destroy()
     })
@@ -184,20 +197,39 @@ class ParseService {
     this.requests.add(task)
   }
 
-  private authorize(req: IncomingMessage, res: ServerResponse) {
+  private async authorize(req: IncomingMessage, res: ServerResponse) {
     if (req.headers.origin !== undefined || this.loopback && !isLoopbackHeader(req.headers.host)) {
       throw new HttpError(403, "FORBIDDEN", "Browser origins and non-loopback Host headers on a loopback listener are forbidden.")
     }
     if (!this.tokenHash) return
+    // 토큰 맞히기를 늦춘다: 실패는 1초 뒤에 답하고, 한 주소가 늦추는 중인 실패를 다 채우면 토큰을 보지 않고 429.
+    // 연결을 많이 열어도 주소마다 초당 시도 수가 묶이고, 늦추는 연결도 주소마다 몇 개뿐이다.
+    const address = req.socket.remoteAddress ?? ""
+    const failures = this.authFailures.get(address) ?? 0
+    if (failures >= AUTH_FAILURES_PER_ADDRESS) {
+      throw new HttpError(429, "TOO_MANY_REQUESTS", "Too many failed authentication attempts. Retry later.")
+    }
     const token = /^Bearer (\S{1,4096})$/i.exec(req.headers.authorization ?? "")?.[1]
     if (!token || !timingSafeEqual(this.tokenHash, sha256(token))) {
+      this.authFailures.set(address, failures + 1)
+      try {
+        await delay(AUTH_FAILURE_DELAY_MS)
+      } finally {
+        const left = this.authFailures.get(address)! - 1
+        if (left) this.authFailures.set(address, left)
+        else this.authFailures.delete(address)
+      }
       res.setHeader("WWW-Authenticate", "Bearer")
       throw new HttpError(401, "UNAUTHORIZED", "A valid bearer token is required.")
     }
   }
 
   private async route(req: IncomingMessage, res: ServerResponse) {
-    this.authorize(req, res)
+    await this.authorize(req, res)
+    // 본문은 POST 만 읽는다. 읽지 않는 본문을 받아 두면 keep-alive 연결이 그 본문을 버리는 동안 묶인다.
+    if (req.method !== "POST" && (req.headers["transfer-encoding"] !== undefined || (req.headers["content-length"] ?? "0") !== "0")) {
+      throw new HttpError(400, "INVALID_REQUEST", "Only POST requests may carry a body.")
+    }
     if (this.stopping) throw capacity()
     if (!req.url?.startsWith("/") || req.url.startsWith("//") || req.url.includes("\\")) {
       throw new HttpError(400, "INVALID_REQUEST", "The request target must be a local path.")
@@ -217,8 +249,14 @@ class ParseService {
       }
 
       const job = await this.waitForJob(id, res)
-      if (res.destroyed) return
+      if (res.destroyed) {
+        // 대기열에 있으면 아무도 받지 않을 파싱을 하지 않게 바로 지우고, 이미 도는 작업은 끝난 뒤 지운다.
+        if (job) this.store.remove(id)
+        else if (!this.store.cancelQueued(id)) this.discardWhenFinished(id)
+        return
+      }
       if (!job) {
+        this.store.publish(id)
         res.setHeader("Location", jobUrl(id))
         sendJson(res, 504, { jobId: id, error: { code: "WAIT_TIMEOUT", message: "The job is still processing." } })
         return
@@ -230,6 +268,7 @@ class ParseService {
         } else if (job.status === "failed") {
           let status = 500
           if (job.error === "WORKER_TIMEOUT") status = 504
+          else if (job.error === "WORKER_MEMORY_LIMIT") status = 422
           else if (parserErrorCode.safeParse(job.error).success && job.error !== "FILE_NOT_FOUND") status = 422
           sendJson(res, status, { error: jobError(job.error) })
         } else await this.sendResult(res, job, false)
@@ -253,9 +292,23 @@ class ParseService {
       } else throw new HttpError(404, "NOT_FOUND", "Job not found.")
       return
     }
+    if (req.method === "DELETE" && id?.success) {
+      if (url.search) throw new HttpError(400, "INVALID_OPTIONS", "Job deletions do not accept query options.")
+      this.store.prune(this.options.jobTtlMs)
+      const job = this.store.get(id.data)
+      if (!job) throw new HttpError(404, "NOT_FOUND", "Job not found.")
+      if (job.status !== "succeeded" && job.status !== "failed") {
+        throw new HttpError(409, "JOB_NOT_FINISHED", "Only finished jobs can be deleted.")
+      }
+      // 받아 간 결과를 보관 기간 전에 지워 기록·결과 보관 한도를 비운다. 멱등성 키도 함께 지워진다.
+      this.store.remove(id.data)
+      res.writeHead(204, { "Cache-Control": "no-store" })
+      res.end()
+      return
+    }
 
     if (sync || url.pathname === "/v1/jobs" || id?.success) {
-      res.setHeader("Allow", id?.success ? "GET" : "POST")
+      res.setHeader("Allow", id?.success ? "GET, DELETE" : "POST")
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "Method not allowed for this endpoint.")
     }
     throw new HttpError(404, "NOT_FOUND", "Endpoint not found.")
@@ -278,15 +331,23 @@ class ParseService {
     const existing = rawKey ? this.store.findKey(rawKey) : undefined
     const id = existing?.id ?? randomUUID()
     let reserved = 0
-    const reserveBytes = (bytes: number) => {
-      if (this.store.counts().pendingBytes + this.reservedInputBytes + bytes > this.options.maxPendingBytes) throw capacity()
-      this.reservedInputBytes += bytes
-      reserved += bytes
+    // step 이 있으면 남은 자리가 허락하는 만큼 step 단위로 넉넉히 잡아, 길이를 모르는 업로드가 조각마다 SQL 로 집계하지 않게 한다
+    const reserveBytes = (bytes: number, step = 0) => {
+      const free = this.options.maxPendingBytes - this.store.counts().pendingBytes - this.reservedInputBytes
+      if (bytes > free) throw capacity()
+      const grant = Math.min(free, Math.max(bytes, step), this.options.maxUploadBytes - reserved)
+      this.reservedInputBytes += grant
+      reserved += grant
     }
     if (!existing) {
       const { jobs, pending } = this.store.counts()
-      if (jobs + this.reservedInputs >= this.options.maxRetainedJobs ||
-          pending + this.reservedInputs >= this.options.maxJobs) throw capacity()
+      if (pending + this.reservedInputs >= this.options.maxJobs) throw capacity()
+      // 동기 요청은 응답과 함께 기록을 지우므로 끝난 기록 수 한도에 묶지 않는다.
+      // 비동기 요청은 가장 오래된 끝난 기록이 보관 기간을 다 채울 때까지 기다리라고 알린다.
+      if (!sync && jobs + this.reservedInputs >= this.options.maxRetainedJobs) {
+        const oldest = this.store.oldestFinished()
+        throw capacity(oldest === undefined ? 1 : Math.max(1, Math.ceil((oldest + this.options.jobTtlMs - Date.now()) / 1000)))
+      }
       if (length !== undefined) reserveBytes(length)
       this.reservedInputs++
     }
@@ -303,6 +364,16 @@ class ParseService {
       ownsFile = file !== undefined
       const hash = createHash("sha256").update(JSON.stringify(options)).update("\0")
       let size = 0
+      // 작은 조각은 모아서 해시하고 파일에 쓴다
+      let batch: Buffer[] = []
+      let batchBytes = 0
+      const flush = async () => {
+        const data = Buffer.concat(batch, batchBytes)
+        batch = []
+        batchBytes = 0
+        hash.update(data)
+        await file?.writeFile(data)
+      }
       try {
         if (req.headers.expect?.toLowerCase() === "100-continue" && !res.writableEnded) res.writeContinue()
         for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -310,15 +381,17 @@ class ParseService {
           if (res.writableEnded) throw new HttpError(408, "UPLOAD_TIMEOUT", "The upload exceeded its time limit.")
           size += chunk.length
           if (size > this.options.maxUploadBytes) throw tooLarge()
-          if (file && size > reserved) reserveBytes(size - reserved)
-          hash.update(chunk)
-          await file?.writeFile(chunk)
+          if (file && size > reserved) reserveBytes(size - reserved, RESERVE_STEP_BYTES)
+          batch.push(chunk)
+          batchBytes += chunk.length
+          if (batchBytes >= WRITE_BATCH_BYTES) await flush()
         }
         if (!req.complete || res.writableEnded || this.stopping) {
           throw new HttpError(400, "INCOMPLETE_UPLOAD", "The upload did not complete.")
         }
         clearTimeout(timer)
         if (size === 0) throw new HttpError(400, "EMPTY_UPLOAD", "Send a document in the request body.")
+        if (batchBytes) await flush()
         await file?.sync()
       } catch (error) {
         if (req.aborted || req.destroyed && !req.complete) {
@@ -341,7 +414,7 @@ class ParseService {
       }
       if (this.stopping) throw capacity()
       this.store.syncFiles()
-      this.store.insert(id, options, size, rawKey, digest)
+      this.store.insert(id, options, size, rawKey, digest, sync)
       inserted = true
       this.pump()
       return id
@@ -355,6 +428,13 @@ class ParseService {
       this.reservedInputBytes -= reserved
       if (!existing) this.reservedInputs--
     }
+  }
+
+  private discardWhenFinished(id: string) {
+    this.waiters.set(id, () => {
+      this.waiters.delete(id)
+      this.store.remove(id)
+    })
   }
 
   private waitForJob(id: string, res: ServerResponse): Promise<TerminalJob | undefined> {
@@ -440,7 +520,7 @@ class ParseService {
     if (terminal) this.waiters.get(job.id)?.(terminal)
   }
 
-  private async saveResult(id: string, json: string): Promise<TerminalJob> {
+  private async saveResult(id: string, json: string): Promise<TerminalJob | undefined> {
     const size = Buffer.byteLength(json)
     if (size > this.options.maxResultBytes) return this.store.fail(id, "RESULT_TOO_LARGE")
     this.store.prune(this.options.jobTtlMs)
@@ -449,10 +529,18 @@ class ParseService {
     }
     this.reservedResultBytes += size
     try {
-      try {
-        await this.store.writeResult(id, json)
-      } catch {
-        return this.store.fail(id, "RESULT_STORAGE_FAILED")
+      // 열린 파일 수·디스크 같은 일시적 자원 부족은 잠시 뒤 다시 써 본다. 멈추는 중이면 작업을 도는 상태로 두어
+      // 종료 처리가 대기열로 돌려놓게 한다.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await this.store.writeResult(id, json)
+          break
+        } catch (error) {
+          if (!isResourceLimit(error) || attempt === RESULT_WRITE_ATTEMPTS) return this.store.fail(id, "RESULT_STORAGE_FAILED")
+        }
+        if (this.stopping) return
+        await delay(RESULT_WRITE_RETRY_MS)
+        if (this.stopping) return
       }
       return this.store.succeed(id, size)
     } finally {

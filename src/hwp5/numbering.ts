@@ -6,7 +6,9 @@
  */
 
 import type { HwpNumbering } from "./record.js"
-import { hangulOrdinal, circledNumber, circledHangul, romanNumeral } from "../shared/numbering.js"
+import {
+  hangulOrdinal, circledNumber, circledHangul, romanNumeral, cycleTable, tableOrDigits, CIRCLED_HANJA_DIGITS, GAPEUL_HANGUL, GAPEUL_HANJA,
+} from "../shared/numbering.js"
 
 // ─── 7수준 카운터 상태기계 ───────────────────────────
 
@@ -50,6 +52,7 @@ export class NumberingState {
 export type NumFmt =
   | "digit" | "circled" | "romanUpper" | "romanLower" | "latinUpper" | "latinLower"
   | "ganada" | "circledGanada" | "jamo" | "circledJamo" | "hangulNum" | "hanjaNum" | "circledLatinUpper" | "circledLatinLower"
+  | "circledHanjaNum" | "gapeul" | "gapeulHanja" | "fourSymbol"
 
 /** HWP 표 43 (문단 머리 번호 형식 코드) → NumFmt */
 function headFormatToNumFmt(code: number): NumFmt {
@@ -67,6 +70,10 @@ function headFormatToNumFmt(code: number): NumFmt {
     case 11: return "circledJamo"
     case 12: return "hangulNum"
     case 13: return "hanjaNum"
+    case 14: return "circledHanjaNum"
+    case 15: return "gapeul"
+    case 16: return "gapeulHanja"
+    case 0x80: return "fourSymbol"
     default: return "digit"
   }
 }
@@ -78,11 +85,15 @@ export function shapeFormatToNumFmt(code: number): NumFmt {
 }
 
 const JAMO = "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ"
-const CIRCLED_JAMO = "㉠㉡㉢㉣㉤㉥㉦㉧㉨㉩㉪㉫㉬㉭"
 
-function fromTable(n: number, table: string): string {
-  return n >= 1 && n <= table.length ? table[n - 1] : String(n)
+// 표 134 의 0x80 "4가지 문자 차례로 반복": 1 *, 2 †, 3 ‡, 4 §, 5 **, 6 †† … (네 개를 다 쓸 때마다 하나씩 겹친다)
+const FOUR_SYMBOLS = "*†‡§"
+
+function fourSymbol(n: number): string {
+  return n >= 1 ? FOUR_SYMBOLS[(n - 1) % 4].repeat(Math.floor((n - 1) / 4) + 1) : String(n)
 }
+
+const CIRCLED_JAMO = "㉠㉡㉢㉣㉤㉥㉦㉧㉨㉩㉪㉫㉬㉭"
 
 function formatLatin(n: number, upper: boolean): string {
   if (n <= 0) return ""
@@ -120,7 +131,7 @@ const HANGUL_UNITS = ["", "십", "백", "천", "만"]
 const HANJA_DIGITS = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
 const HANJA_UNITS = ["", "十", "百", "千", "萬"]
 
-/** 번호 → 문자열 (rhwp format_number 포팅 — 시퀀스 폴백은 shared/numbering 정본 규칙) */
+/** 번호 → 문자열 (rhwp format_number 포팅, 시퀀스 폴백은 shared/numbering 정본 규칙). ODT·PPTX·DOCX 가 쓰고, 한/글 문서의 번호는 아래 formatHwpNumber 를 쓴다 */
 export function formatNumber(n: number, fmt: NumFmt): string {
   switch (fmt) {
     case "circled": return n >= 1 ? circledNumber(n - 1) : String(n)
@@ -130,14 +141,48 @@ export function formatNumber(n: number, fmt: NumFmt): string {
     case "latinLower": return formatLatin(n, false) || String(n)
     case "ganada": return n >= 1 ? hangulOrdinal(n - 1) : String(n)
     case "circledGanada": return n >= 1 ? circledHangul(n - 1) : String(n)
-    case "jamo": return fromTable(n, JAMO)
-    case "circledJamo": return fromTable(n, CIRCLED_JAMO)
-    case "circledLatinUpper": return n >= 1 && n <= 26 ? String.fromCodePoint(0x24b6 + n - 1) : formatLatin(n, true) || String(n)
-    case "circledLatinLower": return n >= 1 && n <= 26 ? String.fromCodePoint(0x24d0 + n - 1) : formatLatin(n, false) || String(n)
+    case "jamo": return tableOrDigits(n, JAMO)
+    case "circledJamo": return tableOrDigits(n, CIRCLED_JAMO)
+    // 원 라틴은 26자를 다 쓰면 처음으로 돌아간다(rhwp format_number, 27번째 Ⓐ)
+    case "circledLatinUpper": return n >= 1 ? String.fromCodePoint(0x24b6 + (n - 1) % 26) : String(n)
+    case "circledLatinLower": return n >= 1 ? String.fromCodePoint(0x24d0 + (n - 1) % 26) : String(n)
     case "hangulNum": return formatEastAsianNumber(n, HANGUL_DIGITS, HANGUL_UNITS, "영")
     case "hanjaNum": return formatEastAsianNumber(n, HANJA_DIGITS, HANJA_UNITS, "零")
+    // 표 43 의 14 원 한자 숫자(㊀)·15 갑을병·16 甲乙丙. 열 개를 다 쓰면 처음으로 돌아간다(계 다음 갑)
+    case "circledHanjaNum": return cycleTable(n, CIRCLED_HANJA_DIGITS)
+    case "gapeul": return cycleTable(n, GAPEUL_HANGUL)
+    case "gapeulHanja": return cycleTable(n, GAPEUL_HANJA)
+    case "fourSymbol": return fourSymbol(n)
     default: return String(n)
   }
+}
+
+const CIRCLED_DIGITS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+const LATIN_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const LATIN_LOWER = "abcdefghijklmnopqrstuvwxyz"
+const CIRCLED_GANADA = "㉮㉯㉰㉱㉲㉳㉴㉵㉶㉷㉸㉹㉺㉻"
+/** 가나다 차례 길이: 가~하 14자 × ㅏ·ㅓ·ㅗ·ㅜ·ㅡ·ㅣ 6모음 */
+const GANADA_CYCLE = 84
+
+/**
+ * 한/글 번호 모양(HWP 표 43·134, HWPX numFormat)의 번호 글. 글자 차례가 있는 모양은 차례를 넘으면 처음 글자로 돌아간다:
+ * ⑳ 다음 ①, Z 다음 A, ㅎ 다음 ㄱ, ㉻ 다음 ㉮, 가나다는 84번째 히 다음 가. rhwp format_number 와 같고, rhwp 시험 문서
+ * numbering·numbering-wrap 의 한/글 12.30 인쇄 PDF 가 근거다(HWP 공개 문서는 표를 넘는 번호를 정하지 않는다).
+ * 그 밖의 모양은 formatNumber. HWP5·HWPX 파서와 렌더가 이 함수 하나를 쓴다
+ */
+export function formatHwpNumber(n: number, fmt: NumFmt): string {
+  if (n >= 1) {
+    switch (fmt) {
+      case "circled": return cycleTable(n, CIRCLED_DIGITS)
+      case "latinUpper": return cycleTable(n, LATIN_UPPER)
+      case "latinLower": return cycleTable(n, LATIN_LOWER)
+      case "ganada": return hangulOrdinal((n - 1) % GANADA_CYCLE)
+      case "circledGanada": return cycleTable(n, CIRCLED_GANADA)
+      case "jamo": return cycleTable(n, JAMO)
+      case "circledJamo": return cycleTable(n, CIRCLED_JAMO)
+    }
+  }
+  return formatNumber(n, fmt)
 }
 
 // ─── ^N 형식 치환 ────────────────────────────────────
@@ -157,7 +202,7 @@ export function expandNumberingFormat(formatStr: string, counters: number[], num
       const counterVal = counters[idx] ?? 0
       const start = numbering.startNumbers[idx] ?? 1
       const num = counterVal > 0 ? start - 1 + counterVal : start
-      result += formatNumber(num, headFormatToNumFmt(numbering.numberFormats[idx] ?? 0))
+      result += formatHwpNumber(num, headFormatToNumFmt(numbering.numberFormats[idx] ?? 0))
       i += 2
       continue
     }

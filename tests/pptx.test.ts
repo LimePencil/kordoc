@@ -8,6 +8,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import JSZip from "jszip"
 import { parse, parsePptx } from "../src/index.js"
+import { parsePptxDocument } from "../src/pptx/parser.js"
 
 const NS = `xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" `
   + `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" `
@@ -133,6 +134,28 @@ describe("PPTX 파서", () => {
     assert.equal(result.blocks.find(b => b.text === "1단계 착수")?.listType, "ordered")
     assert.equal(result.blocks.find(b => b.text === "기본 개체 틀")?.type, "list")
     assert.ok(result.markdown.includes("- 장비 점검\n  - 담당 부서 확인"))
+  })
+
+  it("buAutoNum 의 번호 체계·꾸밈·시작 번호를 라벨로 살리고 같은 수준에서 번호를 잇는다", async () => {
+    const num = (text: string, type: string, extra = "", lvl = 0) =>
+      `<a:p><a:pPr${lvl ? ` lvl="${lvl}"` : ""}><a:buAutoNum type="${type}"${extra}/></a:pPr><a:r><a:rPr lang="ko-KR"/><a:t>${text}</a:t></a:r></a:p>`
+    const buffer = await createPptx([{ xml: slide(sp("body",
+      num("가방", "alphaLcParenR") + num("공책", "alphaLcParenR")
+      + para("중간 안내", { bu: "none" })
+      + num("첫째", "romanUcPeriod") + num("세부", "arabicParenBoth", "", 1) + num("둘째", "romanUcPeriod")
+      + para("다음 묶음", { bu: "none" })
+      + num("셋째 단계", "arabicPeriod", ` startAt="3"`) + num("넷째 단계", "arabicPeriod", ` startAt="3"`),
+    )) }])
+    const result = await parse(buffer)
+    assert.equal(result.success, true)
+    if (!result.success) return
+    const marker = (text: string) => result.blocks.flatMap(b => [b, ...(b.children ?? [])]).find(b => b.text === text)?.listMarker
+    assert.deepEqual(
+      ["가방", "공책", "첫째", "세부", "둘째", "셋째 단계", "넷째 단계"].map(marker),
+      ["a)", "b)", "I.", "(1)", "II.", "3.", "4."],
+    )
+    assert.ok(result.markdown.includes("a) 가방\nb) 공책"), result.markdown)
+    assert.ok(result.markdown.includes("3. 셋째 단계\n4. 넷째 단계"), result.markdown)
   })
 
   it("글상자는 문단이고, 명시한 글머리표만 목록이 된다", async () => {
@@ -264,6 +287,19 @@ describe("PPTX 파서", () => {
     assert.equal(result.blocks.find(b => b.quote)?.text, "발표자 노트:\n\n- 가\n- 나")
   })
 
+  it('show="false"인 슬라이드의 제목과 노트는 제외하고 원래 쪽 번호는 유지한다', async () => {
+    const result = await parse(await createPptx([
+      { xml: slide(sp("title", para("첫 장")), ' show="true"') },
+      { xml: slide(sp("title", para("숨긴 장")), ' show="false"'), notesXml: para("숨긴 노트") },
+      { xml: slide(sp("title", para("끝 장")), ' show="1"') },
+    ]))
+    assert.ok(result.success)
+    assert.doesNotMatch(result.markdown, /숨긴/)
+    assert.deepEqual(result.outline?.map(h => [h.text, h.pageNumber]), [["첫 장", 1], ["끝 장", 3]])
+    assert.equal(result.pageCount, 3)
+    assert.deepEqual(result.warnings?.filter(w => w.code === "HIDDEN_TEXT_FILTERED").map(w => w.page), [2])
+  })
+
   it("숨긴 슬라이드는 쪽 번호를 지키며 건너뛰고 경고한다", async () => {
     const buffer = await createPptx([
       { xml: slide(sp("title", para("공개 장"))) },
@@ -296,6 +332,33 @@ describe("PPTX 파서", () => {
     if (!noBytes.success) return
     assert.equal(noBytes.images, undefined)
     assert.ok(noBytes.markdown.includes("![image](image_001.png)"))
+  })
+
+  it("SVG 그림: a:blip 에 r:embed 가 없으면 확장의 asvg:svgBlip r:embed 로 읽고, 대신 그림(PNG)이 있으면 종전처럼 그것", async () => {
+    const SVG_EXT = `<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdSvg"/></a:ext></a:extLst>`
+    const pic = (blip: string) => `<p:pic><p:nvPicPr><p:cNvPr id="3" name="p"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>${blip}</p:blipFill><p:spPr/></p:pic>`
+    const rels = `<Relationship Id="rIdSvg" Type="${REL}/image" Target="../media/image1.svg"/><Relationship Id="rIdImg" Type="${REL}/image" Target="../media/image2.png"/>`
+    const buffer = await createPptx([
+      { xml: slide(pic(`<a:blip>${SVG_EXT}</a:blip>`)), rels },
+      { xml: slide(pic(`<a:blip r:embed="rIdImg">${SVG_EXT}</a:blip>`)), rels },
+    ], { files: { "ppt/media/image1.svg": new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>`), "ppt/media/image2.png": PNG } })
+    const result = await parse(buffer, { images: false })
+    assert.equal(result.success, true)
+    if (!result.success) return
+    assert.deepEqual(result.blocks.filter(b => b.type === "image").map(b => [b.text, b.pageNumber]), [["image_001.svg", 1], ["image_002.png", 2]])
+  })
+
+  it("svgBlip 만 있는 그림도 스크립트·이벤트 속성이 든 SVG 는 image/svg+xml 로 내지 않는다(HWPX 와 같다)", async () => {
+    const ext = (id: string) => `<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${id}"/></a:ext></a:extLst>`
+    const pic = (id: string) => `<p:pic><p:nvPicPr><p:cNvPr id="3" name="p"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip>${ext(id)}</a:blip></p:blipFill><p:spPr/></p:pic>`
+    const rels = `<Relationship Id="rIdA" Type="${REL}/image" Target="../media/a.svg"/><Relationship Id="rIdB" Type="${REL}/image" Target="../media/b.svg"/>`
+    const buffer = await createPptx([{ xml: slide(pic("rIdA") + pic("rIdB") + pic("rIdA")), rels }], { files: {
+      "ppt/media/a.svg": `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`,
+      "ppt/media/b.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>`,
+    } })
+    const r = await parsePptxDocument(buffer)
+    assert.deepEqual(r.blocks.filter(b => b.type === "image").map(b => b.text), ["image_001.bin", "image_002.svg", "image_001.bin"])
+    assert.deepEqual(r.images?.map(i => [i.filename, i.mimeType]), [["image_001.bin", "application/octet-stream"], ["image_002.svg", "image/svg+xml"]])
   })
 
   it("차트·SmartArt 는 글을 읽지 않고 경고한다", async () => {
@@ -479,7 +542,7 @@ describe("PPTX 그림 대체 텍스트(imageAlt)", () => {
     assert.ok(noBytes.markdown.includes("![image](image_001.png)\n*그림: 인지질 이중층 그림*"), noBytes.markdown)
   })
 
-  it("자동 생성 설명·경로·그림 파일 이름·프로그램이 매긴 개체 이름·사본 이름·홑자모·숫자만 있는 설명은 켜도 내지 않는다", async () => {
+  it("자동 생성 설명·경로·그림 파일 이름·프로그램이 매긴 개체 이름·사본 이름·홑자모·숫자만·문장 부호만 있는 설명은 켜도 내지 않는다", async () => {
     const result = await parsePptx(await deck(
       "실내, 사람이(가) 표시된 사진&#10;&#10;자동 생성된 설명",
       "A picture containing text&#10;&#10;Description automatically generated",
@@ -499,14 +562,21 @@ describe("PPTX 그림 대체 텍스트(imageAlt)", () => {
       "2총력 copy",
       "Untitled-2 copy2",
       "ㅁㄴ",
+      "&quot;&quot;",
+      "- · …",
     ), { imageAlt: true })
-    assert.deepEqual(altsOf(result.blocks), Array(18).fill(undefined))
+    assert.deepEqual(altsOf(result.blocks), Array(20).fill(undefined))
     assert.ok(!result.markdown.includes("*그림:"), result.markdown)
   })
 
   it("사람이 쓴 짧은 설명은 기본 이름·사본 이름과 비슷해도 낸다", async () => {
     const result = await parsePptx(await deck("그림 그리는 학생", "Copyright 2024", "광진구청 전경"), { imageAlt: true })
     assert.deepEqual(altsOf(result.blocks), ["그림 그리는 학생", "Copyright 2024", "광진구청 전경"])
+  })
+
+  it("기호로 쓴 설명(별점·화살표·이모지·저작권 표시)은 문장 부호만이 아니라 낸다", async () => {
+    const result = await parsePptx(await deck("★★★☆☆", "→", "😀", "©"), { imageAlt: true })
+    assert.deepEqual(altsOf(result.blocks), ["★★★☆☆", "→", "😀", "©"])
   })
 
   it("설명 안 마크다운 표지·$ 는 글자로 둔다", async () => {
@@ -655,5 +725,100 @@ describe("PPTX 읽는 순서(pptxOrder: \"position\", 슬라이드 위 위치)",
     assert.equal(got.length, N * G)
     assert.deepEqual(got.slice(0, N), stored(0).reverse(), "첫 그룹은 위치대로")
     assert.deepEqual(got.slice(-N), stored(G - 1), "예산이 다한 뒤 그룹은 저장 순서")
+  })
+})
+
+describe("PPTX 글머리표 물려받기(도형 a:lstStyle → 레이아웃 → 마스터 개체 틀 → 마스터 p:bodyStyle)", () => {
+  const S = `xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${REL}"`
+  const tree = (shapes: string) => `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapes}</p:spTree></p:cSld>`
+  const rels = (x: string) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${x}</Relationships>`
+  /** 수준별 글머리: "none" | "char" | 번호 체계 이름(arabicPeriod 등) */
+  const bu = (b: string) => b === "none" ? "<a:buNone/>" : b === "char" ? `<a:buChar char="•"/>` : `<a:buAutoNum type="${b}"/>`
+  const levels = (tag: string, list: string[]) => `<${tag}>${list.map((b, i) => `<a:lvl${i + 1}pPr>${bu(b)}</a:lvl${i + 1}pPr>`).join("")}</${tag}>`
+  /** 개체 틀 도형: lst 가 있으면 txBody 에 a:lstStyle */
+  const phShape = (ph: string, paras = "", lst?: string[]) => `<p:sp><p:nvSpPr><p:cNvPr id="3" name="ph"/><p:cNvSpPr/><p:nvPr>${ph}</p:nvPr></p:nvSpPr><p:spPr/>`
+    + `<p:txBody><a:bodyPr/>${lst ? levels("a:lstStyle", lst) : ""}${paras}</p:txBody></p:sp>`
+  /** 글머리를 적지 않은 문단(a:pPr 에 lvl 만) */
+  const plain = (text: string, lvl = 0) => para(text, { lvl })
+  /** 레이아웃 1개·마스터 1개를 쓰는 슬라이드 */
+  const deck = (shapes: string, o: { layout?: string; master?: string; bodyStyle?: string[] }) => createPptx(
+    [{ xml: slide(shapes), rels: `<Relationship Id="rIdL" Type="${REL}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>` }],
+    { files: {
+      "ppt/slideLayouts/slideLayout1.xml": `<p:sldLayout ${S}>${tree(o.layout ?? "")}</p:sldLayout>`,
+      "ppt/slideLayouts/_rels/slideLayout1.xml.rels": rels(`<Relationship Id="rId1" Type="${REL}/slideMaster" Target="../slideMasters/slideMaster1.xml"/>`),
+      "ppt/slideMasters/slideMaster1.xml": `<p:sldMaster ${S}>${tree(o.master ?? "")}`
+        + `<p:txStyles><p:titleStyle><a:lvl1pPr><a:buNone/></a:lvl1pPr></p:titleStyle>${o.bodyStyle ? levels("p:bodyStyle", o.bodyStyle) : ""}<p:otherStyle/></p:txStyles></p:sldMaster>`,
+    } },
+  )
+  const read = async (buf: ArrayBuffer) => {
+    const r = await parse(buf)
+    assert.ok(r.success)
+    if (!r.success) throw new Error("parse 실패")
+    const all = r.blocks.flatMap(b => [b, ...(b.children ?? [])])
+    const kind = (text: string) => {
+      const b = all.find(x => x.text === text)
+      return !b ? "없음" : b.type === "list" ? (b.listType === "ordered" ? `번호 ${b.listMarker ?? ""}`.trim() : "글머리") : b.type
+    }
+    return { r, kind }
+  }
+
+  it("마스터 p:bodyStyle 이 1수준 buNone 이면 본문 개체 틀 문단은 목록이 아니라 문단, 2수준 buChar 는 목록", async () => {
+    const { kind, r } = await read(await deck(
+      phShape(`<p:ph type="body" idx="1"/>`, plain("개요 문장") + plain("세부 항목", 1)),
+      { bodyStyle: ["none", "char"] },
+    ))
+    assert.equal(kind("개요 문장"), "paragraph", r.markdown)
+    assert.equal(kind("세부 항목"), "글머리", r.markdown)
+  })
+
+  it("레이아웃 개체 틀(idx 로 찾음)의 a:lstStyle 이 마스터 p:bodyStyle 을 덮는다: 번호 체계까지", async () => {
+    const { kind, r } = await read(await deck(
+      phShape(`<p:ph idx="1"/>`, plain("첫째 안건") + plain("둘째 안건")),
+      { layout: phShape(`<p:ph type="body" idx="1"/>`, "", ["alphaLcParenR"]), bodyStyle: ["none"] },
+    ))
+    assert.equal(kind("첫째 안건"), "번호 a)", r.markdown)
+    assert.equal(kind("둘째 안건"), "번호 b)", r.markdown)
+  })
+
+  it("마스터 개체 틀의 a:lstStyle 은 레이아웃에 없을 때 쓰고, 도형 자신의 a:lstStyle 이 그 모두를 덮는다", async () => {
+    const master = phShape(`<p:ph type="body" idx="1"/>`, "", ["none"])
+    const fromMaster = await read(await deck(phShape(`<p:ph type="body" idx="1"/>`, plain("마스터 따름")), { master, bodyStyle: ["char"] }))
+    assert.equal(fromMaster.kind("마스터 따름"), "paragraph", fromMaster.r.markdown)
+    const own = await read(await deck(phShape(`<p:ph type="body" idx="1"/>`, plain("도형 따름"), ["char"]), { master, bodyStyle: ["none"] }))
+    assert.equal(own.kind("도형 따름"), "글머리", own.r.markdown)
+  })
+
+  it("문단에 직접 적은 글머리표가 언제나 먼저다", async () => {
+    const { kind, r } = await read(await deck(
+      phShape(`<p:ph type="body" idx="1"/>`, para("직접 끔", { bu: "none" }) + para("직접 켬", { bu: "char" }), ["arabicPeriod"]),
+      { bodyStyle: ["none"] },
+    ))
+    assert.equal(kind("직접 끔"), "paragraph", r.markdown)
+    assert.equal(kind("직접 켬"), "글머리", r.markdown)
+  })
+
+  it("부제 개체 틀도 같은 사슬을 따른다: 레이아웃이 buNone 이면 문단, 레이아웃이 비워 두면 마스터 본문 글머리", async () => {
+    const off = await read(await deck(phShape(`<p:ph type="subTitle" idx="1"/>`, plain("부제 문장")),
+      { layout: phShape(`<p:ph type="subTitle" idx="1"/>`, "", ["none"]), bodyStyle: ["char"] }))
+    assert.equal(off.kind("부제 문장"), "paragraph", off.r.markdown)
+    const on = await read(await deck(phShape(`<p:ph type="subTitle" idx="1"/>`, plain("부제 문장")), { bodyStyle: ["char"] }))
+    assert.equal(on.kind("부제 문장"), "글머리", on.r.markdown)
+  })
+
+  it("글상자는 자기 a:lstStyle 에 적은 글머리만 따르고 마스터 본문 글머리는 물려받지 않는다", async () => {
+    const box = (text: string, lst?: string[]) => `<p:sp><p:nvSpPr><p:cNvPr id="5" name="t"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/>`
+      + `<p:txBody><a:bodyPr/>${lst ? levels("a:lstStyle", lst) : ""}${plain(text)}</p:txBody></p:sp>`
+    const { kind, r } = await read(await deck(box("그냥 글상자") + box("글머리 글상자", ["char"]), { bodyStyle: ["char"] }))
+    assert.equal(kind("그냥 글상자"), "paragraph", r.markdown)
+    assert.equal(kind("글머리 글상자"), "글머리", r.markdown)
+  })
+
+  it("레이아웃·마스터에 글머리 정보가 없으면 종전과 같다: 본문 개체 틀은 글머리, 부제는 문단", async () => {
+    const { kind, r } = await read(await deck(
+      phShape(`<p:ph type="body" idx="1"/>`, plain("본문 문장")) + phShape(`<p:ph type="subTitle" idx="2"/>`, plain("부제 문장")),
+      {},
+    ))
+    assert.equal(kind("본문 문장"), "글머리", r.markdown)
+    assert.equal(kind("부제 문장"), "paragraph", r.markdown)
   })
 })
