@@ -1,3 +1,5 @@
+import { darkDiagonal } from "./watermark-gray.js"
+
 const PALE_TONE = 225
 const MIN_TINT_SHARE = 0.01
 
@@ -5,7 +7,7 @@ type CopyPixels = (source: Uint8Array) => Uint8Array
 const copyPixels: CopyPixels = source => new Uint8Array(source)
 
 /**
- * 스캔에 합성된 연한 글씨를 OCR 입력이나 별도 출력용 사본에서 완화한다.
+ * 스캔에 합성된 워터마크를 OCR 입력이나 별도 출력용 사본에서 완화한다.
  * OCR 전에 쪽 전체를 이진화하면 가는 획과 소수점까지 손상된다. 작은 격자에서 비슷한
  * 밝기의 넓은 획을 찾고 그 주변만 보정한다. 원본은 수정하지 않는다.
  */
@@ -40,7 +42,9 @@ export class WatermarkFilter {
     }
     const minWhite = width * height * 0.62
     const { tones, colors, solid, count, white, paleTiles, tints } = sampleTiles(data, width, step, cols, n, minWhite)
-    if (white < minWhite || count < 24) return data
+    if (white < minWhite) return data
+    // 짙은 회색 문구를 밝히면 내장 OCR이 맞게 읽은 글자도 달라져 그 경로는 원본을 유지한다.
+    if (count < 24) return builtin || large ? data : darkDiagonal(data, width, height, step, copy)
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
     const shadeLimit = n * 0.14
@@ -169,7 +173,7 @@ export class WatermarkFilter {
         }
       }
     }
-    return result ?? data
+    return result ?? (builtin ? data : darkDiagonal(data, width, height, step, copy))
   }
 }
 

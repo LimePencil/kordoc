@@ -100,6 +100,81 @@ describe("pageImages: watermark-reduced", () => {
   })
 })
 
+describe("어두운 사선 워터마크", () => {
+  // 3×5 글꼴로 DRAFT COPY를 찍어 외부 글꼴 없이 서로 다른 획과 간격을 만든다.
+  const glyphs = [
+    [6, 5, 5, 5, 6], [6, 5, 6, 5, 5], [2, 5, 7, 5, 5], [7, 4, 6, 4, 4], [7, 2, 2, 2, 2],
+    [3, 4, 4, 4, 3], [2, 5, 5, 5, 2], [6, 5, 6, 4, 4], [5, 5, 2, 2, 2],
+  ]
+  function scan(shape: "letters" | "line" | "rails" | "triple" | "hatch" | "plain",
+                dir = 1, ink: "text" | "dense" | "isolated" | "rules" | "none" = "text") {
+    const data = new Uint8Array(side * side * 4).fill(255)
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+      const u = x - 300 + dir * (y - 300), v = x - 300 - dir * (y - 300)
+      if (u < -450 || u >= 450 || Math.abs(v) > 44) continue
+      const glyph = glyphs[Math.floor((u + 450) / 100)], mask = 4 >> Math.floor((u + 450) % 100 / 25)
+      const d = Math.abs(v)
+      const stroke = shape === "letters" ? d < 40 && (glyph[Math.floor((v + 40) / 16)] & mask) !== 0 :
+        shape === "hatch" ? Math.abs((u + 640) % 64 - 32) < 9 :
+        shape === "line" ? d < 12 :
+        shape === "rails" ? d >= 24 && d <= 36 :
+        shape === "triple" && (d <= 5 || d >= 28 && d <= 40)
+      if (stroke) data.set([127, 127, 127], pos(x, y))
+    }
+    if (ink !== "none") for (let y = 112; y < 496; y += 24) {
+      for (let x = 24; x < 576; x++) {
+        // 짧은 줄 사이에 한 줄만 사선 양쪽으로 길게 뻗는다.
+        if (ink === "isolated" && y !== 304 && x >= 200) continue
+        if (ink === "rules" || x % (ink === "dense" ? 13 : 26) < 8) data.set([24, 24, 24], pos(x, y))
+      }
+    }
+    return data
+  }
+
+  it("양쪽 기울기에서 긴 문구만 약하게 하고 원본과 교차한 본문은 보존한다", () => {
+    const clean = scan("plain")
+    for (const dir of [1, -1]) for (const mode of ["provider", "export"] as const) {
+      const data = scan("letters", dir)
+      const out = new WatermarkFilter().apply(data, side, side, mode)
+      assert.deepEqual(data, scan("letters", dir))
+      let before = 0, after = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] === clean[i]) assert.equal(out[i], data[i])
+        before += Math.abs(clean[i] - data[i])
+        after += Math.abs(clean[i] - out[i])
+      }
+      assert.ok(after < before / 4, `${mode}: ${before} → ${after}`)
+    }
+  })
+
+  it("원래 읽던 글자가 달라질 수 있는 내장 OCR은 짙은 사선에 손대지 않는다", () => {
+    for (const dir of [1, -1]) for (const ink of ["text", "dense", "isolated"] as const) {
+      const data = scan("letters", dir, ink)
+      assert.ok(new WatermarkFilter().apply(data, side, side, "export") !== data)
+      assert.ok(new WatermarkFilter().apply(data, side, side, "builtin") === data)
+    }
+  })
+
+  it("유색 글자 옆의 회색 윤곽은 채널 순서에 상관없이 보존한다", () => {
+    for (const ink of [[235, 15, 32], [32, 15, 235]]) {
+      const data = scan("letters")
+      data.set(ink, pos(293, 294))
+      data.set([190, 190, 190], pos(294, 294))
+      const out = new WatermarkFilter().apply(data, side, side, "export")
+      assert.equal(out[pos(294, 294)], 190)
+    }
+  })
+
+  it("본문 없이 괘선만 겹친 문구와 단선·평행선·빗금은 보존한다", () => {
+    for (const data of [
+      scan("letters", 1, "none"), scan("letters", 1, "rules"),
+      scan("line"), scan("rails"), scan("triple", -1), scan("hatch"),
+    ]) {
+      assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data)
+    }
+  })
+})
+
 describe("스캔 워터마크 전처리", () => {
   it("옵션을 켰을 때만 활성화하고 잘못된 값은 거부한다", () => {
     assert.equal(builtinOcrConfig({ ocr: true }).watermark, undefined)
