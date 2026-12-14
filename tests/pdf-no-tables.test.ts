@@ -200,6 +200,32 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     assert.ok(!doc.isImageBased)
   })
 
+  it("표지의 기관명과 날짜 사이에 놓인 제목은 쪽 가운데라도 그대로 둔다", async () => {
+    const cover = "BT /F1 12 Tf 50 750 Td (Department of sales) Tj ET\nBT /F1 12 Tf 470 120 Td (June 2026) Tj ET\n"
+    const title = untagged("SALES", "0.707 0.707 -0.707 0.707 225 330", 56)
+    assert.deepEqual((await read(cover + title, form)).blocks, (await read(cover + title.replace("/Fade gs", "0 g"), form)).blocks)
+  })
+
+  it("두 막대의 값에 윗변이 닿는 대각선 차트 제목은 그대로 둔다", async () => {
+    const chart = "60 600 m 60 188 l 550 188 l S\n" +
+      "q 0.65 g 198 188 25 200 re f 229 188 25 228 re f Q\n" +
+      "BT /F1 10 Tf 195 395 Td (USD 120) Tj ET\nBT /F1 10 Tf 226 423 Td (USD 145) Tj ET\n"
+    const title = untagged("SALES", "0.707 0.707 -0.707 0.707 225 330", 56)
+    const years = "BT /F1 12 Tf 200 160 Td (2022) Tj ET\nBT /F1 12 Tf 232 160 Td (2023) Tj ET\n"
+    for (const prefix of [chart, chart + years, chart + years + "BT /F1 12 Tf 225 650 Td (Annual sales) Tj ET\n"]) {
+      const opaque = await read(prefix + title.replace("/Fade gs", "0 g"), form)
+      assert.deepEqual((await read(prefix + title, form)).blocks, opaque.blocks)
+    }
+  })
+
+  it("표시 문구의 위쪽이 두 본문 줄을 덮는 경우에도 순서를 지킨다", async () => {
+    const prose = "BT /F1 10 Tf 195 395 Td (Current month 12000 USD) Tj ET\nBT /F1 10 Tf 226 423 Td (Invoiced items 145) Tj ET\n"
+    const mark = untagged("DRAFT", "0.707 0.707 -0.707 0.707 225 330", 56)
+    const doc = await read(prose + mark, form)
+    assert.equal(doc.blocks[0].text, "DRAFT")
+    assert.deepEqual(doc.blocks.slice(1), (await read(prose)).blocks)
+  })
+
   it("표 가운데 빈칸만 가로지른 문구도 채우기가 흐릴 때만 분리한다", async () => {
     const grid = [225, 300, 395, 510, 585].map(y => `65 ${y} m 545 ${y} l S\n`).join("") +
       [65, 175, 395, 545].map(x => `${x} 225 m ${x} 585 l S\n`).join("")

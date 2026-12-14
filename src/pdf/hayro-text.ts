@@ -182,8 +182,10 @@ const PJ = 16
 function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[]): boolean {
   const [a, b, c, d, x, y] = mark.transform
   const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
+  const centered = Math.hypot(x + endX - view[0] - view[2], y + endY - view[1] - view[3]) <= 2 * mark.height
+  const lo = Math.min(y, endY), hi = Math.max(y, endY)
   const rows = new Map<number, number>()
-  let bottom = Infinity, top = -Infinity
+  let near = false, bottom = Infinity, top = -Infinity
   let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
   for (const it of items) {
     if (it.watermark) return false
@@ -192,8 +194,15 @@ function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[]): b
     if (it.width >= 2 * it.height) {
       x1 = Math.min(x1, u); y1 = Math.min(y1, v)
       x2 = Math.max(x2, u + it.width); y2 = Math.max(y2, v + it.height)
+      if (v >= lo - mark.height && v <= hi + mark.height) near = true
+      // 중앙 문구의 윗변이 기준선 중점과 같은 x에 걸친 본문 글을 가로지르면 그 줄도 센다.
+      const mid = v + it.height / 2 - d, upper = x + c + (mid - y) * a / b
+      const centerX = (x + endX) / 2
+      if (centered && mid >= lo && mid <= hi && u <= upper && upper <= u + it.width && u <= centerX && centerX <= u + it.width) {
+        bottom = Math.min(bottom, v); top = Math.max(top, v)
+      }
     }
-    if (v < Math.min(y, endY) || v > Math.max(y, endY)) continue
+    if (v < lo || v > hi) continue
     const cut = x + (v - y) * a / b, row = Math.round(v)
     const sides = (rows.get(row) ?? 0) | (u <= cut ? 1 : 0) | (u + it.width >= cut ? 2 : 0)
     rows.set(row, sides)
@@ -201,7 +210,7 @@ function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[]): b
   }
   if (top - bottom > 3) return true
   // 빈칸에 걸쳐 글줄이 없을 때는 쪽 중심에서 1em 안이고, 돌린 문구 전체가 본문 범위 안이어야 한다. 짧은 눈금은 범위에서 뺀다.
-  return Math.hypot(x + endX - view[0] - view[2], y + endY - view[1] - view[3]) <= 2 * mark.height &&
+  return near && centered &&
     x1 <= Math.min(x, endX) + Math.min(0, c) && x2 >= Math.max(x, endX) + Math.max(0, c) &&
     y1 <= Math.min(y, endY) + Math.min(0, d) && y2 >= Math.max(y, endY) + Math.max(0, d)
 }
