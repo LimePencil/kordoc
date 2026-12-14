@@ -323,9 +323,11 @@ await parse("인쇄 스캔.pdf", { ocr: true, ocrRec: "printed" })              
   닿은 뒤의 페이지는 빼고 `SKIPPED_IMAGE` 로 경고합니다 — PDF 는 OCR 한 페이지를 먼저 담습니다. 이미지 입력은 같은 페이지가 `images` 에도 실리므로 응답이 크면 `images: false` 를 함께 줍니다.
 - OCR 없이 워터마크를 완화한 쪽 그림이 필요하면 `parse(buffer, { ocr: false, pageImages: "watermark-reduced" })`를 씁니다.
   CLI에서는 `kordoc scan.pdf --ocr-mode off --page-images watermark-reduced --format json`을 실행합니다.
-  텍스트층은 그대로 읽고 이미지에만 있는 글자는 인식하지 않습니다. 쪽마다 독립적으로 처리하므로 같은 쪽을 따로 골라도 결과가 같습니다.
-  연한 도안도 바뀔 수 있습니다. 원본 그림은 `images`에 보존하고 크기나 배경 조건이 맞지 않으면 보정하지 않은 PNG를 냅니다.
-  OCR 입력도 보정하려면 `ocr: true, ocrWatermark: true`를 함께 지정합니다.
+  PDF의 텍스트층에서 워터마크로 판정한 문구는 표와 본문에서 분리해 독립 문단으로 남깁니다. 이미지에만 있는 글자는 읽지 않으므로 스캔에는 `NEEDS_OCR` 경고가 남을 수 있습니다.
+  쪽 그림은 앞쪽에 같은 무늬가 있는지와 관계없이 한 쪽씩 처리합니다. 조건이 맞지 않으면 보정하지 않은 PNG를 냅니다. 연한 도안도 바뀔 수 있으니 원본 파일을 보관하세요.
+- OCR로 본문을 읽을 때는 `parse(buffer, { ocr: true, ocrWatermark: true })` 또는 `kordoc scan.pdf --ocr-mode on --ocr-watermark`를 씁니다.
+  `ocrWatermark`만 켜면 OCR이 시작되지는 않습니다. OCR 입력과 내보낸 그림을 모두 보정하려면 `pageImages: "watermark-reduced"`도 지정합니다.
+  `pageImages: "png"`는 OCR의 워터마크 보정을 반영하지 않습니다. [스캔 검증 결과와 한계](ocr-watermark-validation.md)를 참고하세요.
 - 로컬 모델 파일은 절대 경로 + SHA-256 이 필수이며, 엔진이 바이트를 읽어 대조한 뒤 그 바이트로 엽니다. rec 출력 클래스 수가 사전 + 2 가 아니면 거부합니다.
   내장 모델(`"server"`·`"handwriting"` 포함)은 `~/.cache/kordoc/models/ppocr/` 에 받고, `KORDOC_OFFLINE` 이면 받지 않습니다. 자동 OCR(`ocr` 미지정)은 고른 모델 파일이 있을 때만 돕니다.
 - `ocrRec: "handwriting"` 은 PP-OCRv5 korean rec 를 손글씨·공문서 데이터로 추가 학습한 공개 모델([korean-handwriting-rec](https://github.com/VerifiedIdiot/korean-handwriting-rec), Apache-2.0)입니다.

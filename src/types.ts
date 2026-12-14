@@ -259,7 +259,7 @@ export interface ParseOptions {
   ocr?: boolean | "force" | OcrProvider
   /** 실험적 스캔 전처리(기본 끔). 전체 쪽 OCR 입력의 연한 워터마크를 약하게 한다.
    *  내장 OCR은 보정한 쪽의 글머리 기호를 원본에서 확인하고 ocrLines의 같은 행을 왼쪽부터 정렬한다.
-   *  원본 이미지·표 괘선·pageImages 는 보존한다. 외부 제공자에게도 보정한 경우 PNG 를 준다. */
+   *  원본 이미지·표 괘선과 일반 쪽 그림은 유지한다. 외부 OCR에는 보정한 경우 PNG를 준다. */
   ocrWatermark?: boolean
   /** 내장 OCR 이 인식한 줄을 결과 `ocrLines` 로 낸다 (PDF·이미지 입력, 기본 끔 — 끄면 산출 불변).
    *  `true`: 블록을 만드는 데 쓴 줄. `"all"`: 거기에 저신뢰(conf < 0.5)로 버린 줄도 `dropped: true` 로 함께.
@@ -568,7 +568,7 @@ export interface ParseSuccess extends ParseResultBase {
   qualitySummary?: DocumentQualitySummary
   /** 내장 OCR 이 읽은 쪽별 글줄 — `ocrLines` 옵션을 켠 PDF·이미지 입력에서만(OCR 을 돌린 쪽이 없으면 빈 배열). 쪽 번호 순 */
   ocrLines?: OcrPageLines[]
-  /** OCR 경로가 읽은 페이지 래스터 — `pageImages` 옵션을 켠 PDF·이미지 입력에서만. 쪽 번호 순 */
+  /** PDF·이미지에서 내보낸 쪽 그림. `pageImages`를 켜면 OCR 사용 여부와 관계없이 쪽 번호 순으로 담는다 */
   pageImages?: PageImage[]
   /** 문서의 메모(한글 "메모 넣기"). 메모가 있는 HWPX·HWP5·DOCX(메모)·XLSX(칸 메모)·ODT(office:annotation)·PPTX(슬라이드 메모) 문서에서만, 문서 순서 (#180). 본문 마크다운에는 섞지 않는다
    *  (`memos` 옵션을 켜면 끝에 모아 낸다) */
