@@ -310,18 +310,22 @@ export class OcrEngine {
     })
 
     // 워터마크 보정 뒤 촘촘한 글줄이 긴 상자 하나씩으로 이어지면 위아래 줄까지 물어 빈 글로 읽힌다.
-    // 나란히 실패한 줄의 가운데 2/3만 다시 읽는다. 같은 자리에 다른 검출이 있으면 중복을 피한다.
+    // 이웃 줄도 비었거나 확실히 읽힌 경우에만 빈 줄의 가운데를 다시 읽는다. 같은 자리에 다른 검출이 있으면 중복을 피한다.
     if (tuning.postprocess && tuning.retryWatermarkRows && jobs.length <= DET_MAX_BOXES) {
-      const empty = jobs.filter(j => !j.keep && !j.footer && j.join === undefined && j.rot === 0 &&
-        j.box.h >= 12 && j.box.w >= j.box.h * 5 && !best.get(j.group)?.text.trim())
+      const wide = jobs.filter(j => !j.keep && !j.footer && j.join === undefined && j.rot === 0 &&
+        j.box.h >= 12 && j.box.w >= j.box.h * 5)
+      const empty = wide.filter(j => !best.get(j.group)?.text.trim())
       // 빈 검출이 많은 쪽은 겹침 검사 전에 건너뛴다. 추가 crop은 최대 16×3200×48 RGB.
       const narrow = empty.length > 16 ? [] : empty.flatMap(job => {
         const b = job.box
         const gap = (o: Box) => Math.abs(b.y + b.h / 2 - (o.y + o.h / 2))
         const shared = (o: Box) => Math.min(b.x + b.w, o.x + o.w) - Math.max(b.x, o.x)
         if (jobs.some(j => j.group !== job.group && shared(j.box) > 0 && gap(j.box) < Math.max(b.h, j.box.h) / 3)) return []
-        if (!empty.some(({ box: o }) => o !== b && shared(o) >= Math.max(b.w, o.w) / 2 && gap(o) <= Math.min(b.h, o.h) * 2 / 3)) return []
-        const pad = Math.round(b.h / 6)
+        const adjacent = ({ box: o }: LineJob) => o !== b && shared(o) >= Math.max(b.w, o.w) / 2 && gap(o) <= Math.min(b.h, o.h) * 2 / 3
+        // 둘 다 비었으면 자기 높이의 2/3, 잘 읽힌 이웃이 기준이면 더 낮은 쪽의 2/3만 남긴다.
+        const anchor = empty.some(adjacent) ? job : wide.find(j => adjacent(j) && (best.get(j.group)?.confidence ?? 0) >= RETRY_SCORE)
+        if (!anchor) return []
+        const pad = Math.round(b.h / 2 - Math.min(b.h, anchor.box.h) / 3)
         return [{ ...job, box: { ...b, y: b.y + pad, h: b.h - pad * 2 } }]
       })
       const reads = narrow.length ? await this.recognizeJobs(rgba, width, narrow, tuning.recBatch, tuning.lineCandidates, tuning.chars) : []
