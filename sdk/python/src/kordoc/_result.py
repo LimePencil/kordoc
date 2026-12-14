@@ -203,7 +203,7 @@ class ParseResult:
 
     @property
     def page_images(self) -> list[PageImage]:
-        """OCR 경로가 읽은 페이지 래스터(``page_images=True``·``"png"``·``"webp"``, PDF·이미지 입력). 쪽 번호 순, 옵션을 안 줬으면 빈 목록."""
+        """OCR 경로가 읽은 페이지 래스터(``page_images=True``·``"png"``·``"webp"``·``"watermark-reduced"``, PDF·이미지 입력). 쪽 번호 순, 옵션을 안 줬으면 빈 목록."""
         return [PageImage(p["pageNumber"], p["width"], p["height"], Image(p, self.assets_dir)) for p in self.raw.get("pageImages") or []]
 
     @property

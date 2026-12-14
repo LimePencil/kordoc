@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { parse } from "../src/index.js"
+import { parse, type ParseOptions } from "../src/index.js"
+import { PageImageSink } from "../src/ocr/page-images.js"
 import { cliOcrEngineOptions } from "../src/cli/convert.js"
 import { builtinOcrConfig } from "../src/ocr/pdf-ocr.js"
 import { validateOcrOptions } from "../src/ocr/options.js"
@@ -20,6 +21,67 @@ function sheet(tint = [196, 196, 196], length = 200) {
   data.set([32, 32, 32], pos(200, 252))
   return data
 }
+
+async function scanFixture(pdf: boolean) {
+  const sharp = await import("sharp").then(m => m.default).catch(() => null)
+  if (!sharp || (pdf && !await import("@hyzyla/pdfium").catch(() => null))) return
+  const img = sharp(sheet(), { raw: { width: side, height: side, channels: 4 } })
+  const buf = pdf ? imagePdf(await img.jpeg({ quality: 98 }).toBuffer(), side / 2, side / 2) : await img.png().toBuffer()
+  return { sharp, buf }
+}
+
+describe("pageImages: watermark-reduced", () => {
+  for (const pdf of [false, true]) it(`${pdf ? "스캔 PDF" : "PNG"}에서 OCR 여부와 무관하게 내보내는 쪽 그림만 밝힌다`, async t => {
+    const fixture = await scanFixture(pdf)
+    if (!fixture) return t.skip("optional dependencies")
+    const { sharp, buf } = fixture
+    const input = Uint8Array.from(buf).buffer
+    for (const mode of ["off", "provider", "filtered"]) {
+      const seen: Uint8Array[] = []
+      const options: ParseOptions = {
+        ocr: mode === "off" ? false : async bytes => { seen.push(bytes.slice()); return "본문" },
+        ocrWatermark: mode === "filtered", ocrLines: true,
+      }
+      const raw = await parse(input, { ...options, pageImages: true })
+      const reduced = await parse(input, { ...options, pageImages: "watermark-reduced" })
+      assert.ok(raw.success, raw.error)
+      assert.ok(reduced.success, reduced.error)
+      const { pageImages: originals, ...before } = raw
+      const { pageImages: pages, ...after } = reduced
+      assert.deepEqual(after, before)
+      assert.deepEqual(Buffer.from(input), buf)
+      if (mode === "off") {
+        assert.deepEqual(reduced.ocrLines, [])
+        if (pdf) assert.ok(reduced.warnings?.some(w => w.code === "NEEDS_OCR"))
+      } else {
+        assert.equal(seen.length, 2)
+        assert.deepEqual(seen[1], seen[0])
+      }
+      assert.ok(originals?.length === 1 && pages?.length === 1)
+      const page = pages[0]
+      assert.deepEqual(page, { ...originals[0], data: page.data })
+      assert.equal((await sharp(page.data).metadata()).format, "png")
+      const at = (x: number, y: number) => (Math.round(y * page.height / side) * page.width + Math.round(x * page.width / side)) * 4
+      const src = await sharp(originals[0].data).ensureAlpha().raw().toBuffer()
+      const out = await sharp(page.data).ensureAlpha().raw().toBuffer()
+      assert.ok(src[at(250, 205)] < 210 && out[at(250, 205)] > 240)
+      assert.ok(src[at(200, 255)] < 100 && src[at(200, 252)] < 100)
+      for (let i = 0; i < src.length; i += 4) if (src[i] < 100) assert.equal(out[i], src[i])
+    }
+  })
+
+  it("쪽 순서와 재시도에 상관없이 작은 회색 획과 원본을 보존한다", async () => {
+    const raster = { data: sheet([195, 195, 195], 22), width: side, height: side }
+    const png = new PageImageSink("png")
+    const original = await png.encode(1, raster)
+    const sink = new PageImageSink("watermark-reduced")
+    for (const page of [2, 1, 1]) assert.deepEqual((await sink.encode(page, raster)).data, original.data)
+    const marked = { ...raster, data: sheet() }
+    const raw = await png.encode(3, marked)
+    assert.notDeepEqual((await sink.encode(3, marked)).data, raw.data)
+    assert.deepEqual(marked.data, sheet())
+  })
+})
 
 describe("스캔 워터마크 전처리", () => {
   it("옵션을 켰을 때만 활성화하고 잘못된 값은 거부한다", () => {
@@ -146,10 +208,9 @@ describe("스캔 워터마크 전처리", () => {
   })
 
   for (const pdf of [false, true]) it(`${pdf ? "스캔 PDF" : "PNG"}: 외부 제공자에만 보정본을 넘기고 pageImages는 유지한다`, async t => {
-    const sharp = await import("sharp").then(m => m.default).catch(() => null)
-    if (!sharp || (pdf && !await import("@hyzyla/pdfium").catch(() => null))) return t.skip("optional dependencies")
-    const img = sharp(sheet(), { raw: { width: side, height: side, channels: 4 } })
-    const buf = pdf ? imagePdf(await img.jpeg({ quality: 98 }).toBuffer(), side / 2, side / 2) : await img.png().toBuffer()
+    const fixture = await scanFixture(pdf)
+    if (!fixture) return t.skip("optional dependencies")
+    const { sharp, buf } = fixture
     const images: Uint8Array[] = [], rasters: Uint8Array[] = []
     for (const ocrWatermark of [false, true]) {
       const r = await parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length) as ArrayBuffer, {

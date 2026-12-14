@@ -9,6 +9,7 @@ import { encodePng } from "../image/transcode.js"
 import { loadWebpEncoder, type WebpEncoder } from "../image/webp.js"
 import { KordocError } from "../utils.js"
 import { validateOcrOptions } from "./options.js"
+import { WatermarkFilter } from "./watermark.js"
 
 /** 인코딩한 바이트 합계 상한 — 이미지 입력의 페이지 이미지(index.ts MAX_PAGE_IMAGE_BYTES)와 같은 128MB */
 const MAX_BYTES = 128 * 1024 * 1024
@@ -63,7 +64,10 @@ export class PageImageSink {
   /** 래스터 → 페이지 이미지 (담지는 않는다) */
   async encode(pageNumber: number, { data, width, height }: PageRaster): Promise<PageImage> {
     let webp: Uint8Array | undefined
-    if (this.format === "webp") {
+    if (this.format === "watermark-reduced") {
+      // 선택한 쪽과 처리 순서에 따라 결과가 달라지지 않도록 앞쪽의 반복 근거를 쓰지 않는다.
+      data = new WatermarkFilter().apply(data, width, height, "provider")
+    } else if (this.format === "webp") {
       if (this.webp === undefined) this.webp = await loadWebpEncoder()
       if (this.webp && width <= WEBP_MAX_DIM && height <= WEBP_MAX_DIM) webp = await this.webp(data, width, height).catch(() => undefined)
     }

@@ -24,6 +24,7 @@
     { "id": 7, "cmd": "parse", "file": "/abs/scan.pdf", "options": { "pageImages": "webp" }, "transport": { "images": "files", "assetsDir": "/abs/assets" } },
     { "id": 8, "cmd": "parse", "file": "/abs/scan.pdf", "options": { "ocr": true, "ocrLines": "all", "ocrLineCandidates": 3 } },
     { "id": 9, "cmd": "parse", "file": "/abs/scan.pdf", "options": { "ocr": true, "ocrLines": "all", "ocrChars": 2 } },
+    { "id": 10, "cmd": "parse", "file": "/abs/scan.pdf", "options": { "ocr": false, "pageImages": "watermark-reduced" } },
     { "cmd": "quit" }
   ],
   "responses": [

@@ -117,7 +117,7 @@ public final class ParseOptions {
         public Builder ocrChars(int n) { wire.put("ocrChars", n); return this; }
         /** true: OCR 경로가 읽은 페이지를 PNG 로 결과 pageImages 에 ({@link ParseResult#pageImages()}) */
         public Builder pageImages(boolean v) { return put("pageImages", v); }
-        /** 페이지 이미지 포맷: "png" | "webp"(무손실) */
+        /** "png"·"webp"(무손실) 또는 "watermark-reduced"(연한 워터마크를 완화한 PNG). OCR 을 꺼도 쓸 수 있다. */
         public Builder pageImages(String format) { wire.put("pageImages", format); return this; }
         /** OCR 글줄 검출 모델: "mobile"(기본) | "server"(~88MB, 첫 사용 시 다운로드) */
         public Builder ocrDet(String model) { wire.put("ocrDet", model); return this; }

@@ -271,10 +271,11 @@ export interface ParseOptions {
   /** `ocrLines` 의 연장 — 줄마다 글자별 신뢰도·상자를 `chars` 로 낸다 (기본 끔 — 끄면 출력 불변). `true`: 글자만.
    *  1~5 정수: 글자마다 인식 모델이 다음으로 본 글자(대안)를 이 개수까지 함께. `ocrLines` 와 함께 쓴다 */
   ocrChars?: boolean | number
-  /** 기존 OCR 경로가 읽은 페이지를 그대로 결과 `pageImages` 로 낸다 (PDF·이미지 입력, 기본 false — 끄면 출력 불변, `ocr: false` 여도 낸다).
+  /** PDF·이미지 입력의 페이지 래스터를 결과 `pageImages` 로 낸다 (기본 false, `ocr: false` 여도 낸다).
    *  `true`·`"png"`: PNG. `"webp"`: 무손실 WebP(optional dependency `sharp`, 없으면 PNG 로 내고 경고).
+   *  `"watermark-reduced"`는 쪽마다 연한 워터마크를 완화한 PNG 를 낸다. 원본 이미지·OCR 입력·좌표는 바꾸지 않는다.
    *  누적 128MB·래스터 픽셀 합계 10억(1,000페이지)에 닿은 뒤의 페이지는 빼고 경고(`SKIPPED_IMAGE`)한다 */
-  pageImages?: boolean | "png" | "webp"
+  pageImages?: boolean | "png" | "webp" | "watermark-reduced"
   /** 내장 OCR 글줄 검출 모델. 기본 `"mobile"`(PP-OCRv5 mobile det, ~5MB). `"server"`: PP-OCRv5 server det(~88MB, 첫 사용 시
    *  다운로드 — 작은 글자에 강하지만 느리다). `"medium"`: PP-OCRv6 medium det(~62MB, 첫 사용 시 다운로드 — 기울임·흐림·스캔·잡음 같은
    *  열화 입력에 강하고 깨끗한 PDF 는 기본이 낫다). 객체: 로컬 ONNX 파일(`path` 절대 경로 + `sha256` 필수, 다르면 로드 거부) */

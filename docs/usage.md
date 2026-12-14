@@ -89,7 +89,7 @@ if (result.success) {
 | `ocrLines` | `--ocr-lines` · `--ocr-lines-all` | 내장 OCR 이 읽은 줄(상자·신뢰도)을 결과 `ocrLines` 로(PDF·이미지). `"all"` 은 저신뢰로 버린 줄도 `dropped: true` 로 — 아래 [OCR 줄·모델 선택](#ocr-줄모델-선택) |
 | `ocrLineCandidates` | `--ocr-line-candidates <n>` | `ocrLines` 의 연장 — 줄마다 인식 모델의 상위 읽기 후보 n 개(1~5)를 `candidates: [{ text, probability }]` 로. `ocrLines` 와 함께 — 아래 [OCR 줄·모델 선택](#ocr-줄모델-선택) |
 | `ocrChars` | `--ocr-chars [n]` | `ocrLines` 의 연장 — 줄마다 글자별 신뢰도·상자를 `chars: [{ text, box, confidence }]` 로. `n`(1~5)을 주면 글자마다 대안 n 개를 `alternatives` 로 함께. `ocrLines` 와 함께 — 아래 [OCR 줄·모델 선택](#ocr-줄모델-선택) |
-| `pageImages` | `--page-images png\|webp` | 기존 OCR 경로가 읽은 페이지를 그대로 결과 `pageImages` 로(PDF·이미지). `true`·`"png"` 는 PNG, `"webp"` 는 무손실 WebP. `ocr: false` 여도 냄 — 아래 [OCR 줄·모델 선택](#ocr-줄모델-선택) |
+| `pageImages` | `--page-images png\|webp\|watermark-reduced` | PDF·이미지의 쪽 그림을 내보낸다. `true`·`"png"`는 PNG, `"webp"`는 무손실 WebP, `"watermark-reduced"`는 연한 워터마크를 완화한 PNG다. `ocr: false`에서도 쓸 수 있다. [OCR 줄·모델 선택](#ocr-줄모델-선택) |
 | `ocrWatermark` | `--ocr-watermark` | 실험적, 기본 끔. 스캔 PDF·이미지의 전체 쪽 OCR 입력에서 연한 워터마크를 완화한다. OCR 켜기는 별도(`ocr: true` 또는 `--ocr-mode on`). 원본 이미지와 `pageImages`는 유지하며 외부 OCR 함수에는 보정 시 PNG를 준다. 반복 근거가 없는 작은 세로 문구 보정은 내장 OCR에서만 적용한다. 연한 글씨·도안도 바뀔 수 있으므로 중요 숫자는 원본과 대조한다. |
 | `ocrDet` · `ocrDetLongSide` | `--ocr-det` · `--ocr-det-long-side` | 글줄 검출 모델 `"mobile"`(기본)·`"server"`(~88MB, 첫 사용 시 다운로드)·`"medium"`(PP-OCRv6, ~62MB, 첫 사용 시 다운로드 — 기울임·흐림·스캔 입력용)·로컬 파일 `{path, sha256}`, 검출 입력 긴 변(32~4096, 기본 960) |
 | `ocrRec` · `ocrRecDict` | `--ocr-rec` · `--ocr-rec-dict` (+ `--ocr-*-sha256`) | 글자 인식 모델 — 기본은 기본 rec 로 읽고 뚜렷한 손글씨 쪽만 손글씨 rec 로 다시 읽음. `"printed"`(기본 rec 만)·`"handwriting"`(수기 서류용 한국어 손글씨 rec, ~15MB, 첫 사용 시 다운로드)·`"auto"`(기본보다 너그러운 문턱으로 손글씨 쪽을 다시 읽음)·로컬 파일 `{path, sha256}`(미세조정 rec 등), 사전은 로컬 파일. SHA-256 이 다르면 로드하지 않음 |
@@ -318,6 +318,11 @@ await parse("인쇄 스캔.pdf", { ocr: true, ocrRec: "printed" })              
   EXIF 방향대로 세운 이미지(OCR 이 기울기를 보정했거나 행마다 폈으면 그렇게 한 것), PDF 는 OCR 배율로 렌더링한 페이지이고 OCR 하지 않은 페이지와 `ocr: false` 에서도 나옵니다.
   `"webp"` 는 무손실이며 `sharp` 가 없거나 한 변이 16,383px 를 넘는 페이지는 PNG 로 냅니다(`mimeType` 으로 구분). 누적 128MB·래스터 픽셀 합계 10억(1,000페이지)에
   닿은 뒤의 페이지는 빼고 `SKIPPED_IMAGE` 로 경고합니다 — PDF 는 OCR 한 페이지를 먼저 담습니다. 이미지 입력은 같은 페이지가 `images` 에도 실리므로 응답이 크면 `images: false` 를 함께 줍니다.
+- OCR 없이 워터마크를 완화한 쪽 그림이 필요하면 `parse(buffer, { ocr: false, pageImages: "watermark-reduced" })`를 씁니다.
+  CLI에서는 `kordoc scan.pdf --ocr-mode off --page-images watermark-reduced --format json`을 실행합니다.
+  텍스트층은 그대로 읽고 이미지에만 있는 글자는 인식하지 않습니다. 쪽마다 독립적으로 처리하므로 같은 쪽을 따로 골라도 결과가 같습니다.
+  연한 도안도 바뀔 수 있습니다. 원본 그림은 `images`에 보존하고 크기나 배경 조건이 맞지 않으면 보정하지 않은 PNG를 냅니다.
+  OCR 입력도 보정하려면 `ocr: true, ocrWatermark: true`를 함께 지정합니다.
 - 로컬 모델 파일은 절대 경로 + SHA-256 이 필수이며, 엔진이 바이트를 읽어 대조한 뒤 그 바이트로 엽니다. rec 출력 클래스 수가 사전 + 2 가 아니면 거부합니다.
   내장 모델(`"server"`·`"handwriting"` 포함)은 `~/.cache/kordoc/models/ppocr/` 에 받고, `KORDOC_OFFLINE` 이면 받지 않습니다. 자동 OCR(`ocr` 미지정)은 고른 모델 파일이 있을 때만 돕니다.
 - `ocrRec: "handwriting"` 은 PP-OCRv5 korean rec 를 손글씨·공문서 데이터로 추가 학습한 공개 모델([korean-handwriting-rec](https://github.com/VerifiedIdiot/korean-handwriting-rec), Apache-2.0)입니다.

@@ -10,7 +10,7 @@ import { z } from "zod"
 import type { IRBlock, ParseOptions, ParseResult } from "../types.js"
 import { VERSION, sanitizeError } from "../utils.js"
 import { parseWorkerFile } from "./worker-parse.js"
-import { validateOcrOptions } from "../ocr/options.js"
+import { PAGE_IMAGE_MODES, validateOcrOptions } from "../ocr/options.js"
 import { lintBlocks } from "../hwpx/lint-blocks.js"
 import { strictLintBlockListSchema } from "../hwpx/lint-blocks-schema.js"
 import { PRESET_ALIAS } from "../hwpx/gongmun.js"
@@ -75,7 +75,7 @@ const optionsSchema = z.object({
   ocrLines: z.union([z.boolean(), z.literal("all")]),
   ocrLineCandidates: z.number().int(),
   ocrChars: z.union([z.boolean(), z.number().int()]),
-  pageImages: z.union([z.boolean(), z.enum(["png", "webp"])]),
+  pageImages: z.union([z.boolean(), z.enum(PAGE_IMAGE_MODES)]),
   ocrDet: z.union([z.enum(["mobile", "server", "medium"]), modelFileSchema]),
   ocrDetLongSide: z.number().int(),
   ocrRec: z.union([z.literal("handwriting"), z.literal("auto"), z.literal("printed"), modelFileSchema]),

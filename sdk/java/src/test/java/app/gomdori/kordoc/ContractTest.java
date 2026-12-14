@@ -35,6 +35,7 @@ class ContractTest {
         assertEquals(reqs.get(6).get("options"), ParseOptions.builder().pageImages("webp").build().wireOptions());
         assertEquals(reqs.get(7).get("options"), ParseOptions.builder().ocr(true).ocrLinesAll().ocrLineCandidates(3).build().wireOptions());
         assertEquals(reqs.get(8).get("options"), ParseOptions.builder().ocr(true).ocrLinesAll().ocrChars(2).build().wireOptions());
+        assertEquals(reqs.get(9).get("options"), ParseOptions.builder().ocr(false).pageImages("watermark-reduced").build().wireOptions());
         assertTrue(ParseOptions.builder().ocrChars(true).build().wireOptions().get("ocrChars").isBoolean());
     }
 

@@ -30,6 +30,7 @@ def test_requests_match_fixture() -> None:
     assert parse_request(7, "/abs/scan.pdf", {"page_images": "webp"}, image_transport="files", assets_dir="/abs/assets") == reqs[6]
     assert parse_request(8, "/abs/scan.pdf", {"ocr": True, "ocr_lines": "all", "ocr_line_candidates": 3}) == reqs[7]
     assert parse_request(9, "/abs/scan.pdf", {"ocr": True, "ocr_lines": "all", "ocr_chars": 2}) == reqs[8]
+    assert parse_request(10, "/abs/scan.pdf", {"ocr": False, "page_images": "watermark-reduced"}) == reqs[9]
 
 
 def test_option_names_cover_worker_allowlist() -> None:

@@ -40,7 +40,7 @@ export function cliOcrEngineOptions(opts: OptionValues): Pick<ParseOptions, "ocr
   // 값 없이 주면(--ocr-chars) true
   if (opts.ocrChars !== undefined) out.ocrChars = opts.ocrChars === true ? true : /^\d+$/.test(String(opts.ocrChars)) ? Number(opts.ocrChars) : opts.ocrChars as number
   // 받은 글 그대로 넘겨 parse() 가 그 값을 들어 거부한다
-  if (opts.pageImages !== undefined) out.pageImages = opts.pageImages as "png" | "webp"
+  if (opts.pageImages !== undefined) out.pageImages = opts.pageImages as ParseOptions["pageImages"]
   if (opts.ocrDet !== undefined) {
     out.ocrDet = opts.ocrDet === "mobile" || opts.ocrDet === "server" || opts.ocrDet === "medium" ? opts.ocrDet : file(String(opts.ocrDet), opts.ocrDetSha256)
   }
