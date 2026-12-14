@@ -257,3 +257,31 @@ it("망점으로 채운 영수증 바탕과 용지 끝의 옅은 음영은 보�
   }
   assert.ok(new WatermarkFilter().apply(data, side, side) === data)
 })
+
+it("긴 영수증 위아래의 얼룩과 옅은 음영은 보존하고 균일한 회색 획은 내장 OCR에서만 보정한다", () => {
+  const height = side * 2
+  const data = new Uint8Array(side * height * 4).fill(255)
+  for (let x = 0; x < 90; x++) {
+    const rise = Math.floor(x / 3)
+    for (let y = rise; y < rise + 12; y++) {
+      const v = x < 18 || (x + y) % 2 === 0 ? 209 : 217
+      for (const top of [9, 99]) data.set([v, v, v], pos(120 + x, top + y))
+      data.set([232, 232, 232], pos(120 + x, 1089 + y))
+      data.set([209, 209, 209], pos(330 + x, 9 + y))
+      data.set([240, 170, 170], pos(330 + x, 1089 + y))
+    }
+  }
+  const filter = new WatermarkFilter()
+  const out = filter.apply(data, side, height)
+  assert.equal(out[pos(144, 21)], 209)
+  assert.equal(out[pos(144, 1101)], 232)
+  assert.ok(out[pos(144, 111)] >= 245)
+  assert.equal(out[pos(354, 21)], 255)
+  assert.equal(out[pos(354, 1101) + 1], 255)
+  const repeated = filter.apply(data, side, height)
+  assert.ok(repeated[pos(144, 21)] >= 245)
+  const provider = new WatermarkFilter().apply(data, side, height, "provider")
+  assert.equal(provider[pos(354, 21)], 209)
+  assert.equal(provider[pos(144, 1101)], 232)
+  assert.equal(provider[pos(354, 1101) + 1], 255)
+})

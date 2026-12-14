@@ -1,7 +1,7 @@
 /**
- * 스캔에 합성된 연한 글씨를 OCR 입력에서만 약하게 한다. 색 순서(RGBA·BGRA)에 무관하다.
+ * 스캔에 합성된 연한 글씨를 OCR 입력이나 별도 출력용 사본에서 완화한다.
  * OCR 전에 쪽 전체를 이진화하면 가는 획과 소수점까지 손상된다. 작은 격자에서 비슷한
- * 밝기의 넓은 획을 찾고 그 주변만 보정한다. 원본은 괘선·페이지 이미지에 그대로 쓴다.
+ * 밝기의 넓은 획을 찾고 그 주변만 보정한다. 원본은 수정하지 않는다.
  */
 export class WatermarkFilter {
   // 문서마다 한 인스턴스. 앞쪽의 격자 밝기만 보관하며 다른 판형에서는 쓰지 않는다.
@@ -33,11 +33,11 @@ export class WatermarkFilter {
       let left = cols, right = 0, top = rows, bottom = 0, repeated = 0, colorSum = 0
       queue[0] = start
       seen[start] = 1
-      let size = 1, hasCore = false
+      let size = 1, cores = 0
       for (let k = 0; k < size; k++) {
         const i = queue[k], x = i % cols, y = Math.floor(i / cols)
         colorSum += colors[i]
-        if (solid[i]) hasCore = true
+        cores += solid[i]
         left = Math.min(left, x)
         right = Math.max(right, x)
         top = Math.min(top, y)
@@ -67,8 +67,12 @@ export class WatermarkFilter {
         if (!column) continue
       }
       const colored = colorSum > 24 * size
-      // 망점처럼 흰 틈이 모든 격자에 있는 무늬는 보존한다. 여백 문구와 반복 획은 별도 근거가 있다.
-      if (!colored && !hasCore && !column && repeated < size * 0.6) continue
+      // 긴 영수증은 쪽 높이로 위아래 여백을 잰다. 끝에만 있는 회색 획은 균일한 격자가
+      // 절반 이상일 때 내장 OCR에서만 보정한다. 여백 문구와 반복 획은 별도 근거가 있다.
+      const atPageEnd = Math.min(bottom + 1, rows - top) <= rows * 0.1
+      if (!colored && !column && repeated < size * 0.6) {
+        if (!cores || (atPageEnd && (engine === "provider" || cores * 2 < size))) continue
+      }
       // 스캔지의 옅은 음영과 번진 가로선은 넓은 획처럼 이어져도 격자마다 농도가 다르다.
       // 종이와 대비가 작거나 가로로 긴 회색 성분은 같은 농도의 격자가 충분할 때만 쓴다.
       if (!colored && (tone >= 210 || w > 6 * h)) {
@@ -82,14 +86,14 @@ export class WatermarkFilter {
         const pale = sum >= 225 * size
         // 직선을 가르고 남은 용지 끝의 그림자는 격자 끝에서 떨어져 있을 수도 있다.
         const margin = Math.min(left, top, cols - right - 1, rows - bottom - 1)
-        if (pale && !column && margin < Math.min(rows, cols) * 0.1) continue
+        if (pale && !column && (atPageEnd || margin < Math.min(rows, cols) * 0.1)) continue
         if ((pale || w > 6 * h) && peak * 3 < size * 2) continue
       }
       result ??= new Uint8Array(data)
       for (const i of column ?? queue.subarray(0, size)) {
         const x = (i % cols) * step, y = Math.floor(i / cols) * step
         const bg = prior && Math.abs(prior[i] - tones[i]) <= 10 ? Math.max(prior[i], tones[i]) : tones[i]
-        // 가장자리의 반투명 픽셀까지 포함. 원본에서 매번 읽어 겹친 부위를 거듭 밝히지 않는다.
+        // 겹친 격자도 매번 원본에서 읽어 같은 픽셀을 거듭 밝히지 않는다.
         for (let dy = Math.max(0, y - step); dy < Math.min(height, y + step * 2); dy++) {
           for (let dx = Math.max(0, x - step); dx < Math.min(width, x + step * 2); dx++) {
             if (rules && dx < cols * step && rules[Math.floor(dy / step) * cols + Math.floor(dx / step)]) continue
