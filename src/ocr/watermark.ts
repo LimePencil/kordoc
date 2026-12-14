@@ -38,8 +38,9 @@ export class WatermarkFilter {
       }
       if (possible < need) return data
     }
-    const { tones, colors, solid, count, white, paleTiles, tints } = sampleTiles(data, width, step, cols, n)
-    if (white < width * height * 0.62 || count < 24) return data
+    const minWhite = width * height * 0.62
+    const { tones, colors, solid, count, white, paleTiles, tints } = sampleTiles(data, width, step, cols, n, minWhite)
+    if (white < minWhite || count < 24) return data
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
     const shadeLimit = n * 0.14
@@ -203,47 +204,51 @@ function overprint(data: Uint8Array, width: number, height: number, step: number
 }
 
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */
-function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number) {
+function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number, minWhite: number) {
   const tones = new Uint8Array(n), colors = new Uint8Array(n), solid = new Uint8Array(n)
   const tints = [0, 0, 0]
   const mid = Math.floor(step / 2)
   const pixels = new DataView(data.buffer, data.byteOffset, data.byteLength)
   const opaqueWhite = -1
   let white = 0, count = 0, paleTiles = 0
-  for (let i = 0, y = 0; i < n; y += step) for (let x = 0; x < cols * step; x += step, i++) {
-    let sum = 0, color = 0, hits = 0, low = 255, high = 0
-    for (let dy = 0; dy < step; dy++) {
-      let p = ((y + dy) * width + x) * 4
-      const end = Math.min(p + step * 4, data.byteLength - 3)
-      for (; p < end; p += 4) {
-        const rgba = pixels.getInt32(p, true)
-        if (rgba === opaqueWhite) {
-          white++
-          continue
+  for (let i = 0, y = 0; i < n; y += step) {
+    // 남은 칸이 모두 흰색이어도 여백이 부족하면 더 읽지 않는다.
+    if (white + (n - i) * step * step < minWhite) break
+    for (let x = 0; x < cols * step; x += step, i++) {
+      let sum = 0, color = 0, hits = 0, low = 255, high = 0
+      for (let dy = 0; dy < step; dy++) {
+        let p = ((y + dy) * width + x) * 4
+        const end = Math.min(p + step * 4, data.byteLength - 3)
+        for (; p < end; p += 4) {
+          const rgba = pixels.getInt32(p, true)
+          if (rgba === opaqueWhite) {
+            white++
+            continue
+          }
+          if ((rgba >>> 24) !== 255) continue
+          const r = rgba & 255, g = (rgba >>> 8) & 255, b = (rgba >>> 16) & 255
+          const v = Math.min(r, g, b)
+          if (v >= 245) white++
+          if (v < 145 || v > 237) continue
+          sum += v
+          color += Math.max(r, g, b) - v
+          low = Math.min(low, v)
+          high = Math.max(high, v)
+          hits++
         }
-        if ((rgba >>> 24) !== 255) continue
-        const r = rgba & 255, g = (rgba >>> 8) & 255, b = (rgba >>> 16) & 255
-        const v = Math.min(r, g, b)
-        if (v >= 245) white++
-        if (v < 145 || v > 237) continue
-        sum += v
-        color += Math.max(r, g, b) - v
-        low = Math.min(low, v)
-        high = Math.max(high, v)
-        hits++
       }
-    }
-    if (hits >= step * step * 0.42 && high - low <= 24) {
-      tones[i] = Math.round(sum / hits)
-      if (tones[i] >= PALE_TONE) paleTiles++
-      colors[i] = Math.round(color / hits)
-      if (tones[i] >= 210 && colors[i] >= 12) {
-        const p = ((y + mid) * width + x + mid) * 4
-        const hi = Math.max(data[p], data[p + 1], data[p + 2])
-        if (hi >= 245) tints[hi === data[p] ? 0 : hi === data[p + 1] ? 1 : 2]++
+      if (hits >= step * step * 0.42 && high - low <= 24) {
+        tones[i] = Math.round(sum / hits)
+        if (tones[i] >= PALE_TONE) paleTiles++
+        colors[i] = Math.round(color / hits)
+        if (tones[i] >= 210 && colors[i] >= 12) {
+          const p = ((y + mid) * width + x + mid) * 4
+          const hi = Math.max(data[p], data[p + 1], data[p + 2])
+          if (hi >= 245) tints[hi === data[p] ? 0 : hi === data[p + 1] ? 1 : 2]++
+        }
+        if (hits === step * step && high - low <= 5) solid[i] = 1
+        count++
       }
-      if (hits === step * step && high - low <= 5) solid[i] = 1
-      count++
     }
   }
   return { tones, colors, solid, count, white, paleTiles, tints }
