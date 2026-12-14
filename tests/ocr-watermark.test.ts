@@ -659,6 +659,28 @@ it("옅은 색지의 반복 사선은 내보낼 때만 보정하고 본문과 �
   assert.ok(filter.apply(short, side, side, "export") === short)
 })
 
+it("색지의 채널 차와 그림자가 작을 때만 반복된 사선을 구별하고 평행선은 보존한다", () => {
+  for (const [spread, low, kind, reduce] of [
+    [9, 238, "mark", true], [11, 238, "mark", true], [12, 238, "mark", false],
+    [4, 225, "mark", true], [4, 195, "mark", false], [10, 225, "rails", false],
+  ] as const) {
+    const data = paleLines([240, 555, 870], 2, kind)
+    // 왼쪽 1/4에서만 가장자리로 갈수록 바탕이 어두워진다.
+    for (let x = 0; x < side; x++) {
+      const v = Math.min(242, low + Math.floor((242 - low) * 4 * x / side))
+      const rgb = [v + spread, v + 2, v]
+      for (let y = 0; y < side; y++) if (data[pos(x, y)] === 255) data.set(rgb, pos(x, y))
+    }
+    const filter = new WatermarkFilter()
+    for (const target of ["builtin", "provider"] as const) assert.ok(filter.apply(data, side, side, target) === data)
+    const out = filter.apply(data, side, side, "export")
+    if (reduce) {
+      assert.equal(out[pos(201, 354)], 251)
+      assert.equal(out[pos(0, 10) + 2], low)
+    } else assert.ok(out === data)
+  }
+})
+
 it("어둡거나 채도가 높은 바탕과 색지의 일반 회색 획은 보정하지 않는다", () => {
   const marked = () => paleLines([240, 555, 870], 0)
   // 격자 중심은 모두 밝아도 실제 여백이 부족한 줄무늬.

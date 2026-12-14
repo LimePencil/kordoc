@@ -2,6 +2,7 @@ import { darkDiagonal } from "./watermark-gray.js"
 
 const PALE_TONE = 225
 const MIN_TINT_SHARE = 0.01
+const MIN_TINT_CHROMA = 12
 
 type CopyPixels = (source: Uint8Array) => Uint8Array
 const copyPixels: CopyPixels = source => new Uint8Array(source)
@@ -40,7 +41,8 @@ export class WatermarkFilter {
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
     const shadeLimit = n * 0.14
-    const dense = count > shadeLimit
+    // 밝은 여백이 충분한 색지는 옅은 그림자를 제외한다. 이때는 반복 사선만 검사한다.
+    const dense = (cast ? count - paleTiles : count) > shadeLimit
     if (dense) {
       if (!builtin || count > n * 0.2) return data
       let coloredCount = 0
@@ -212,7 +214,7 @@ function enoughTint(data: Uint8Array, width: number, step: number, cols: number,
       const high = Math.max(r, g, b)
       if (high < 245) continue
       const low = Math.min(r, g, b)
-      if (low >= 210 && high - low >= 12 && data[p + 3] === 255 && ++seen >= need) return true
+      if (low >= 210 && high - low >= MIN_TINT_CHROMA && data[p + 3] === 255 && ++seen >= need) return true
     }
   }
   return false
@@ -256,10 +258,10 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
           const r = rgba & 255, g = (rgba >>> 8) & 255, b = (rgba >>> 16) & 255
           const v = Math.min(r, g, b)
           if (v < 145) continue
-          // 음영보다 밝고 채널 차가 작은 바탕만 흰색과 별도로 센다.
+          // 음영보다 밝고 유색 사선의 최소 채널 차에 못 미치는 바탕만 흰색과 별도로 센다.
           if (v > 237) {
             if (v >= 245) white++
-            else if (Math.max(r, g, b) - v <= 8) {
+            else if (Math.max(r, g, b) - v < MIN_TINT_CHROMA) {
               paper++
               paperColor = rgba
             }
@@ -276,7 +278,7 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
         tones[i] = Math.round(sum / hits)
         if (tones[i] >= PALE_TONE) paleTiles++
         colors[i] = Math.round(color / hits)
-        if (tones[i] >= 210 && colors[i] >= 12) {
+        if (tones[i] >= 210 && colors[i] >= MIN_TINT_CHROMA) {
           const p = ((y + mid) * width + x + mid) * 4
           const hi = Math.max(data[p], data[p + 1], data[p + 2])
           if (hi >= 245) tints[hi === data[p] ? 0 : hi === data[p + 1] ? 1 : 2]++
@@ -403,7 +405,7 @@ function paleDiagonals(data: Uint8Array, width: number, step: number, cols: numb
   const tinted = (p: number) => {
     const top = data[p + channel], a = data[p + first], b = data[p + second]
     return data[p + 3] === 255 && top >= 245 && Math.min(a, b) >= 210 &&
-      top - Math.max(a, b) >= 12 && Math.abs(a - b) <= 8
+      top - Math.max(a, b) >= MIN_TINT_CHROMA && Math.abs(a - b) <= 8
   }
   // 한쪽 채널만 밝은 격자를 두 대각선에 투영한다. 도장과 회색은 제외한다.
   const tiles = new Uint8Array(tones.length)
@@ -411,7 +413,7 @@ function paleDiagonals(data: Uint8Array, width: number, step: number, cols: numb
   const hits = new Int32Array(Math.floor(tones.length * 0.06))
   let total = 0
   for (let i = 0; i < tones.length; i++) {
-    if (tones[i] < 210 || colors[i] < 12) continue
+    if (tones[i] < 210 || colors[i] < MIN_TINT_CHROMA) continue
     const x = i % cols, y = Math.floor(i / cols)
     if (!tinted(((y * step + mid) * width + x * step + mid) * 4)) continue
     if (total === hits.length) return
