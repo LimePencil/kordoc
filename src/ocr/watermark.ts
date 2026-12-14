@@ -1,6 +1,7 @@
 import { darkDiagonal } from "./watermark-gray.js"
 
 const PALE_TONE = 225
+const MIN_WHITE_CHANNEL = 245
 const MIN_TINT_SHARE = 0.01
 const MIN_TINT_CHROMA = 12
 
@@ -325,6 +326,23 @@ function enoughTint(data: Uint8Array, width: number, step: number, cols: number,
   return false
 }
 
+/** 행마다 RGBA를 비트 AND 하면 각 채널의 최솟값 이하가 된다. 흰색을 확정할 때만 쓴다. */
+function fourWhiteTiles(pixels: DataView, width: number, x: number, y: number, step: number) {
+  const rowBytes = 4 * step * 4
+  if (((y + step - 1) * width + x) * 4 + rowBytes > pixels.byteLength) return false
+  for (let dy = 0; dy < step; dy++) {
+    let p = ((y + dy) * width + x) * 4
+    const end = p + rowBytes
+    let all = -1
+    for (; p < end; p += 16) {
+      all &= pixels.getInt32(p, true) & pixels.getInt32(p + 4, true) &
+        pixels.getInt32(p + 8, true) & pixels.getInt32(p + 12, true)
+    }
+    if ((all >>> 24) !== 255 || Math.min(all & 255, (all >>> 8) & 255, (all >>> 16) & 255) < MIN_WHITE_CHANNEL) return false
+  }
+  return true
+}
+
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */
 function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number,
   minWhite: number, allowCast: boolean, tintChecked: boolean) {
@@ -332,9 +350,10 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
   const tints = [0, 0, 0]
   const mid = Math.floor(step / 2)
   const pixels = new DataView(data.buffer, data.byteOffset, data.byteLength)
-  const opaqueWhite = -1
+  const rgbLowBits = 0x7f7f7f, rgbHighBits = 0x808080
+  const whiteBias = (256 - MIN_WHITE_CHANNEL) * 0x010101
   // 단색 바탕은 마지막으로 확인한 불투명 색과 RGBA 전체가 같으면 바로 센다.
-  let paperColor = opaqueWhite
+  let paperColor = -1
   let white = 0, count = 0, paleTiles = 0, paper = 0
   for (let i = 0, y = 0; i < n; y += step) {
     const possible = white + (n - i) * step * step
@@ -344,14 +363,30 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
       if (!tintChecked && !enoughTint(data, width, step, cols, n, i, Math.max(...tints))) break
       tintChecked = true
     }
+    // 사진이나 글줄을 거듭 훑지 않도록 직전 네 칸이 모두 흰색일 때만 다음 네 칸을 묶어 검사한다.
+    let whiteGoal = -1
     for (let x = 0; x < cols * step; x += step, i++) {
+      if (i % 4 === 0) {
+        const previousWhite = white === whiteGoal
+        whiteGoal = white + 4 * step * step
+        if (previousWhite && x + 4 * step <= cols * step && fourWhiteTiles(pixels, width, x, y, step)) {
+          white = whiteGoal
+          x += 3 * step
+          i += 3
+          continue
+        }
+      }
       let sum = 0, color = 0, hits = 0, low = 255, high = 0
       for (let dy = 0; dy < step; dy++) {
         let p = ((y + dy) * width + x) * 4
         const end = Math.min(p + step * 4, data.byteLength - 3)
         for (; p < end; p += 4) {
           const rgba = pixels.getInt32(p, true)
-          if (rgba === opaqueWhite) {
+          // 알파가 255이고 R·G·B가 모두 128 이상인 픽셀만 음영이나 흰색일 수 있다.
+          if ((rgba | rgbLowBits) !== -1) continue
+          // 각 채널의 하위 7비트에 11을 더하면 245 이상에서만 최상위 비트가 켜진다. 이웃 바이트로 올림은 없다.
+          const biased = (rgba & rgbLowBits) + whiteBias
+          if ((biased & rgbHighBits) === rgbHighBits) {
             white++
             continue
           }
@@ -359,14 +394,12 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
             paper++
             continue
           }
-          if ((rgba >>> 24) !== 255) continue
           const r = rgba & 255, g = (rgba >>> 8) & 255, b = (rgba >>> 16) & 255
           const v = Math.min(r, g, b)
           if (v < 145) continue
           // 음영보다 밝고 유색 사선의 최소 채널 차에 못 미치는 바탕만 흰색과 별도로 센다.
           if (v > 237) {
-            if (v >= 245) white++
-            else if (Math.max(r, g, b) - v < MIN_TINT_CHROMA) {
+            if (Math.max(r, g, b) - v < MIN_TINT_CHROMA) {
               paper++
               paperColor = rgba
             }

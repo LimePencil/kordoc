@@ -217,6 +217,22 @@ describe("스캔 워터마크 전처리", () => {
     assert.ok(new WatermarkFilter().apply(view, side, side) === view)
   })
 
+  it("흰 여백이 정확히 62%일 때 마지막 픽셀의 세 채널과 알파를 모두 확인한다", () => {
+    const data = withPaper(sheet(), [245, 245, 245])
+    let white = 0
+    for (let p = data.length - 4; p >= 0; p -= 4) {
+      if (data[p] === 245 && ++white > side * side * 0.62) data[p + 3] = 0
+    }
+    assert.ok(new WatermarkFilter().apply(data, side, side) !== data)
+    for (let i = data.length - 4; i < data.length; i++) {
+      const below = data.slice()
+      below[i]--
+      assert.ok(new WatermarkFilter().apply(below, side, side) === below)
+    }
+    const clipped = data.subarray(0, -1)
+    assert.ok(new WatermarkFilter().apply(clipped, side, side) === clipped)
+  })
+
   it("원본과 어두운 획은 그대로 두고 회색·유색의 넓은 사선만 밝힌다", () => {
     for (const tint of [[196, 196, 196], [250, 155, 160], [160, 155, 250]]) {
       const data = sheet(tint)
