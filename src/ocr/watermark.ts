@@ -1,4 +1,5 @@
 const PALE_TONE = 225
+const MIN_TINT_SHARE = 0.01
 
 type CopyPixels = (source: Uint8Array) => Uint8Array
 const copyPixels: CopyPixels = source => new Uint8Array(source)
@@ -16,13 +17,27 @@ export class WatermarkFilter {
     copy: CopyPixels = copyPixels): Uint8Array {
     const builtin = target === "builtin"
     const side = Math.min(width, height)
-    // 보정본은 최대 48 MB. 원본과 크기가 항상 같아야 좌표가 맞는다.
+    // OCR 보정본은 최대 48 MB. 내보내기는 PNG용 버퍼를 겸해 큰 쪽의 옅은 사선도 검사한다.
     const prev = this.previous
     this.previous = undefined
-    if (data.length === 0 || side < 256 || width * height > 12_000_000) return data
+    const large = width * height > 12_000_000
+    if (data.length === 0 || side < 256 || (large && target !== "export") || width * height > 24_000_000) return data
     const step = Math.max(3, Math.round(side / 440))
     const cols = Math.floor(width / step), rows = Math.floor(height / step)
     const n = cols * rows
+    // 큰 쪽은 옅은 사선만 보정한다. 격자 중심의 유색 점이 1% 미만이면 사선 판정을 통과할 수 없다.
+    if (large) {
+      const mid = Math.floor(step / 2), need = n * MIN_TINT_SHARE
+      let possible = 0
+      for (let i = 0; i < n && possible < need; i++) {
+        const x = i % cols, y = Math.floor(i / cols)
+        const p = ((y * step + mid) * width + x * step + mid) * 4
+        const r = data[p], g = data[p + 1], b = data[p + 2]
+        const high = Math.max(r, g, b), low = Math.min(r, g, b)
+        if (high >= 245 && low >= 210 && high - low >= 12 && data[p + 3] === 255) possible++
+      }
+      if (possible < need) return data
+    }
     const { tones, colors, solid, count, white, paleTiles, tints } = sampleTiles(data, width, step, cols, n)
     if (white < width * height * 0.62 || count < 24) return data
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
@@ -42,12 +57,13 @@ export class WatermarkFilter {
     // 차트 축·표 선이 대각선과 닿으면 하나의 큰 성분으로 합쳐진다. 묶기 전에 긴 직선을 분리한다.
     const prior = !dense && prev?.width === width && prev.height === height ? prev.tones : undefined
     const rules = straightRules(tones, cols, rows)
-    if (!dense) this.previous = { width, height, tones }
+    if (!dense && !large) this.previous = { width, height, tones }
     const channel = tints.indexOf(Math.max(...tints))
-    if (target === "export" && !dense && tints[channel] >= n * 0.01) {
+    if (target === "export" && !dense && tints[channel] >= n * MIN_TINT_SHARE) {
       const reduced = paleDiagonals(data, width, step, cols, tones, colors, channel, copy)
       if (reduced) return reduced
     }
+    if (large) return data
     const seen = new Uint8Array(n), queue = new Int32Array(count)
     const histogram = new Uint32Array(256)
     let result: Uint8Array | undefined
@@ -359,7 +375,7 @@ function paleDiagonals(data: Uint8Array, width: number, step: number, cols: numb
     rising[Math.floor((x + y) / bin)]++
     falling[Math.floor((cols - 1 - x + y) / bin)]++
   }
-  if (total < tones.length * 0.01) return
+  if (total < tones.length * MIN_TINT_SHARE) return
   const up = regularBands(rising, bin, cols, rows)
   const down = regularBands(falling, bin, cols, rows)
   if ((up > 0) === (down > 0)) return

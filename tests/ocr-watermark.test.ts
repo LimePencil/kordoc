@@ -523,3 +523,23 @@ it("한두 줄뿐이거나 간격이 다른 사선과 도표의 점선, 가로 �
     assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data)
   }
 })
+
+it("1,200만 화소를 넘으면 OCR 입력은 그대로 두고 내보낼 때만 반복된 사선을 보정한다", () => {
+  const scale = 6, width = side * scale
+  const pattern = new Uint32Array(paleLines([240, 555, 870], 0).buffer)
+  const pixels = new Uint32Array(width * width)
+  for (let y = 0; y < side; y++) {
+    const row = y * scale * width
+    for (let x = 0; x < side; x++) pixels.fill(pattern[y * side + x], row + scale * x, row + scale * (x + 1))
+    for (let j = 1; j < scale; j++) pixels.copyWithin(row + j * width, row, row + width)
+  }
+  const data = new Uint8Array(pixels.buffer)
+  const p = (354 * width + 201) * scale * 4 + 1
+  const before = data[p]
+  const filter = new WatermarkFilter()
+  assert.ok(filter.apply(data, width, width) === data)
+  assert.ok(filter.apply(data, width, width, "provider") === data)
+  const out = filter.apply(data, width, width, "export")
+  assert.ok(before < 245 && out[p] >= 250)
+  assert.equal(data[p], before)
+})
