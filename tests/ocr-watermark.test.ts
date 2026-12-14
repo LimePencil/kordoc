@@ -6,6 +6,7 @@ import { PageImageSink } from "../src/ocr/page-images.js"
 import { cliOcrEngineOptions } from "../src/cli/convert.js"
 import { builtinOcrConfig } from "../src/ocr/pdf-ocr.js"
 import { validateOcrOptions } from "../src/ocr/options.js"
+import { rotateQuarter } from "../src/ocr/deskew.js"
 import { WatermarkFilter } from "../src/ocr/watermark.js"
 import { imagePdf } from "./fixtures/sdk-docs.js"
 
@@ -467,5 +468,58 @@ it("내보내기는 첫 보정 때만 복사하고 홀수 크기와 원본 뷰�
     const page = await new PageImageSink("watermark-reduced").encode(1, { data, width, height })
     assert.deepEqual(page.data, encodePng(width, height, pixels))
     assert.deepEqual(owner, before)
+  }
+})
+
+
+function paleLines(offsets: number[], channel?: number, kind: "mark" | "horizontal" | "dashes" = "mark") {
+  const data = new Uint8Array(side * side * 4).fill(255)
+  // 잉크 위에서도 종이 위와 같은 채널 차가 나도록 연한 색을 입힌다.
+  if (channel !== undefined) for (let y = 0; y < side; y += 31) {
+    for (let x = 0; x < side; x++) data.set([25, 25, 25], pos(x, y))
+  }
+  for (const center of offsets) for (let x = 0; x < side; x++) {
+    for (let d = -32; d <= 32; d++) {
+      const y = center + d - (kind === "horizontal" ? 0 : x)
+      if (y < 0 || y >= side) continue
+      if (kind === "dashes") {
+        if (Math.abs(d) > 25 || (x - y + 720) % 96 >= 18) continue
+      } else if (x % 48 >= 28 || Math.abs(d) % 22 > 5) continue
+      const p = pos(x, y), v = 224 + (x + y * 3) % 13
+      const ink = Math.min(v, data[p])
+      data.set([ink, ink, ink], p)
+      data[p + (channel ?? 0)] += 251 - v
+    }
+  }
+  return data
+}
+
+it("양 방향에 반복된 옅은 사선만 밝히고 도장과 작은 글자는 보존한다", () => {
+  const data = paleLines([240, 555, 870], 0)
+  for (const [x, rgb] of [[202, [20, 20, 20]], [203, [200, 150, 210]],
+    [204, [227, 227, 227]], [205, [252, 230, 230, 100]], [330, [251, 230, 231]]] as const) {
+    data.set(rgb, pos(x, 354))
+  }
+  const before = data.slice()
+  const out = new WatermarkFilter().apply(data, side, side, "export")
+  assert.ok(out[pos(201, 354) + 1] >= 250)
+  for (const p of [pos(214, 341), ...[202, 203, 204, 205, 330].map(x => pos(x, 354))]) {
+    assert.deepEqual(out.subarray(p, p + 4), data.subarray(p, p + 4))
+  }
+  assert.deepEqual(data, before)
+  for (const channel of [1, 2]) {
+    const rotated = rotateQuarter(paleLines([240, 555, 870], channel), side, side, 90)
+    assert.ok(new WatermarkFilter().apply(rotated.rgba, side, side, "export")[pos(354, side - 1 - 201)] >= 250)
+  }
+})
+
+it("한두 줄뿐이거나 간격이 다른 사선과 도표의 점선, 가로 문구는 그대로 둔다", () => {
+  const grid = paleLines([])
+  for (let x = 30; x < 570; x++) for (let y = 30; y < 570; y++) {
+    if (x % 90 < 3 || y % 72 < 3) grid.set([251, 230, 230], pos(x, y))
+  }
+  for (const data of [grid, paleLines([555], 0), paleLines([240, 555], 0), paleLines([180, 450, 930], 0),
+    paleLines([240, 555, 870]), paleLines([240, 555, 870], 0, "dashes"), paleLines([90, 300, 510], 0, "horizontal")]) {
+    assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data)
   }
 })

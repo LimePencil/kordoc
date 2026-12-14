@@ -23,7 +23,7 @@ export class WatermarkFilter {
     const step = Math.max(3, Math.round(side / 440))
     const cols = Math.floor(width / step), rows = Math.floor(height / step)
     const n = cols * rows
-    const { tones, colors, solid, count, white, paleTiles } = sampleTiles(data, width, step, cols, n)
+    const { tones, colors, solid, count, white, paleTiles, tints } = sampleTiles(data, width, step, cols, n)
     if (white < width * height * 0.62 || count < 24) return data
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
@@ -43,6 +43,11 @@ export class WatermarkFilter {
     const prior = !dense && prev?.width === width && prev.height === height ? prev.tones : undefined
     const rules = straightRules(tones, cols, rows)
     if (!dense) this.previous = { width, height, tones }
+    const channel = tints.indexOf(Math.max(...tints))
+    if (target === "export" && !dense && tints[channel] >= n * 0.01) {
+      const reduced = paleDiagonals(data, width, step, cols, tones, colors, channel, copy)
+      if (reduced) return reduced
+    }
     const seen = new Uint8Array(n), queue = new Int32Array(count)
     const histogram = new Uint32Array(256)
     let result: Uint8Array | undefined
@@ -184,6 +189,8 @@ function overprint(data: Uint8Array, width: number, height: number, step: number
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */
 function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number) {
   const tones = new Uint8Array(n), colors = new Uint8Array(n), solid = new Uint8Array(n)
+  const tints = [0, 0, 0]
+  const mid = Math.floor(step / 2)
   const pixels = new DataView(data.buffer, data.byteOffset, data.byteLength)
   const opaqueWhite = -1
   let white = 0, count = 0, paleTiles = 0
@@ -214,11 +221,16 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
       tones[i] = Math.round(sum / hits)
       if (tones[i] >= PALE_TONE) paleTiles++
       colors[i] = Math.round(color / hits)
+      if (tones[i] >= 210 && colors[i] >= 12) {
+        const p = ((y + mid) * width + x + mid) * 4
+        const hi = Math.max(data[p], data[p + 1], data[p + 2])
+        if (hi >= 245) tints[hi === data[p] ? 0 : hi === data[p + 1] ? 1 : 2]++
+      }
       if (hits === step * step && high - low <= 5) solid[i] = 1
       count++
     }
   }
-  return { tones, colors, solid, count, white, paleTiles }
+  return { tones, colors, solid, count, white, paleTiles, tints }
 }
 
 /** 머리말·꼬리말에서 색 띠를 직선으로 분리하고 남은 로고 조각을 보호한다. 보정 범위처럼 한 칸 더 본다. */
@@ -317,4 +329,100 @@ function straightRules(tones: Uint8Array, cols: number, rows: number): Uint8Arra
   for (let x = 0; x < cols; x++) scan(x, cols, rows)
   if (mask) for (let i = 0; i < tones.length; i++) if (mask[i]) tones[i] = 0
   return mask
+}
+
+/** JPEG로 번진 옅은 색은 회색의 최빈 농도 대신 같은 쪽에서 반복된 사선을 확인한다. */
+function paleDiagonals(data: Uint8Array, width: number, step: number, cols: number,
+  tones: Uint8Array, colors: Uint8Array, channel: number, copy: CopyPixels) {
+  const rows = tones.length / cols
+  const bin = Math.ceil(Math.min(cols, rows) * 0.045)
+  const rising = new Uint32Array(Math.ceil((cols + rows) / bin))
+  const falling = new Uint32Array(rising.length)
+  const first = (channel + 1) % 3, second = (channel + 2) % 3
+  const tinted = (p: number) => {
+    const top = data[p + channel], a = data[p + first], b = data[p + second]
+    return data[p + 3] === 255 && top >= 245 && Math.min(a, b) >= 210 &&
+      top - Math.max(a, b) >= 12 && Math.abs(a - b) <= 8
+  }
+  // 한쪽 채널만 밝은 격자를 두 대각선에 투영한다. 도장과 회색은 제외한다.
+  const tiles = new Uint8Array(tones.length)
+  const mid = Math.floor(step / 2)
+  const hits = new Int32Array(Math.floor(tones.length * 0.06))
+  let total = 0
+  for (let i = 0; i < tones.length; i++) {
+    if (tones[i] < 210 || colors[i] < 12) continue
+    const x = i % cols, y = Math.floor(i / cols)
+    if (!tinted(((y * step + mid) * width + x * step + mid) * 4)) continue
+    if (total === hits.length) return
+    hits[total++] = i
+    tiles[i] = 1
+    rising[Math.floor((x + y) / bin)]++
+    falling[Math.floor((cols - 1 - x + y) / bin)]++
+  }
+  if (total < tones.length * 0.01) return
+  const up = regularBands(rising, bin, cols, rows)
+  const down = regularBands(falling, bin, cols, rows)
+  if ((up > 0) === (down > 0)) return
+  const bands = up ? rising : falling
+  // 띠를 가로질러 여러 획이 보여야 한다. 단색 빗금과 한곳의 도장을 제외한다.
+  // 각 횡단선은 마지막 격자의 y+1을 기록한다. 같은 띠 안에서 끊기면 -1로 한 번만 센다.
+  const starts = new Int32Array(rows + cols)
+  let covered = 0, split = 0, used = 0
+  for (const i of hits.subarray(0, total)) {
+    const x = i % cols, y = Math.floor(i / cols)
+    const u = up ? x : cols - 1 - x
+    if (!bands[Math.floor((u + y) / bin)]) continue
+    hits[used++] = i
+    const line = rows + u - y
+    const last = starts[line]
+    if (last < 0) continue
+    if (!last) covered++
+    const gap = y + 1 - last
+    if (last && gap >= 3 && gap * 2 <= (up || down)) {
+      starts[line] = -1
+      split++
+    } else starts[line] = y + 1
+  }
+  if (covered < Math.min(cols, rows) / 2 || split * 3 < covered) return
+  // 압축으로 끊겨 보이는 표 선·점선을 거르기 위해 잉크 위의 색까지 확인한다.
+  if (overprint(data, width, rows * step, step, cols, hits.subarray(0, used)) === undefined) return
+
+  let out: Uint8Array | undefined
+  for (let i = cols; i < tiles.length - cols; i++) {
+    if (tiles[i] + tiles[i - 1] + tiles[i + 1] + tiles[i - cols] + tiles[i + cols] < 2) continue
+    const x = i % cols, y = Math.floor(i / cols)
+    if (!x || x === cols - 1 || !bands[Math.floor(((up ? x : cols - 1 - x) + y) / bin)]) continue
+    for (let v = y * step; v < (y + 1) * step; v++) {
+      for (let u = x * step; u < (x + 1) * step; u++) {
+        const p = (v * width + u) * 4
+        if (!tinted(p)) continue
+        out ??= copy(data)
+        out[p + first] = out[p + second] = data[p + channel]
+      }
+    }
+  }
+  return out
+}
+
+function regularBands(bands: Uint32Array, bin: number, cols: number, rows: number) {
+  const side = Math.min(cols, rows)
+  // 띠 폭보다 빈 간격이 넓고 띠 중심 사이의 거리가 한 칸 이내로 일치해야 한다.
+  for (let i = 0; i < bands.length; i++) {
+    const area = bin * Math.min(side, (i + 1) * bin, rows + cols - i * bin)
+    if (bands[i] > area / 3) return 0
+    if (bands[i] < area * 0.02) bands[i] = 0
+  }
+  let count = 0, last = 0, pitch = 0, widest = 0
+  for (let i = 0; i < bands.length; i++) {
+    if (!bands[i]) continue
+    const start = i
+    while (bands[i]) i++
+    const center = (start + i) / 2
+    widest = Math.max(widest, i - start)
+    if (pitch && Math.abs(center - last - pitch) > 1) return 0
+    if (count === 1) pitch = center - last
+    last = center
+    count++
+  }
+  return count >= 3 && pitch >= 2 * widest ? widest * bin : 0
 }
