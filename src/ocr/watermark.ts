@@ -15,7 +15,7 @@ export class WatermarkFilter {
     // 보정본은 최대 48 MB. 원본과 크기가 항상 같아야 좌표가 맞는다.
     const prev = this.previous
     this.previous = undefined
-    if (side < 256 || width * height > 12_000_000) return data
+    if (data.length === 0 || side < 256 || width * height > 12_000_000) return data
     const step = Math.max(3, Math.round(side / 440))
     const cols = Math.floor(width / step), rows = Math.floor(height / step)
     const n = cols * rows
@@ -180,19 +180,27 @@ function overprint(data: Uint8Array, width: number, height: number, step: number
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */
 function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number) {
   const tones = new Uint8Array(n), colors = new Uint8Array(n), solid = new Uint8Array(n)
+  const pixels = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  const opaqueWhite = -1
   let white = 0, count = 0, paleTiles = 0
-  for (let i = 0; i < n; i++) {
-    const x = (i % cols) * step, y = Math.floor(i / cols) * step
+  for (let i = 0, y = 0; i < n; y += step) for (let x = 0; x < cols * step; x += step, i++) {
     let sum = 0, color = 0, hits = 0, low = 255, high = 0
     for (let dy = 0; dy < step; dy++) {
       let p = ((y + dy) * width + x) * 4
       for (let dx = 0; dx < step; dx++, p += 4) {
-        if (data[p + 3] !== 255) continue
-        const v = Math.min(data[p], data[p + 1], data[p + 2])
+        if (p + 3 >= data.length) break
+        const rgba = pixels.getInt32(p, true)
+        if (rgba === opaqueWhite) {
+          white++
+          continue
+        }
+        if ((rgba >>> 24) !== 255) continue
+        const r = rgba & 255, g = (rgba >>> 8) & 255, b = (rgba >>> 16) & 255
+        const v = Math.min(r, g, b)
         if (v >= 245) white++
         if (v < 145 || v > 237) continue
         sum += v
-        color += Math.max(data[p], data[p + 1], data[p + 2]) - v
+        color += Math.max(r, g, b) - v
         low = Math.min(low, v)
         high = Math.max(high, v)
         hits++

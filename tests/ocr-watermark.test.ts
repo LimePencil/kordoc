@@ -106,6 +106,21 @@ describe("스캔 워터마크 전처리", () => {
     assert.match(validateOcrOptions({ ocrWatermark: "on" as never })!, /ocrWatermark/)
   })
 
+  it("시작 위치가 다른 바이트 뷰에서도 투명한 여백과 반투명 획을 구분한다", () => {
+    const data = sheet([253, 190, 190])
+    const start = pos(200, 251)
+    data[start + 3] = 254
+    const owner = new Uint8Array(data.length + 5)
+    const view = owner.subarray(3, 3 + data.length)
+    view.set(data)
+    const out = new WatermarkFilter().apply(view, side, side)
+    assert.equal(out[start + 1], 190)
+    assert.equal(out[start + 5], 255)
+    assert.deepEqual(view, data)
+    for (let p = 3; p < view.length / 2; p += 4) view[p] = 0
+    assert.ok(new WatermarkFilter().apply(view, side, side) === view)
+  })
+
   it("원본과 어두운 획은 그대로 두고 회색·유색의 넓은 사선만 밝힌다", () => {
     for (const tint of [[196, 196, 196], [250, 155, 160], [160, 155, 250]]) {
       const data = sheet(tint)
