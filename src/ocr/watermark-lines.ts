@@ -1,6 +1,7 @@
 import type { OcrLine } from "../types.js"
 import type { OcrItem } from "./engine.js"
-import { grayCrop, inkStats, ringBoxes, ringBullet } from "./line-split.js"
+import { grayCrop, inkStats } from "./ink.js"
+import { leadingRingPair, ringBoxes, ringBullet } from "./glyph-shapes.js"
 
 /** 보정한 쪽에서 잉크 상단이 흔들려도 같은 행의 칸은 왼쪽부터 읽는다. 원래 좌표는 유지한다. */
 export function orderWatermarkRows(lines: OcrLine[]): void {
@@ -29,7 +30,8 @@ export function orderWatermarkRows(lines: OcrLine[]): void {
 export function restoreWatermarkLeads(items: OcrItem[], original: Uint8Array, width: number): void {
   for (const item of items) {
     const number = /^(1\d|20)\)(?=\s*[가-힣])/.exec(item.text)
-    if (!number && !/^ㅇ\s*[가-힣]/.test(item.text)) continue
+    const pair = /^○0[가-힣]/.test(item.text)
+    if (!number && !pair && !/^ㅇ\s*[가-힣]/.test(item.text)) continue
     const { x, y, h } = item
     const w = Math.min(item.w, h * 3)
     const gray = grayCrop(original, width, { x, y, w, h })
@@ -40,6 +42,9 @@ export function restoreWatermarkLeads(items: OcrItem[], original: Uint8Array, wi
       const rings = ringBoxes(gray, w, h, ink)
       if (!rings.some(r => r.x0 < h * 0.2 && r.x1 <= h * 1.2 && r.inner.x1 - r.inner.x0 >= (r.x1 - r.x0) * 0.45)) continue
       item.text = String.fromCharCode(0x245f + Number(number[1])) + item.text.slice(number[0].length)
+    } else if (pair) {
+      if (!leadingRingPair(gray, w, h, ink)) continue
+      item.text = "○○" + item.text.slice(2)
     } else {
       // 가는 원이 끊긴 경우 배경 쪽으로 문턱을 늦춰 본다. 자모 ㅇ과 다른 큰 빈 고리만 허용한다.
       const loose = { ...ink, threshold: (ink.threshold + 255) / 2 }

@@ -44,3 +44,25 @@ it("원본에 고리가 있어야 글머리와 두 자리 원문자를 복원하
   assert.deepEqual(readLead("11)본문"), ["⑪본문", undefined])
   assert.deepEqual(readLead("21)본문"), ["21)본문", []])
 })
+
+it("한글 앞 ○0은 원본의 두 고리가 모두 ○일 때만 ○○로 복원한다", () => {
+  const lead = (text: string, left: number, right: number) => {
+    const data = new Uint8Array(100 * 25 * 4).fill(255)
+    for (const [cx, rx] of [[12, left], [39, right]]) {
+      if (!rx) continue
+      for (let y = 0; y < 25; y++) for (let x = cx - rx; x <= cx + rx; x++) {
+        if (Math.abs(Math.hypot(x - cx, (y - 12) * rx / 11) - rx) < 0.7) {
+          data.fill(0, (100 * y + x) * 4, (100 * y + x) * 4 + 3)
+        }
+      }
+    }
+    const line = { ...item(text, 0, 0, 25), chars: [] }
+    restoreWatermarkLeads([line], data, 100)
+    return [line.text, line.chars]
+  }
+  assert.deepEqual(lead("○0원", 11, 6), ["○0원", []])
+  assert.deepEqual(lead("○0시", 6, 11), ["○0시", []])
+  assert.deepEqual(lead("○0시", 11, 0), ["○0시", []])
+  assert.deepEqual(lead("○00명", 11, 11), ["○00명", []])
+  assert.deepEqual(lead("○0시", 11, 11), ["○○시", undefined])
+})
