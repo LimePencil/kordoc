@@ -117,17 +117,19 @@ function taggedScan(jpeg: Buffer, label: string): ArrayBuffer {
   return onePagePdf(scan + mark(label), jpeg, 120, 170)
 }
 
-it("그림 없이 짧은 본문과 태그 문구가 있는 쪽은 스캔으로 보지 않고 품질은 본문만 센다", async t => {
+it("그림 없이 태그 문구가 있는 쪽은 스캔으로 보지 않고 품질은 본문만 센다", async t => {
   const jpeg = await chartJpeg(120, 170)
   if (!jpeg) { t.skip("sharp 미설치"); return }
-  const pdf = onePagePdf(amount + mark("CONFIDENTIAL"), jpeg, 120, 170)
   let calls = 0
-  for (const ocr of [false, async () => { calls++; return "CONFIDENTIAL" }] as const) {
-    const r = await parse(pdf, { ocr })
-    assert.ok(r.success)
-    assert.equal(r.markdown, "CONFIDENTIAL\n\n7002 USD")
-    assert.equal(r.pageQuality?.[0].textChars, 7)
-    assert.ok(!r.isImageBased && !r.warnings?.some(w => w.code === "NEEDS_OCR"))
+  for (const body of ["", amount]) {
+    const pdf = onePagePdf(body + mark("CONFIDENTIAL"), jpeg, 120, 170)
+    for (const ocr of [false, async () => { calls++; return "CONFIDENTIAL" }] as const) {
+      const r = await parse(pdf, { ocr })
+      assert.ok(r.success)
+      assert.equal(r.markdown, body ? "CONFIDENTIAL\n\n7002 USD" : "CONFIDENTIAL")
+      assert.equal(r.pageQuality?.[0].textChars, body ? 7 : 0)
+      assert.ok(!r.isImageBased && !r.warnings?.some(w => w.code === "NEEDS_OCR"))
+    }
   }
   assert.equal(calls, 0)
 })
@@ -141,7 +143,7 @@ it("스캔 위의 짧은 금액과 OCR 글자 수를 비교할 때 첫 줄의 �
   assert.ok(off.warnings?.some(w => w.code === "NEEDS_OCR"))
   let calls = 0
   for (const ocrWatermark of [false, true]) {
-    for (const text of ["CONFIDENTIAL", "CONFIDENTIAL\r\nREF"]) {
+    for (const text of ["CONFIDENTIAL", "CONFIDENTIAL\r\nREF", "CONFIDENTIAL\rREF"]) {
       const r = await parse(pdf, { ocr: async () => { calls++; return text }, ocrWatermark })
       assert.ok(r.success)
       assert.equal(r.markdown, off.markdown)
@@ -149,7 +151,7 @@ it("스캔 위의 짧은 금액과 OCR 글자 수를 비교할 때 첫 줄의 �
       assert.ok(!r.pageQuality?.[0].ocrApplied && !r.warnings?.some(w => w.code === "OCR_APPLIED"))
     }
   }
-  assert.equal(calls, 4)
+  assert.equal(calls, 6)
   const more = await parse(pdf, { ocr: async () => "CONFIDENTIAL\n7002 USD received", ocrWatermark: true })
   assert.ok(more.success && more.pageQuality?.[0].ocrApplied)
   assert.ok(more.markdown.includes("7002 USD received"))

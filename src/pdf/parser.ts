@@ -91,7 +91,7 @@ function hasFullPageImage(ops: OpList, view: number[]): boolean {
 }
 
 function startsWithMark(first: IRBlock | undefined, mark: IRBlock): boolean {
-  return first?.type === "paragraph" && first.pageNumber === mark.pageNumber && first.text?.split(/\r?\n/, 1)[0] === mark.text
+  return first?.type === "paragraph" && first.pageNumber === mark.pageNumber && first.text?.split(/[\r\n]/, 1)[0] === mark.text
 }
 
 export { mergeCrossPageTables }
@@ -103,6 +103,8 @@ const MAX_PAGES = 5000
 const MAX_TOTAL_TEXT = 100 * 1024 * 1024 // 100MB
 /** 이 시간(ms)마다 쪽 사이에서 이벤트 루프에 차례를 넘긴다 */
 const YIELD_EVERY_MS = 50
+/** 이보다 쪽당 평균 글자 수가 적으면 문서에 텍스트층이 없다고 본다. */
+const MIN_TEXT_PER_PAGE = 10
 
 /** 블록 글의 공백(스페이스·탭·줄바꿈) 뺀 글자 수, 표는 칸 글까지. 쪽 품질(computePageQuality)의 textChars 와 같은 셈 */
 function nonSpaceChars(blocks: IRBlock[]): number {
@@ -248,6 +250,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // Read only nearby text margins; context never enters output, OCR, counts or progress.
     const headerContext: IRBlock[] = []
     const watermarks = new Map<number, IRBlock>()
+    const labelOnlyPages = new Set<number>()
     const markOnlyScans = options?.ocrWatermark && typeof options.ocr === "function" ? new Set<number>() : undefined
     if (pageFilter && options?.removeHeaderFooter !== false && pageFilter.size < effectivePageCount) {
       for (const number of selectionContextPages(pageFilter, effectivePageCount)) {
@@ -438,8 +441,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
 
         // 이미지 영역 감지 — 텍스트 없는 큰 이미지는 무음 정보손실이므로 가시화 (ODL 아이디어)
         const pageArea = pageW * pageH
-        if (pageArea > 0) {
-          const imageRegions = extractImageRegions(opList.fnArray, opList.argsArray)
+        const imageRegions = pageArea > 0 ? extractImageRegions(opList.fnArray, opList.argsArray) : []
+        if (imageRegions.length) {
           let uncovered = 0
           for (const r of imageRegions) {
             const area = (r.x2 - r.x1) * (r.y2 - r.y1)
@@ -511,8 +514,11 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         pageQuality.push(quality)
         const mark = watermarks.get(i)
         // 큰 그림 없이 온전한 본문이 있으면 문서의 텍스트층 판정에 표시 문구도 센다. 쪽 품질은 본문만 본다.
-        if (mark?.text && !inferred && !pagesWithLargeImage.has(i) && textLayerUsable(quality)) {
-          totalChars += mark.text.replace(/\s/g, "").length
+        if (mark?.text && !inferred && !pagesWithLargeImage.has(i)) {
+          const chars = mark.text.replace(/\s/g, "").length
+          if (textLayerUsable(quality)) totalChars += chars
+          // 문구만 있는 표지는 그 길이가 다른 스캔 쪽의 OCR 여부를 바꾸지 않게 따로 둔다.
+          else if (!quality.textChars && !imageRegions.length && !vector.glyphs && chars >= MIN_TEXT_PER_PAGE) labelOnlyPages.add(i)
         }
         // 표시 문구 외에 글이 있으면 같은 제목일 수 있으므로 OCR 첫 줄과 합치지 않는다.
         if (markOnlyScans && mark && !layer.length && pagesWithLargeImage.has(i) &&
@@ -545,11 +551,10 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     /** pdfium(OCR·쪽 그림·수식)에 맡기지 않는 쪽: 압축 폭탄 의심 쪽, 문서를 여는 동안 걸렸으면 모든 쪽 */
     const bombSuspect = (p: number) => doc.openDecodeLimits > 0 || bombPages.has(p)
     const parsedPageCount = parsedPages || (pageFilter ? pageFilter.size : effectivePageCount)
-    // 문서 단위 이미지 기반 판정 (평균 10자/페이지 미만 = 텍스트층 부재)
-    const isImageBased = pageFilter?.size !== 0 && totalChars / Math.max(parsedPageCount, 1) < 10
+    const isImageBased = pageFilter?.size !== 0 && totalChars < (Math.max(parsedPageCount, 1) - labelOnlyPages.size) * MIN_TEXT_PER_PAGE
 
     // ── OCR 실행 (옵션) — 페이지 단위 선정·병합 ──
-    // 대상: "force"=전 페이지 / 문서가 이미지 기반=전 페이지 /
+    // 대상: "force"=전 페이지 / 문서가 이미지 기반=문구만 있는 표지를 뺀 전 페이지 /
     //       그 외=품질 신호가 OCR 을 권하는 페이지만 (깨진 텍스트층 포함 — F1,
     //       혼합 문서의 스캔 페이지 포함 — F2). 정상 페이지 파싱 결과는 유지 (F3).
     const ocrDone = new Set<number>()
@@ -570,7 +575,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       const inScope = (p: number) => !pageFilter || pageFilter.has(p)
       const targets = new Set<number>()
       if (options?.ocr === "force" || isImageBased) {
-        for (let i = 1; i <= effectivePageCount; i++) if (inScope(i)) targets.add(i)
+        for (let i = 1; i <= effectivePageCount; i++) {
+          if (inScope(i) && (options?.ocr === "force" || !labelOnlyPages.has(i))) targets.add(i)
+        }
       } else {
         for (const pq of pageQuality) {
           if (!pq.needsOcr) continue
