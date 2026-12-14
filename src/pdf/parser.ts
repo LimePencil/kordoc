@@ -81,6 +81,12 @@ export function ocrImageRegions(regions: Map<number, ImageRegion[]>, large: Set<
   return out
 }
 
+function providerStartsWithMark(first: IRBlock | undefined, mark: IRBlock, regions?: ImageRegion[], width?: number, height?: number): boolean {
+  if (!first || first.pageNumber !== mark.pageNumber || first.type !== "paragraph" || first.bbox) return false
+  if (!width || !height || first.text?.split(/\r?\n/, 1)[0] !== mark.text) return false
+  return !!regions?.some(r => r.x1 <= 0 && r.y1 <= 0 && r.x2 >= width && r.y2 >= height)
+}
+
 export { mergeCrossPageTables }
 export { cleanPdfText }
 export { detectTableCaptions, detectKoreanListBlocks, removeHeaderFooterBlocks }
@@ -741,7 +747,11 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       let at = 0
       for (const [pageNumber, mark] of watermarks) {
         while (at < body.length && (body[at].pageNumber ?? 0) < pageNumber) blocks.push(body[at++])
-        blocks.push(mark)
+        const first = body[at]
+        if (options?.ocrWatermark && typeof options.ocr === "function" && ocrDone.has(pageNumber) &&
+          providerStartsWithMark(first, mark, ocrRegions.get(pageNumber), pageWidths.get(pageNumber), pageHeights.get(pageNumber))) {
+          watermarks.set(pageNumber, first)
+        } else blocks.push(mark)
       }
       while (at < body.length) blocks.push(body[at++])
     }

@@ -131,6 +131,31 @@ it("스캔 쪽을 읽지 못하면 워터마크와 원본 그림을 남기고 OC
   assert.ok(!empty.pageQuality?.[0].ocrApplied)
 })
 
+it("워터마크 보정을 켜면 스캔 첫 줄과 같은 문구는 다시 붙이지 않고 나머지 글은 보존한다", async t => {
+  const jpeg = await chartJpeg(120, 170)
+  if (!jpeg) { t.skip("sharp 미설치"); return }
+  const pdf = taggedScan(jpeg, "$<sub>")
+  const label = "\\$\\<sub>"
+  const ocr = async () => "$<sub>\r\n$<sub> bulletin\n$<sub>\nBody"
+  const off = await parse(pdf, { ocr, images: false })
+  const on = await parse(pdf, { ocr, images: false, ocrWatermark: true })
+  assert.ok(off.success && on.success)
+  assert.equal(off.blocks[0].text, label)
+  assert.deepEqual(on.blocks, off.blocks.slice(1))
+  assert.equal(on.blocks[0].text, `${label}\r\n${label} bulletin\n${label}\nBody`)
+  assert.equal(on.images, undefined)
+  assert.equal(on.pages?.[0].markdown, on.markdown)
+})
+
+it("본문의 같은 단어나 첫 줄이 아닌 표식은 따로 남긴다", async t => {
+  const jpeg = await chartJpeg(120, 170)
+  if (!jpeg) { t.skip("sharp 미설치"); return }
+  const body = "DRAFT bulletin\nDRAFT\n42"
+  const r = await parse(taggedScan(jpeg, "DRAFT"), { ocr: async () => body, ocrWatermark: true })
+  assert.ok(r.success)
+  assert.deepEqual(r.blocks.filter(b => b.type === "paragraph").map(b => b.text), ["DRAFT", body])
+})
+
 async function tableChartPdfOrNull(): Promise<ArrayBuffer | null> {
   const jpeg = await chartJpeg(420, 440)
   return jpeg ? tableChartPdf(jpeg, 420, 440) : null
