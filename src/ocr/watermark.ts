@@ -1,5 +1,8 @@
 const PALE_TONE = 225
 
+type CopyPixels = (source: Uint8Array) => Uint8Array
+const copyPixels: CopyPixels = source => new Uint8Array(source)
+
 /**
  * 스캔에 합성된 연한 글씨를 OCR 입력이나 별도 출력용 사본에서 완화한다.
  * OCR 전에 쪽 전체를 이진화하면 가는 획과 소수점까지 손상된다. 작은 격자에서 비슷한
@@ -9,7 +12,8 @@ export class WatermarkFilter {
   // 문서마다 한 인스턴스. 앞쪽의 격자 밝기만 보관하며 다른 판형에서는 쓰지 않는다.
   private previous?: { width: number; height: number; tones: Uint8Array }
 
-  apply(data: Uint8Array, width: number, height: number, target: "builtin" | "provider" | "export" = "builtin"): Uint8Array {
+  apply(data: Uint8Array, width: number, height: number, target: "builtin" | "provider" | "export" = "builtin",
+    copy: CopyPixels = copyPixels): Uint8Array {
     const builtin = target === "builtin"
     const side = Math.min(width, height)
     // 보정본은 최대 48 MB. 원본과 크기가 항상 같아야 좌표가 맞는다.
@@ -117,7 +121,7 @@ export class WatermarkFilter {
       }
       const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
       if (dense && tint === undefined) continue
-      result ??= new Uint8Array(data)
+      result ??= copy(data)
       for (const i of column ?? queue.subarray(0, size)) {
         const x = (i % cols) * step, y = Math.floor(i / cols) * step
         const bg = prior && Math.abs(prior[i] - tones[i]) <= 10 ? Math.max(prior[i], tones[i]) : tones[i]

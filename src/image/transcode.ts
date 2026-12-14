@@ -290,6 +290,27 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Uint
   return assemblePng(width, height, deflateSync(pngScanlines(width, height, rgba, 4)))
 }
 
+/** 보정할 때만 PNG 스캔라인의 뒤쪽을 RGBA 사본으로 빌려 쓴다. */
+export function encodeEditedPng(width: number, height: number,
+  edit: (copy: (source: Uint8Array) => Uint8Array) => Uint8Array): Uint8Array {
+  let raw: Uint8Array | undefined
+  const pixels = edit(source => {
+    raw = new Uint8Array(pngScanlineBytes(width, height))
+    const copy = raw.subarray(height)
+    copy.set(source.subarray(0, copy.length))
+    return copy
+  })
+  if (!raw || pixels.buffer !== raw.buffer) return encodePng(width, height, pixels)
+  // 앞에 남긴 height 바이트를 각 행의 필터 바이트로 나눈다. 위에서부터 옮기면 다음 행은 덮지 않는다.
+  const stride = width * 4
+  for (let y = 0; y < height; y++) {
+    const src = height + y * stride, dst = y * (stride + 1)
+    raw[dst] = 0
+    raw.copyWithin(dst + 1, src, src + stride)
+  }
+  return assemblePng(width, height, deflateSync(raw))
+}
+
 /** PDF 전용 — 같은 스캔라인을 zlib 스레드 풀에서 압축하고, 실패하면 동기로 다시 시도한다 */
 export async function encodePngAsync(width: number, height: number, pixels: Uint8Array | Uint8ClampedArray, channels: 3 | 4 = 4): Promise<Uint8Array> {
   const raw = pngScanlines(width, height, pixels, channels)

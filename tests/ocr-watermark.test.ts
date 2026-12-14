@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { parse, type ParseOptions } from "../src/index.js"
+import { encodePng } from "../src/image/transcode.js"
 import { PageImageSink } from "../src/ocr/page-images.js"
 import { cliOcrEngineOptions } from "../src/cli/convert.js"
 import { builtinOcrConfig } from "../src/ocr/pdf-ocr.js"
@@ -444,5 +445,27 @@ it("머리말의 색 띠와 겹친 로고는 보존하고 회색 선에 붙거�
       assert.equal(out[pos(96, 24) + 1], 255)
       assert.equal(out[pos(384, 336) + 1], 255)
     }
+  }
+})
+
+it("내보내기는 첫 보정 때만 복사하고 홀수 크기와 원본 뷰의 바깥 바이트를 보존한다", async () => {
+  const width = side + 1, height = side + 3, stride = width * 4
+  for (const [i, source] of [sheet([], 0), sheet(), sheet([251, 180, 180])].entries()) {
+    const owner = new Uint8Array(stride * height + 42).fill(217)
+    const data = owner.subarray(13, 13 + stride * height + (i === 1 ? 7 : 0))
+    data.fill(255)
+    for (let y = 0; y < side; y++) data.set(source.subarray(pos(0, y), pos(0, y + 1)), y * stride)
+    for (let y = 0; y < height; y++) data.set([12, y % 100, 41, 255], y * stride + 8)
+    const before = owner.slice()
+    let copies = 0
+    const pixels = new WatermarkFilter().apply(data, width, height, "export", original => {
+      copies++
+      return new Uint8Array(original)
+    })
+    assert.equal(copies, i === 0 ? 0 : 1)
+    assert.equal(pixels === data, i === 0)
+    const page = await new PageImageSink("watermark-reduced").encode(1, { data, width, height })
+    assert.deepEqual(page.data, encodePng(width, height, pixels))
+    assert.deepEqual(owner, before)
   }
 })
