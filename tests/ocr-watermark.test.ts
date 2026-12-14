@@ -618,3 +618,51 @@ it("1,200만 화소를 넘으면 OCR 입력은 그대로 두고 내보낼 때만
   assert.ok(before < 245 && out[p] >= 250)
   assert.equal(data[p], before)
 })
+
+function withPaper(data: Uint8Array, rgb = [244, 242, 240]) {
+  for (let p = 0; p < data.length; p += 4) if (data[p] === 255) data.set(rgb, p)
+  return data
+}
+
+it("옅은 색지의 반복 사선은 내보낼 때만 보정하고 본문과 진한 로고는 남긴다", () => {
+  const data = withPaper(paleLines([240, 555, 870], 0))
+  const logo = pos(203, 354)
+  data.set([248, 119, 42], logo)
+  const short = sheet([195, 195, 195], 22)
+  for (let p = 0; p < data.length; p += 4) if (short[p] === 195) data.fill(195, p, p + 3)
+  const before = data.slice()
+  const filter = new WatermarkFilter()
+  for (const target of ["builtin", "provider"] as const) assert.ok(filter.apply(data, side, side, target) === data)
+  const out = filter.apply(data, side, side, "export")
+  assert.equal(out[pos(201, 354) + 1], 251)
+  for (const p of [logo, pos(201, 341), pos(10, 10)]) {
+    assert.deepEqual(out.subarray(p, p + 4), data.subarray(p, p + 4))
+  }
+  assert.deepEqual(data, before)
+  // 색지에서 찾은 작은 획을 다음 쪽의 반복 근거로 쓰지 않는다.
+  assert.ok(filter.apply(short, side, side, "export") === short)
+})
+
+it("어둡거나 채도가 높은 바탕과 색지의 일반 회색 획은 보정하지 않는다", () => {
+  const marked = () => paleLines([240, 555, 870], 0)
+  // 격자 중심은 모두 밝아도 실제 여백이 부족한 줄무늬.
+  const stripes = withPaper(marked())
+  for (let p = 0; p < stripes.length; p += 4) {
+    if (stripes[p] === 244 && (p / 4) % 3 !== 1) stripes.fill(30, p, p + 3)
+  }
+  for (const data of [stripes, withPaper(sheet()), withPaper(marked(), [237, 237, 237]),
+    withPaper(marked(), [254, 240, 240]), withPaper(marked(), [244, 242, 240, 254])]) {
+    assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data)
+  }
+})
+
+it("색지 아래쪽에만 반복된 사선도 쪽을 뒤집었을 때와 같이 보정한다", () => {
+  const top = 420, height = side + top
+  const data = new Uint8Array(side * height * 4).fill(255)
+  data.set(paleLines([240, 555, 870], 0), pos(0, top))
+  withPaper(data)
+  const flipped = rotateQuarter(data, side, height, 180).rgba
+  const reduce = (image: Uint8Array) => new WatermarkFilter().apply(image, side, height, "export")
+  assert.equal(reduce(flipped)[pos(side - 1 - 201, side - 1 - 354) + 1], 251)
+  assert.equal(reduce(data)[pos(201, top + 354) + 1], 251)
+})

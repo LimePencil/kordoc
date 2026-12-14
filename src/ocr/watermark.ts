@@ -27,24 +27,16 @@ export class WatermarkFilter {
     const step = Math.max(3, Math.round(side / 440))
     const cols = Math.floor(width / step), rows = Math.floor(height / step)
     const n = cols * rows
-    // 큰 쪽은 옅은 사선만 보정한다. 격자 중심의 유색 점이 1% 미만이면 사선 판정을 통과할 수 없다.
-    if (large) {
-      const mid = Math.floor(step / 2), need = n * MIN_TINT_SHARE
-      let possible = 0
-      for (let i = 0; i < n && possible < need; i++) {
-        const x = i % cols, y = Math.floor(i / cols)
-        const p = ((y * step + mid) * width + x * step + mid) * 4
-        const r = data[p], g = data[p + 1], b = data[p + 2]
-        const high = Math.max(r, g, b), low = Math.min(r, g, b)
-        if (high >= 245 && low >= 210 && high - low >= 12 && data[p + 3] === 255) possible++
-      }
-      if (possible < need) return data
-    }
+    // 큰 쪽은 옅은 사선만 보정하므로 격자 중심부터 확인한다.
+    if (large && !enoughTint(data, width, step, cols, n)) return data
     const minWhite = width * height * 0.62
-    const { tones, colors, solid, count, white, paleTiles, tints } = sampleTiles(data, width, step, cols, n, minWhite)
-    if (white < minWhite) return data
+    const { tones, colors, solid, count, white, cast, paleTiles, tints } =
+      sampleTiles(data, width, step, cols, n, minWhite, target === "export", large)
+    if (white < minWhite && !cast) return data
+    // 색지는 반복 사선만 검사하고 다음 쪽의 반복 근거로 쓰지 않는다.
+    const paleOnly = large || cast
     // 짙은 회색 문구를 밝히면 내장 OCR이 맞게 읽은 글자도 달라져 그 경로는 원본을 유지한다.
-    if (count < 24) return builtin || large ? data : darkDiagonal(data, width, height, step, copy)
+    if (count < 24) return builtin || paleOnly ? data : darkDiagonal(data, width, height, step, copy)
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
     const shadeLimit = n * 0.14
@@ -62,13 +54,13 @@ export class WatermarkFilter {
     // 차트 축·표 선이 대각선과 닿으면 하나의 큰 성분으로 합쳐진다. 묶기 전에 긴 직선을 분리한다.
     const prior = !dense && prev?.width === width && prev.height === height ? prev.tones : undefined
     const rules = straightRules(tones, cols, rows)
-    if (!dense && !large) this.previous = { width, height, tones }
+    if (!dense && !paleOnly) this.previous = { width, height, tones }
     const channel = tints.indexOf(Math.max(...tints))
     if (target === "export" && !dense && tints[channel] >= n * MIN_TINT_SHARE) {
       const reduced = paleDiagonals(data, width, step, cols, tones, colors, channel, copy)
       if (reduced) return reduced
     }
-    if (large) return data
+    if (paleOnly) return data
     const seen = new Uint8Array(n), queue = new Int32Array(count)
     const histogram = new Uint32Array(256)
     let result: Uint8Array | undefined
@@ -207,17 +199,44 @@ function overprint(data: Uint8Array, width: number, height: number, step: number
   }
 }
 
+/** 한 채널의 유색 격자가 1% 이상일 수 있는지 남은 중심으로 상한을 잰다. */
+function enoughTint(data: Uint8Array, width: number, step: number, cols: number, n: number, start = 0, seen = 0) {
+  const mid = Math.floor(step / 2), need = n * MIN_TINT_SHARE
+  if (seen >= need) return true
+  for (let i = start; i < n; i += cols) {
+    if (seen + n - i < need) break
+    let p = ((i / cols * step + mid) * width + mid) * 4
+    const end = p + cols * step * 4
+    for (; p < end; p += step * 4) {
+      const r = data[p], g = data[p + 1], b = data[p + 2]
+      const high = Math.max(r, g, b)
+      if (high < 245) continue
+      const low = Math.min(r, g, b)
+      if (low >= 210 && high - low >= 12 && data[p + 3] === 255 && ++seen >= need) return true
+    }
+  }
+  return false
+}
+
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */
-function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number, minWhite: number) {
+function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number,
+  minWhite: number, allowCast: boolean, tintChecked: boolean) {
   const tones = new Uint8Array(n), colors = new Uint8Array(n), solid = new Uint8Array(n)
   const tints = [0, 0, 0]
   const mid = Math.floor(step / 2)
   const pixels = new DataView(data.buffer, data.byteOffset, data.byteLength)
   const opaqueWhite = -1
-  let white = 0, count = 0, paleTiles = 0
+  // 단색 바탕은 마지막으로 확인한 불투명 색과 RGBA 전체가 같으면 바로 센다.
+  let paperColor = opaqueWhite
+  let white = 0, count = 0, paleTiles = 0, paper = 0
   for (let i = 0, y = 0; i < n; y += step) {
-    // 남은 칸이 모두 흰색이어도 여백이 부족하면 더 읽지 않는다.
-    if (white + (n - i) * step * step < minWhite) break
+    const possible = white + (n - i) * step * step
+    if (possible < minWhite) {
+      if (!allowCast || possible + paper < minWhite) break
+      // 문구가 아래쪽에 몰려 있을 수도 있어 남은 격자 중심까지 한 번만 확인한다.
+      if (!tintChecked && !enoughTint(data, width, step, cols, n, i, Math.max(...tints))) break
+      tintChecked = true
+    }
     for (let x = 0; x < cols * step; x += step, i++) {
       let sum = 0, color = 0, hits = 0, low = 255, high = 0
       for (let dy = 0; dy < step; dy++) {
@@ -229,11 +248,23 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
             white++
             continue
           }
+          if (rgba === paperColor) {
+            paper++
+            continue
+          }
           if ((rgba >>> 24) !== 255) continue
           const r = rgba & 255, g = (rgba >>> 8) & 255, b = (rgba >>> 16) & 255
           const v = Math.min(r, g, b)
-          if (v >= 245) white++
-          if (v < 145 || v > 237) continue
+          if (v < 145) continue
+          // 음영보다 밝고 채널 차가 작은 바탕만 흰색과 별도로 센다.
+          if (v > 237) {
+            if (v >= 245) white++
+            else if (Math.max(r, g, b) - v <= 8) {
+              paper++
+              paperColor = rgba
+            }
+            continue
+          }
           sum += v
           color += Math.max(r, g, b) - v
           low = Math.min(low, v)
@@ -255,7 +286,8 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
       }
     }
   }
-  return { tones, colors, solid, count, white, paleTiles, tints }
+  const cast = allowCast && white < minWhite && white + paper >= minWhite && Math.max(...tints) >= n * MIN_TINT_SHARE
+  return { tones, colors, solid, count, white, cast, paleTiles, tints }
 }
 
 /** 머리말·꼬리말에서 색 띠를 직선으로 분리하고 남은 로고 조각을 보호한다. 보정 범위처럼 한 칸 더 본다. */
