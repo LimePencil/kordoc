@@ -103,6 +103,8 @@ public final class ParseOptions {
         public Builder ocr(boolean v) { return put("ocr", v); }
         /** 전 쪽 강제 OCR */
         public Builder ocrForce() { wire.put("ocr", "force"); return this; }
+        /** OCR 입력의 연한 워터마크를 완화한다. 실험적이며 기본값은 꺼짐이다. */
+        public Builder ocrWatermark(boolean v) { return put("ocrWatermark", v); }
         /** true: 내장 OCR 이 읽은 줄(래스터 px 상자·신뢰도)을 결과 ocrLines 로 ({@link ParseResult#ocrLines()}) */
         public Builder ocrLines(boolean v) { return put("ocrLines", v); }
         /** ocrLines 에 저신뢰로 버린 줄도 dropped 로 함께 */

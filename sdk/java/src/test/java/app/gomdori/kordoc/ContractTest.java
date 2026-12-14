@@ -27,7 +27,7 @@ class ContractTest {
         assertTrue(ParseOptions.defaults().wireOptions().isEmpty(), "지정하지 않으면 키가 없다(엔진 기본값)");
         assertEquals("[1,3]", ParseOptions.builder().pages(List.of(1, 3)).build().wireOptions().get("pages").toString());
         assertEquals("force", ParseOptions.builder().ocrForce().build().wireOptions().get("ocr").asText());
-        assertEquals(reqs.get(3).get("options"), ParseOptions.builder().ocr(true).ocrLinesAll().ocrDet("server").ocrDetLongSide(1920)
+        assertEquals(reqs.get(3).get("options"), ParseOptions.builder().ocr(true).ocrWatermark(true).ocrLinesAll().ocrDet("server").ocrDetLongSide(1920)
                 .ocrRec(new OcrModelFile(Path.of("/abs/models/rec.onnx"), "a".repeat(64))).build().wireOptions());
         // 손글씨 rec 프리셋은 문자열 그대로(경로로 바꾸지 않는다)
         assertEquals(reqs.get(4).get("options"), ParseOptions.builder().ocr(true).ocrRec("handwriting").build().wireOptions());
@@ -57,9 +57,9 @@ class ContractTest {
                 .tables(false).plain(true).scriptTags(false).removeHeaderFooter(false).dedupeRunningHeaders(true)
                 .keepTrailingEmptyCols(true).keepEmptyParagraphs(true).includeFieldPlaceholders(true).pages("1-2")
                 .images(false).inlineImages(true).qrCodes(true).charts(true).imageFormat("webp").imagePlacement("flow").dropBlankImages(true).ocr(true).formulaOcr(false).password("pw")
-                .ocrLines(true).ocrDet("server").ocrDetLongSide(1920).ocrRec(new OcrModelFile(Path.of("/m/rec.onnx"), "a".repeat(64)))
+                .ocrWatermark(true).ocrLines(true).ocrDet("server").ocrDetLongSide(1920).ocrRec(new OcrModelFile(Path.of("/m/rec.onnx"), "a".repeat(64)))
                 .ocrRecDict(new OcrModelFile(Path.of("/m/rec.yml"), "a".repeat(64))).pageImages("webp").ocrLineCandidates(3).ocrChars(3).build().wireOptions();
-        assertEquals(32, all.size());
+        assertEquals(33, all.size());
     }
 
     /** 빌더 메서드가 내는 wire 키 전체가 엔진 허용 목록의 사본(fixture options)과 같다. 58차 리뷰: imageAlt·xlsxPercent·pptxOrder·maxImages·maxImageBytes·memos 가 없었다 */
