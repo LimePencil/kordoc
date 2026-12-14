@@ -100,9 +100,18 @@ export function occludedTextItems(items: PdfTextItem[], fnArray: ArrayLike<numbe
     if (!t) continue
     // 아이템 글이 연산자 글과 이 지점까지 어긋나면 이후는 짚을 수 없다
     if (drawn.slice(start, pos) !== t) break
-    const [a, b, , , e, f] = it.transform
+    const [a, b, c, d, e, f] = it.transform
     const size = Math.hypot(a, b) || it.height
     const r: Rect = { x1: e, y1: f, x2: e + it.width, y2: f + size }
+    // 회전한 워터마크의 폭은 기준선 방향이다. 가로로 놓고 재면 세로 글자 옆의 배경이 글을 덮은 것으로 보인다.
+    // 진행 벡터와 글자 높이 벡터가 만드는 네 꼭짓점을 모두 포함하는 상자를 쓴다.
+    if (it.watermark && b && size) {
+      const dx = a / size * it.width, dy = b / size * it.width
+      r.x1 = e + Math.min(0, dx) + Math.min(0, c)
+      r.x2 = e + Math.max(0, dx) + Math.max(0, c)
+      r.y1 = f + Math.min(0, dy) + Math.min(0, d)
+      r.y2 = f + Math.max(0, dy) + Math.max(0, d)
+    }
     if (covers.some(c => c.at >= pos && r.x1 >= c.rect.x1 - 1 && r.x2 <= c.rect.x2 + 1 && r.y1 >= c.rect.y1 - 1 && r.y2 <= c.rect.y2 + 1)) hidden.add(it)
   }
   return hidden

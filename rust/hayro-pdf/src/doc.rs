@@ -252,6 +252,11 @@ impl<'a> Events<'_, 'a> {
             Item::EndText => self.buf.push(END_TEXT),
             Item::TextMatrix => self.buf.push(TEXT_MATRIX),
             Item::FormEnd => self.buf.push(FORM_END),
+            Item::WatermarkBegin => {
+                let tag = self.s("Artifact".into());
+                self.buf.extend_from_slice(&[MARK_BEGIN, tag, -1.0, 0.0, 1.0]);
+            }
+            Item::WatermarkEnd => self.buf.push(MARK_END),
             Item::Font(n, size, b) => { let n = self.s(n); let b = self.s(b); self.buf.extend_from_slice(&[FONT, n, size as f64, b]) }
             Item::FontKey(fd) => {
                 let key = fd.obj_id().map(|id| format!("hy_{}_{}", id.obj_number, id.gen_number)).unwrap_or_default();
@@ -464,7 +469,11 @@ impl<'a> Device<'a> for Events<'_, 'a> {
         let t = self.s(String::from_utf8_lossy(tag).into_owned());
         // /ActualText 는 PDF 글 문자열의 바이트를 글자 하나씩으로 싣는다(디코딩은 src/pdf/hayro-meta.ts pdfString). 없으면 0, 있으면 문자열 번호 + 1
         let actual = props.and_then(|d| d.get::<hayro_syntax::object::String<'_>>(b"ActualText".as_ref())).map(|s| { let v: String = s.to_vec().iter().map(|&b| b as char).collect(); self.s(v) + 1.0 }).unwrap_or(0.0);
-        self.buf.extend_from_slice(&[MARK_BEGIN, t, mcid, actual]);
+        // /Artifact 하나로는 머리말·바닥글·장식과 워터마크를 구분할 수 없다.
+        // 해석기가 /Properties 이름을 푼 사전에서도 같은 Subtype을 읽는다.
+        let watermark = tag == b"Artifact" && props.and_then(|d| d.get::<Name<'_>>(b"Subtype"))
+            .is_some_and(|n| n.as_ref() == b"Watermark");
+        self.buf.extend_from_slice(&[MARK_BEGIN, t, mcid, actual, if watermark { 1.0 } else { 0.0 }]);
     }
     fn end_marked_content(&mut self) {
         let Some(it) = self.next("end_marked_content", false) else { return };

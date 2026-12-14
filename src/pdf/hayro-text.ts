@@ -21,7 +21,7 @@ export const EV = { GLYPH: 1, SAVE: 2, RESTORE: 3, BEGIN_TEXT: 4, END_TEXT: 5, F
   /** 연산자 목록의 CTM 에 곱할 행렬(주석 appearance 앞뒤) */
   CTM: 29 } as const
 const { GLYPH, SAVE, RESTORE, FONT, XOBJECT, MARK_BEGIN, MARK_END } = EV
-const FIXED: Record<number, number> = { 1: 32, 6: 4, 7: 2, 8: 4, 21: 11, 22: 11, 24: 2, 27: 2, 28: 2, 29: 7 }
+const FIXED: Record<number, number> = { 1: 32, 6: 4, 7: 2, 8: 5, 21: 11, 22: 11, 24: 2, 27: 2, 28: 2, 29: 7 }
 
 /** 경로 조각 수(또는 사각형 표시 −1)부터 쓰는 수의 개수. 조각: 0 MoveTo·1 LineTo·2 2차 곡선·3 3차 곡선·4 닫기·5 `re` 로 시작한 MoveTo */
 export function pathLength(ev: ArrayLike<number>, at: number): number {
@@ -196,6 +196,8 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
     tci.totalWidth += tci.width * tci.scale
     // pdfjs runBidiTransform — normalizeUnicode 로 합자(ﬁ ﬂ)·호환 문자를 풀고, bidi 로 오른쪽에서 왼쪽으로 쓰는 글자를 논리 순서로 되돌린다
     const it: PdfTextItem & { hasEOL?: boolean } = { str: bidi(normalizeUnicode(item.str.join(""))).str, transform: item.t, width: tci.totalWidth, height: tci.height, fontName: item.fontName }
+    // 세로·대각선 식별 도장. 도표 축, 본문 인용, 같은 글꼴을 쓰는 일반 글은 건드리지 않는다.
+    if (res === "arXivStAmP" && item.t[1] !== 0 && /^arXiv:\d{4}\.\d{4,5}v\d+\b/.test(it.str)) it.watermark = true
     if (eol) it.hasEOL = true
     items.push(it)
     item = null
@@ -215,6 +217,10 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
   let maskDepth = 0, tmLive = false
   // pdfjs 는 폼 XObject 를 새 getTextContent 호출로 읽는다 — 안에서는 새 textContentItem 이고, 끝나면 바깥 것으로 돌아온다
   const tciStack: Tci[] = []
+  // MARK_BEGIN = [종류, 태그, MCID, ActualText, 워터마크]. 닫힌 최외곽 범위만 한 번 표시한다.
+  // 폼 안의 불균형한 EMC가 호출한 쪽의 표식을 닫거나, 닫히지 않은 표식이 다음 본문으로 새지 않도록 한다.
+  let depth = 0, base = 0, markDepth = 0, markStart = 0
+  const bases: number[] = []
   for (let i = 0; i < ev.length; i += eventLength(ev, i)) {
     const type = ev[i]!
     if (type === EV.SMASK_BEGIN) { maskDepth++; continue }
@@ -244,10 +250,27 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
         if (font === prevKey) font = key
         if (item?.fontName === prevKey) { item.fontName = key; tci.fontName = key }
       }
-    } else if (type === XOBJECT || type === MARK_BEGIN || type === MARK_END) flush()
-    else if (type === EV.FORM_BEGIN) { flush(); resetLastChars(); tciStack.push(tci); tci = freshTci() }
-    else if (type === EV.FORM_END) { flush(); resetLastChars(); tci = tciStack.pop() ?? freshTci() }
-    else if (type === GLYPH) {
+    } else if (type === XOBJECT) flush()
+    else if (type === MARK_BEGIN) {
+      flush()
+      depth++
+      if (!markDepth && ev[i + 4]) { markDepth = depth; markStart = items.length }
+    } else if (type === MARK_END) {
+      flush()
+      if (depth <= base) continue
+      if (depth === markDepth) {
+        for (let j = markStart; j < items.length; j++) items[j].watermark = true
+        markDepth = 0
+      }
+      depth--
+    } else if (type === EV.FORM_BEGIN) {
+      flush(); resetLastChars(); tciStack.push(tci); tci = freshTci()
+      bases.push(base); base = depth
+    } else if (type === EV.FORM_END) {
+      flush(); resetLastChars(); tci = tciStack.pop() ?? freshTci()
+      if (markDepth > base) markDepth = 0
+      depth = base; base = bases.pop() ?? 0
+    } else if (type === GLYPH) {
       const cp = ev[i + 1]!
       // 유니코드 없음(cp 0)은 pdf.js 처럼 글자 코드를 글자로(크레이트 shadow.rs 의 폭 셈과 같게). 이 글자로 quality 가 NEEDS_OCR 을 판정한다
       let u = cp === 0x110000 ? "\u0000" : cp > 0 ? String.fromCodePoint(cp) : cp < 0 ? strs[-cp - 1] ?? "" : String.fromCharCode(ev[i + 2]!)

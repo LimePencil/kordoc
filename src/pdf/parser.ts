@@ -211,13 +211,14 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // A selected page alone cannot establish the existing three-page repetition rule.
     // Read only nearby text margins; context never enters output, OCR, counts or progress.
     const headerContext: IRBlock[] = []
+    const watermarks = new Map<number, string>()
     if (pageFilter && options?.removeHeaderFooter !== false && pageFilter.size < effectivePageCount) {
       for (const number of selectionContextPages(pageFilter, effectivePageCount)) {
         try {
           const view = doc.pageView(number - 1)
           const content = hayroTextPage(doc, number)
           pageHeights.set(number, view[3]! - view[1]!)
-          pushAll(headerContext, marginContextBlocks(content.items, number, view))
+          pushAll(headerContext, marginContextBlocks(content.items.filter(it => !it.watermark), number, view))
         } catch { /* unavailable context leaves selected content intact */ }
       }
     }
@@ -296,7 +297,16 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         restoreSoftHyphens()
         // 공백으로 적힌 글머리 점 — 글리프 흐름을 맞대는 위 단계들이 끝난 뒤에 덧붙인다
         pushAll(rawItems, spaceMappedDots(rawOps.fnArray, rawOps.argsArray, n => fontObj(n) as { data?: Uint8Array } | null | undefined))
-        const items = normalizeItems(occluded.size ? rawItems.filter(it => !occluded.has(it)) : rawItems)
+        // 가림·글리프 복원은 그리기 명령과 같은 순서로 끝낸 뒤 분리한다. 워터마크의 공백도 본문의 간격 힌트가 되지 않게 한다.
+        let body = occluded.size ? rawItems.filter(it => !occluded.has(it)) : rawItems
+        if (body.some(it => it.watermark)) {
+          const marks = normalizeItems(body.filter(it => it.watermark))
+          const { visible } = filterHiddenText(marks, pageW, pageH, viewX1, viewY1)
+          const label = visible.map(it => it.text).join(" ").trim()
+          if (label) watermarks.set(i, escapeLiteralTags(escapeLiteralDollar(label)))
+          body = body.filter(it => !it.watermark)
+        }
+        const items = normalizeItems(body)
         if (!preciseGaps) for (const it of items) { delete it.fx; delete it.fw }
 
         // hidden text 필터링 + 경고 수집
@@ -712,6 +722,18 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
 
     // 한국어 리스트 감지 — 공문서 계층 라벨(1.→가.→1)→가)→①) 시퀀스 검증
     detectKoreanListBlocks(blocks)
+
+    // 표·문단·쪽 사이를 모두 이은 뒤에만 쪽별 독립 문단을 넣는다. 표시 문구가 유일한 쪽도 보존한다.
+    if (watermarks.size) {
+      const body = blocks.slice()
+      blocks.length = 0
+      let at = 0
+      for (const [pageNumber, text] of watermarks) {
+        while (at < body.length && (body[at].pageNumber ?? 0) < pageNumber) blocks.push(body[at++])
+        blocks.push({ type: "paragraph", text, pageNumber })
+      }
+      while (at < body.length) blocks.push(body[at++])
+    }
 
     // 메트릭 수집 끝났으니 블록 텍스트의 C0/C1 제어문자(NUL 등) 정리
     sanitizeBlockControlChars(blocks)

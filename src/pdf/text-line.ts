@@ -17,6 +17,8 @@ export interface PdfTextItem {
   width: number
   height: number
   fontName?: string
+  /** 본문과 분리해 보존할 명시적 워터마크·식별 표식 */
+  watermark?: true
 }
 
 export interface NormItem {

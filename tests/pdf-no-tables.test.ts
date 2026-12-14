@@ -41,12 +41,13 @@ const cellItems = (): NormItem[] => [
   ni("항목B", 110, 565, 30), ni("5678", 310, 565, 30),
 ]
 
-function buildSyntheticPdf(contentStream: string, form = ""): ArrayBuffer {
+function buildSyntheticPdf(contentStream: string, form = "", annotation = ""): ArrayBuffer {
+  const annot = annotation ? `/Annots [<< /Type /Annot /Subtype /${annotation} /Rect [170 565 470 661] /AP << /N 6 0 R >> >>]` : ""
   const resources = form ? "/XObject << /Mark 6 0 R >> /ExtGState << /Fade << /ca 0.25 >> >>" : ""
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> ${resources} >> /Contents 5 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /arXivStAmP 4 0 R >> /Properties << /WM << /Subtype /Watermark >> >> ${resources} >> /Contents 5 0 R ${annot} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     `<< /Length ${contentStream.length} >>\nstream\n${contentStream}\nendstream`,
   ]
@@ -125,46 +126,92 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     return `/Artifact << /Subtype /Watermark /Type /Pagination >> BDC\nq ${matrix} cm /Fade gs /Mark Do Q\nEMC\n`
   }
 
-  async function readRows(stream: string, mark = "") {
-    const doc = await parsePdfDocument(buildSyntheticPdf(stream, mark), { ocr: false })
+  async function read(stream: string, mark = "", annotation = "") {
+    const doc = await parsePdfDocument(buildSyntheticPdf(stream, mark, annotation), { ocr: false })
     assert.ok(!doc.warnings?.some(w => w.code === "OCR_APPLIED" || w.code === "PARTIAL_PARSE"))
-    // 워터마크와 같은 단어가 제목에도 있으므로 일괄 삭제하면 안 된다.
-    assert.ok(doc.markdown.includes("DRAFT bulletin"), doc.markdown)
-    for (const value of rows.flat()) assert.ok(doc.markdown.includes(value), doc.markdown)
-    const table = doc.blocks.find(b => b.type === "table")?.table
-    return table?.cells.map(row => row.map(cell => cell.text))
+    return doc
   }
 
-  it("대조본은 항목과 금액을 세 행으로 묶는다", async () => {
-    assert.deepEqual(await readRows(body), rows)
+  async function verify(stream: string, mark = "", label = "DRAFT", annotation = "") {
+    const doc = await read(stream, mark, annotation)
+    assert.ok(doc.markdown.includes("DRAFT bulletin"), doc.markdown)
+    const tables = doc.blocks.filter(b => b.type === "table")
+    assert.deepEqual(tables.map(b => b.table?.cells.map(row => row.map(cell => cell.text))), [rows])
+    const labels = doc.blocks.filter(b => b.type === "paragraph" && b.text === label)
+    assert.equal(labels.length, label ? 1 : 0, doc.markdown)
+    if (label) assert.equal(doc.blocks[0], labels[0])
+  }
+
+  it("대조본과 그리지 않은 Form은 항목과 금액을 세 행으로 묶는다", async () => {
+    await verify(body, "", "")
+    await verify(body, form, "")
   })
 
-  it("대각선 워터마크가 있어도 항목과 금액의 대응을 유지한다", async t => {
-    const actual = await readRows(body + watermark)
-    if (!actual) t.todo("워터마크가 표 감지를 방해해 항목 열과 금액 열이 따로 추출된다")
-    assert.deepEqual(actual, rows)
+  it("직접 그린 워터마크와 같은 단어가 제목에 있어도 둘 다 보존한다", async () => {
+    await verify(body + watermark)
+    await verify(watermark + body)
   })
 
-  it("Form을 리소스에만 등록하고 그리지 않으면 표를 유지한다", async () => {
-    assert.deepEqual(await readRows(body, form), rows)
+  for (const [position, matrix] of [
+    ["오른쪽 위 모서리", "0.354 -0.354 0.354 0.354 520 770"],
+    ["왼쪽 여백 세로", "0 1 -1 0 28 520"],
+    ["표 위 대각선", "2.12 2.12 -2.12 2.12 170 590"],
+  ]) {
+    it(`${position}의 반투명 Form은 행·셀을 바꾸지 않는다`, async () => {
+      await verify(body + placeForm(matrix), form)
+    })
+  }
+
+  it("세로 표시 문구는 회전한 글자 영역 전체를 덮은 경우에만 숨긴다", async () => {
+    const mark = "/Artifact /WM BDC BT /F1 20 Tf 0 1 -1 0 58 400 Tm (DRAFT) Tj ET EMC\n"
+    // 기준선 오른편 흰 배경은 세로 글자를 덮지 않는다. 왼편까지 덮으면 감춘다.
+    await verify(mark + "q 1 g 58 390 200 120 re f Q\n" + body)
+    const hidden = await read(mark + "q 1 g 30 390 200 120 re f Q\n" + body)
+    assert.equal(hidden.markdown, (await read(body)).markdown)
   })
 
-  it("오른쪽 위 모서리의 작은 대각선 워터마크는 표를 유지한다", async () => {
-    assert.deepEqual(await readRows(body + placeForm("0.354 -0.354 0.354 0.354 520 770"), form), rows)
+  it("이름으로 참조한 속성과 중첩된 내용도 EMC까지만 분리한다", async () => {
+    const mark = "/Artifact /WM BDC\n/Span BMC\n" + placeForm("2 2 -2 2 170 590") + "EMC EMC\n"
+    await verify(mark + body, form)
+    await verify(body + "/Artifact /WM BDC\n" + form + "EMC\n")
   })
 
-  it("왼쪽 여백의 세로 워터마크를 표의 네 번째 행으로 추가하지 않는다", async t => {
-    const actual = await readRows(body + placeForm("0 1 -1 0 28 520"), form)
-    if (actual?.length === 4 && actual[3].length === 2 && actual[3][0] === "DRAFT" && actual[3][1] === "") {
-      assert.deepEqual(actual.slice(0, 3), rows)
-      t.todo("왼쪽 여백의 워터마크가 빈 금액 칸과 함께 표 끝에 붙는다")
+  it("행 사이에 끼운 표식도 콘텐츠 순서와 무관하게 같은 표를 낸다", async () => {
+    const lines = body.split("\n")
+    for (const at of [1, 2, 4, 6]) {
+      const input = lines.slice()
+      input.splice(at, 0, placeForm("1.4 -1.4 1.4 1.4 240 640"))
+      await verify(input.join("\n"), form)
     }
-    assert.deepEqual(actual, rows)
   })
 
-  it("표 위에 대각선으로 놓은 반투명 Form도 항목과 금액의 대응을 유지한다", async t => {
-    const actual = await readRows(body + placeForm("2.12 2.12 -2.12 2.12 170 590"), form)
-    if (!actual) t.todo("반투명 Form 워터마크가 표 감지를 방해한다")
-    assert.deepEqual(actual, rows)
+  it("폼 내부에서 닫지 않은 표식이 폼 뒤의 본문까지 묶지 않는다", async () => {
+    const input = "q 1 0 0 1 100 740 cm /Mark Do Q\n" + body
+    const a = await read(input, "/Artifact /WM BDC\n" + form)
+    const b = await read(input, form)
+    assert.equal(a.markdown, b.markdown)
+  })
+
+  it("Watermark 주석의 보이는 모양을 본문과 분리한다", async () => {
+    await verify(body, form, "DRAFT", "Watermark")
+  })
+
+  it("일반 Artifact, 다른 태그의 Subtype, 닫히지 않은 표식은 본문 그대로 읽는다", async () => {
+    for (const stream of ["/Artifact BMC\n" + body + "EMC", "/Span /WM BDC\n" + body + "EMC", "/Artifact /WM BDC\n" + body]) {
+      await verify(stream, "", "")
+    }
+  })
+
+  it("회전한 논문 식별 도장만 분리하고 일반 글꼴·가로 인용은 그대로 둔다", async () => {
+    const label = "arXiv:2401.12345v2 [cs.CL]"
+    const stamp = (font: string, matrix: string) => `BT /${font} 20 Tf ${matrix} Tm (${label}) Tj ET\n`
+    for (const matrix of ["0 1 -1 0 32 237", "0.707 0.707 -0.707 0.707 155 230"]) {
+      await verify(body + stamp("arXivStAmP", matrix), "", label)
+    }
+    for (const extra of [stamp("arXivStAmP", "1 0 0 1 50 72"), stamp("F1", "0 1 -1 0 32 237")]) {
+      const doc = await read(body + extra)
+      assert.ok(doc.markdown.includes(label))
+      assert.notEqual(doc.blocks[0].text, label)
+    }
   })
 })
