@@ -363,9 +363,13 @@ function marginColumn(tones: Uint8Array, cols: number, rows: number, left: numbe
   return tiles
 }
 
+function ruleLength(cols: number, rows: number): number {
+  return Math.max(24, Math.ceil(Math.min(cols, rows) * 0.09))
+}
+
 /** 양 방향을 원래 격자에서 검사해야 교차 지점에서 다른 방향의 선이 끊기지 않는다. */
 function straightRules(tones: Uint8Array, cols: number, rows: number): Uint8Array | undefined {
-  const minRun = Math.max(24, Math.ceil(Math.min(cols, rows) * 0.09))
+  const minRun = ruleLength(cols, rows)
   let mask: Uint8Array | undefined
   function scan(start: number, stride: number, length: number) {
     let run = 0
@@ -423,13 +427,19 @@ function paleDiagonals(data: Uint8Array, width: number, step: number, cols: numb
   const bands = up ? rising : falling
   // 띠를 가로질러 여러 획이 보여야 한다. 단색 빗금과 한곳의 도장을 제외한다.
   // 각 횡단선은 마지막 격자의 y+1을 기록한다. 같은 띠 안에서 끊기면 -1로 한 번만 센다.
-  const starts = new Int32Array(rows + cols)
-  let covered = 0, split = 0, used = 0
+  const starts = new Int32Array(rows + cols), runs = new Uint8Array(rows + cols)
+  const along = up ? cols - 1 : cols + 1
+  let covered = 0, split = 0, used = 0, longest = 0, joined = 0
   for (const i of hits.subarray(0, total)) {
     const x = i % cols, y = Math.floor(i / cols)
     const u = up ? x : cols - 1 - x
-    if (!bands[Math.floor((u + y) / bin)]) continue
+    const axis = u + y
+    if (!bands[Math.floor(axis / bin)]) continue
     hits[used++] = i
+    // 띠와 같은 방향의 격자가 이어지는 길이와 한 칸 밀었을 때 겹치는 수.
+    if (!y || u === cols - 1 || !tiles[i - along]) runs[axis] = 0
+    else joined++
+    longest = Math.max(longest, ++runs[axis])
     const line = rows + u - y
     const last = starts[line]
     if (last < 0) continue
@@ -444,6 +454,22 @@ function paleDiagonals(data: Uint8Array, width: number, step: number, cols: numb
   // 압축으로 끊겨 보이는 표 선·점선을 거르기 위해 잉크 위의 색까지 확인한다.
   if (overprint(data, width, rows * step, step, cols, hits.subarray(0, used)) === undefined) return
 
+  // 두 칸 이하의 망점이나 끊기지 않은 긴 괘선은 일반 성분 보정에서도 다시 지우지 않는다.
+  if (longest < 3 || longest >= ruleLength(cols, rows)) return data
+  // 이웃끼리는 끊겼는데 일정 간격으로 밀면 겹치는 도형은 짙은 회색 사선과 같은 기준으로 거른다.
+  const required = used * 0.6
+  if (joined < required) {
+    const side = Math.min(cols, rows)
+    for (let d = Math.max(4, Math.round(side * 0.03)); d < side * 0.23; d++) {
+      const shift = d * along
+      let same = 0
+      for (let j = 0; j < used && hits[j] + shift < tiles.length; j++) {
+        const i = hits[j], x = i % cols
+        if ((up ? x : cols - 1 - x) >= d && tiles[i + shift]) same++
+      }
+      if (same >= required) return data
+    }
+  }
   let out: Uint8Array | undefined
   for (let i = cols; i < tiles.length - cols; i++) {
     if (tiles[i] + tiles[i - 1] + tiles[i + 1] + tiles[i - cols] + tiles[i + cols] < 2) continue

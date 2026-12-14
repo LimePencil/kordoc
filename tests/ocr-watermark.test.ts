@@ -547,7 +547,7 @@ it("내보내기는 첫 보정 때만 복사하고 홀수 크기와 원본 뷰�
 })
 
 
-function paleLines(offsets: number[], channel?: number, kind: "mark" | "horizontal" | "dashes" = "mark") {
+function paleLines(offsets: number[], channel?: number, kind: "mark" | "horizontal" | "dashes" | "rails" | "rings" | "dots" = "mark") {
   const data = new Uint8Array(side * side * 4).fill(255)
   // 잉크 위에서도 종이 위와 같은 채널 차가 나도록 연한 색을 입힌다.
   if (channel !== undefined) for (let y = 0; y < side; y += 31) {
@@ -559,6 +559,12 @@ function paleLines(offsets: number[], channel?: number, kind: "mark" | "horizont
       if (y < 0 || y >= side) continue
       if (kind === "dashes") {
         if (Math.abs(d) > 25 || (x - y + 720) % 96 >= 18) continue
+      } else if (kind === "rails") {
+        if (Math.abs(d) % 22 > 3) continue
+      } else if (kind === "rings") {
+        if (Math.abs(Math.hypot((x - y + 700) % 70 - 35, d) - 21) > 3.5) continue
+      } else if (kind === "dots") {
+        if (Math.hypot((x - y + 600) % 15 - 7, (d + 60) % 15 - 7) > 4) continue
       } else if (x % 48 >= 28 || Math.abs(d) % 22 > 5) continue
       const p = pos(x, y), v = 224 + (x + y * 3) % 13
       const ink = Math.min(v, data[p])
@@ -596,6 +602,16 @@ it("한두 줄뿐이거나 간격이 다른 사선과 도표의 점선, 가로 �
   for (const data of [grid, paleLines([555], 0), paleLines([240, 555], 0), paleLines([180, 450, 930], 0),
     paleLines([240, 555, 870]), paleLines([240, 555, 870], 0, "dashes"), paleLines([90, 300, 510], 0, "horizontal")]) {
     assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data)
+  }
+})
+
+it("잉크를 가로질러 띠마다 반복된 평행선·빈 원·망점은 내보낼 때도 보존한다", () => {
+  for (const kind of ["rails", "rings", "dots"] as const) {
+    const data = paleLines([240, 555, 870], 0, kind)
+    for (const source of [data, rotateQuarter(data, side, side, 90).rgba]) {
+      const out = new WatermarkFilter().apply(source, side, side, "export")
+      assert.ok(out === source, kind)
+    }
   }
 })
 
