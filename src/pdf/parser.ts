@@ -351,7 +351,11 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           hiddenCount += hiddenMarks
           if (marked[0].watermark === "inferred") inferred = visible
           const label = visible.map(it => it.text).join(" ").trim()
-          if (label) watermarks.set(i, { type: "paragraph", text: escapeLiteralTags(escapeLiteralDollar(label)), pageNumber: i })
+          if (label) {
+            const text = escapeLiteralTags(escapeLiteralDollar(label))
+            watermarks.set(i, { type: "paragraph", text, pageNumber: i })
+            totalTextBytes += text.length * 2
+          }
           body = body.filter(it => !it.watermark)
         }
         const items = normalizeItems(body)
@@ -478,10 +482,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
 
         // 이미지 기반 PDF 감지 + 크기 제한용 문자 수 집계 + 페이지 품질 신호
         let pageText = inferred ? watermarks.get(i)?.text ?? "" : ""
-        if (pageText) {
-          totalChars += pageText.replace(/\s/g, "").length
-          totalTextBytes += pageText.length * 2
-        }
+        if (pageText) totalChars += pageText.replace(/\s/g, "").length
         for (const b of pageBlocks) {
           let t = b.text || ""
           // 표 블록은 text 없이 table만 가지므로 셀 텍스트도 집계 — 괘선 양식(표-전용)
