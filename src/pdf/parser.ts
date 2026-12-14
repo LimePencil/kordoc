@@ -342,11 +342,13 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         if (turn) turnItems(rawItems, turn)
         // 가림·글리프 복원은 그리기 명령과 같은 순서로 끝낸 뒤 분리한다. 워터마크의 공백도 본문의 간격 힌트가 되지 않게 한다.
         let body = occluded.size ? rawItems.filter(it => !occluded.has(it)) : rawItems
+        let hiddenCount = occluded.size
         let inferred: NormItem[] | undefined
         if (body.some(it => it.watermark)) {
           const marked = body.filter(it => it.watermark)
           const marks = normalizeItems(marked)
-          const { visible } = filterHiddenText(marks, pageW, pageH, viewX1, viewY1)
+          const { visible, hiddenCount: hiddenMarks } = filterHiddenText(marks, pageW, pageH, viewX1, viewY1)
+          hiddenCount += hiddenMarks
           if (marked[0].watermark === "inferred") inferred = visible
           const label = visible.map(it => it.text).join(" ").trim()
           if (label) watermarks.set(i, { type: "paragraph", text: escapeLiteralTags(escapeLiteralDollar(label)), pageNumber: i })
@@ -362,7 +364,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 탭 채움 리더(가운뎃점)는 글이 아니다 — 목차 줄이 "제목 ···· 3" 로 남던 것. 글꼴 크기 빈도(제목 판정의 본문 크기)는 빼기 전
         // 아이템으로 센다 — 목차 긴 문서에서 리더 점 수천 개가 빠지면 중앙값이 흔들려 제목 판정이 통째로 바뀐다(강원 정보화 계획 402 → 233)
         const visible = dropTabLeaderDots(joined)
-        const hiddenCount = filtered.hiddenCount + occluded.size
+        hiddenCount += filtered.hiddenCount
         if (hiddenCount > 0) {
           warnings.push({ page: i, message: `${hiddenCount}개 숨겨진 텍스트 요소 필터링됨`, code: "HIDDEN_TEXT_FILTERED" })
         }

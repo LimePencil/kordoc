@@ -368,6 +368,19 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     })
   }
 
+  it("폭이 0인 워터마크도 본문의 숨은 글과 합쳐 한 번만 경고한다", async () => {
+    const hidden = "BT /F1 12 Tf 0 0 0 1 100 400 Tm (HIDDEN) Tj ET\n"
+    const visible = "BT /F1 18 Tf 70 388 Td (VISIBLE) Tj ET\n"
+    for (const [extra, label] of [["", ""], [hidden.replace("400", "300"), visible]]) {
+      const plain = await read(body + extra + hidden)
+      const tagged = await read(body + extra + "/Artifact /WM BDC\n" + label + hidden + "EMC\n")
+      assert.ok(plain.warnings?.some(w => w.code === "HIDDEN_TEXT_FILTERED"))
+      assert.deepEqual(tagged.warnings, plain.warnings)
+      assert.equal(tagged.markdown, (label ? "VISIBLE\n\n" : "") + plain.markdown)
+      assert.deepEqual(tagged.pageQuality, plain.pageQuality)
+    }
+  })
+
   it("세로 표시 문구는 회전한 글자 영역 전체를 덮은 경우에만 숨긴다", async () => {
     const mark = "/Artifact /WM BDC BT /F1 20 Tf 0 1 -1 0 58 400 Tm (DRAFT) Tj ET EMC\n"
     // 기준선 오른편 흰 배경은 세로 글자를 덮지 않는다. 왼편까지 덮으면 감춘다.
