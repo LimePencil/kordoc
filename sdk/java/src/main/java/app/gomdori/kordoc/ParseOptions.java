@@ -117,7 +117,7 @@ public final class ParseOptions {
         public Builder ocrChars(int n) { wire.put("ocrChars", n); return this; }
         /** true면 OCR을 꺼도 PDF·이미지의 쪽별 PNG를 결과에 담는다 ({@link ParseResult#pageImages()}) */
         public Builder pageImages(boolean v) { return put("pageImages", v); }
-        /** "png"·"webp"(무손실) 또는 "watermark-reduced"(연한 워터마크를 완화한 PNG). OCR 을 꺼도 쓸 수 있다. */
+        /** "png"·"webp"(무손실) 또는 "watermark-reduced"(워터마크를 완화한 PNG). OCR 을 꺼도 쓸 수 있다. */
         public Builder pageImages(String format) { wire.put("pageImages", format); return this; }
         /** OCR 글줄 검출 모델: "mobile"(기본) | "server"(~88MB, 첫 사용 시 다운로드) */
         public Builder ocrDet(String model) { wire.put("ocrDet", model); return this; }

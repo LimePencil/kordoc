@@ -66,7 +66,7 @@ try (KordocClient client = KordocClient.start(KordocConfig.defaults())) {
 `ocrLines(boolean)`·`ocrLinesAll()` · `ocrLineCandidates(int)` · `ocrChars(boolean)`·`ocrChars(int)` · `ocrDet("mobile" | "server")`·`ocrDet(OcrModelFile)` · `ocrDetLongSide(int)` · `ocrRec("handwriting")`·`ocrRec(OcrModelFile)` · `ocrRecDict(OcrModelFile)` ·
 `pageImages(boolean)`·`pageImages("png" | "webp" | "watermark-reduced")`
 
-`.ocr(false).pageImages("watermark-reduced")`로 OCR 없이 연한 워터마크를 완화한 PNG를 받을 수 있습니다. 원본 이미지와 기존 형식의 출력은 그대로입니다.
+`.ocr(false).pageImages("watermark-reduced")`로 OCR 없이 워터마크를 완화한 PNG를 받을 수 있습니다. 원본 이미지와 기존 형식의 출력은 그대로입니다.
 
 이 소스 트리의 SDK와 엔진을 함께 쓰면 `.ocr(true).ocrWatermark(true)`로 스캔의 연한 워터마크를 완화할 수 있습니다. 실험 옵션이며 기본값은 꺼짐입니다. 회색 양식에서는 일부 단어를 놓칠 수 있습니다.
 
