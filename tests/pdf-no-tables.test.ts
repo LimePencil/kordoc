@@ -156,11 +156,14 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   const untagged = (label: string, matrix = diagonal, size = 72, paint = "/Fade gs") =>
     `q ${paint} BT /F1 ${size} Tf ${matrix} Tm (${label}) Tj ET Q\n`
 
-  it("숫자 워터마크만 남은 쪽에서 같은 숫자의 쪽번호만 거른다", async () => {
-    const footer = "BT /F1 10 Tf 290 20 Td (2026) Tj ET\n"
-    const doc = await read(watermark.replace("DRAFT", "2026") + footer)
-    assert.equal(doc.markdown, "2026")
-    assert.deepEqual(doc.pages?.map(p => p.markdown), ["2026"])
+  it("숫자 워터마크는 보존하고 쪽 번호만 거른다", async () => {
+    const numbered = (n: string) => watermark.replace("DRAFT", n) + `BT /F1 10 Tf 290 20 Td (${n}) Tj ET\n`
+    const doc = await read(numbered("1"))
+    assert.equal(doc.markdown, "1")
+    assert.deepEqual(doc.pages?.map(p => p.markdown), ["1"])
+    const kept = await parsePdfDocument(buildSyntheticPdf(numbered("1")), { ocr: false, removeHeaderFooter: false })
+    assert.equal(kept.markdown, "1\n\n1")
+    assert.equal((await read(numbered("2026"))).markdown, "2026\n\n2026")
   })
 
   it("본문을 가로지르는 반투명 대각선 문구는 OCR 설정과 무관하게 표와 분리한다", async () => {
