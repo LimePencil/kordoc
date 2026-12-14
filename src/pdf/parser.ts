@@ -891,7 +891,10 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // 줄표로 감싼 숫자 워터마크가 있는 곳에서만 렌더를 나눈다. 글이 같은 쪽번호와 구분하려면 블록이 필요하다.
     const numbered = new Set<IRBlock>()
     if (options?.removeHeaderFooter !== false) {
-      for (const mark of watermarks.values()) if (mark.text?.search(DASHED_PAGE_NUMBER) === 0) numbered.add(mark)
+      for (const mark of watermarks.values()) {
+        const first = mark.text?.split(/[\r\n]/, 1)[0] ?? ""
+        if (/^[-–—]$/.test(first) || first.search(DASHED_PAGE_NUMBER) === 0) numbered.add(mark)
+      }
     }
     const render = (bs: IRBlock[]) => mergeLinkRuns(cleanPdfText(blocksToMarkdown(bs, { tableFormat: options?.tableFormat }), {
       keepLoneNumbers: true, keepPageNumbers: options?.removeHeaderFooter === false, keepFirstPageNumber: numbered.has(bs[0]),

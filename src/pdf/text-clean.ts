@@ -145,9 +145,11 @@ export function cleanPdfText(text: string, opts?: { keepLoneNumbers?: boolean; k
   if (!opts?.keepLoneNumbers) clean = clean.replace(/^#{1,6}\s*\d{1,4}\s*$/gm, "")
   // "- 2 -" 스타일 페이지 번호 (독립 라인 및 목록 항목 형태 포함)
   if (opts?.keepLoneNumbers) {
-    if (!opts.keepPageNumbers) clean = opts.keepFirstPageNumber
-      ? clean.replace(DASHED_PAGE_NUMBER, (line, offset) => offset === 0 ? line : "")
-      : clean.replace(DASHED_PAGE_NUMBER, "")
+    if (!opts.keepPageNumbers) {
+      // 공백에 줄바꿈도 포함되므로 첫 줄의 줄표 하나가 다음 줄 쪽번호에 딸려가지 않게 한다.
+      const start = opts.keepFirstPageNumber ? clean.search(/[\r\n]/) : 0
+      if (start >= 0) clean = clean.slice(0, start) + clean.slice(start).replace(DASHED_PAGE_NUMBER, "")
+    }
   } else {
     clean = clean
       .replace(/^[\s]*[-–—]\s*[-–—]?\d+[-–—]?[\s]*[-–—]?[\s]*$/gm, "")
