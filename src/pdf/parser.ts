@@ -314,7 +314,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           const { visible } = filterHiddenText(marks, pageW, pageH, viewX1, viewY1)
           if (marked[0].watermark === "inferred") inferred = visible
           const label = visible.map(it => it.text).join(" ").trim()
-          if (label) watermarks.set(i, { type: "paragraph", pageNumber: i, text: escapeLiteralTags(escapeLiteralDollar(label)) })
+          if (label) watermarks.set(i, { type: "paragraph", text: escapeLiteralTags(escapeLiteralDollar(label)), pageNumber: i })
           body = body.filter(it => !it.watermark)
         }
         const items = normalizeItems(body)
