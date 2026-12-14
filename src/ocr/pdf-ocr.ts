@@ -12,6 +12,7 @@
  * - 페이지 단위 실패는 본문 오염 대신 warnings(OCR_FAILED) 로 기록하고 계속.
  */
 
+import { orderWatermarkRows, restoreWatermarkLeads } from "./watermark-lines.js"
 import { WatermarkFilter } from "./watermark.js"
 import { splitStackedOcrRows, unframeOcrLayoutTables } from "./ocr-stacked-rows.js"
 import { splitOcrNameValueColumns } from "./ocr-name-value-columns.js"
@@ -190,9 +191,10 @@ export function toOcrLine(it: OcrItem, dropped = false): OcrLine {
 
 /** 쪽 줄 묶음 — 블록에 쓴 줄 + (all) 버린 줄을 위→아래, 왼→오른 순으로 */
 export function pageLines(pageNumber: number, width: number, height: number, scale: number, deskewAngle: number,
-  kept: OcrItem[], dropped: OcrItem[] = [], regionsOnly = false, dewarp?: OcrPageLines["dewarp"]): OcrPageLines {
+  kept: OcrItem[], dropped: OcrItem[] = [], regionsOnly = false, dewarp?: OcrPageLines["dewarp"], filtered = false): OcrPageLines {
   const lines = [...kept.map(it => toOcrLine(it)), ...dropped.map(it => toOcrLine(it, true))]
     .sort((a, b) => (a.box.y - b.box.y) || (a.box.x - b.box.x))
+  if (filtered) orderWatermarkRows(lines)
   return { pageNumber, width, height, scale, deskewAngle, ...(dewarp ? { dewarp } : {}), ...(regionsOnly ? { regionsOnly: true as const } : {}), lines }
 }
 
@@ -361,6 +363,8 @@ export async function ocrOnePage(
     }
     // 쪽 검출이 놓친 빈 칸 글 — 괘선 칸만 잘라 다시 읽는다(empty-cell-rescue). 그림 영역·벡터 글자 쪽은 쪽 래스터를 다 읽지 않는다
     if (ruling && !regions && !vectorOps && config.tuning.postprocess) items = [...items, ...await rescueEmptyCells(engine!, tuning, upright, rw, rh, ruling, items)]
+    const filtered = input !== upright && config.tuning.postprocess
+    if (filtered) restoreWatermarkLeads(items, upright, rw)
     if (stats.droppedLowConf > 0) {
       warnings.push({
         page: pageNo,
@@ -377,7 +381,7 @@ export async function ocrOnePage(
     const withLines = (blocks: IRBlock[], kept: OcrItem[], regionsOnly = false) => {
       if (wantRaster) swapRedBlue(upright)
       const raster = wantRaster ? { raster: { data: upright, width: rw, height: rh } } : undefined
-      return config.lines ? { blocks, lines: pageLines(pageNo, rw, rh, scale, angle, kept, stats.dropped, regionsOnly, dewarp), ...raster } : { blocks, ...raster }
+      return config.lines ? { blocks, lines: pageLines(pageNo, rw, rh, scale, angle, kept, stats.dropped, regionsOnly, dewarp, filtered), ...raster } : { blocks, ...raster }
     }
     // 텍스트층이 있는 쪽의 그림 영역만 읽을 때는 영역마다 그 안 글줄로 따로 블록을 만든다 — 쪽 전체로 묶으면 본문 줄과 그림 글이
     // 한 문단으로 합쳐져 영역 판정(mergeOcrImageRegions)에서 빠진다

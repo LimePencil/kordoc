@@ -258,6 +258,7 @@ export interface ParseOptions {
    *    글 없는 그림은 그림 영역마다 잘라 PNG 로 넘기고 결과를 그 그림 자리(표 칸 안 그림이면 그 칸 안)에 넣는다. */
   ocr?: boolean | "force" | OcrProvider
   /** 실험적 스캔 전처리(기본 끔). 전체 쪽 OCR 입력의 연한 워터마크를 약하게 한다.
+   *  내장 OCR은 보정한 쪽의 글머리 기호를 원본에서 확인하고 ocrLines의 같은 행을 왼쪽부터 정렬한다.
    *  원본 이미지·표 괘선·pageImages 는 보존한다. 외부 제공자에게도 보정한 경우 PNG 를 준다. */
   ocrWatermark?: boolean
   /** 내장 OCR 이 인식한 줄을 결과 `ocrLines` 로 낸다 (PDF·이미지 입력, 기본 끔 — 끄면 산출 불변).

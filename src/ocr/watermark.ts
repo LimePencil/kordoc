@@ -17,7 +17,7 @@ export class WatermarkFilter {
     const cols = Math.floor(width / step), rows = Math.floor(height / step)
     const n = cols * rows
     const prior = prev?.width === width && prev.height === height ? prev.tones : undefined
-    const { tones, colors, count, white } = sampleTiles(data, width, step, cols, n)
+    const { tones, colors, solid, count, white } = sampleTiles(data, width, step, cols, n)
     // 사진·넓은 음영 면은 건드리지 않는다.
     if (white < width * height * 0.62 || count < 24 || count > n * 0.14) return data
 
@@ -25,6 +25,7 @@ export class WatermarkFilter {
     const rules = straightRules(tones, cols, rows)
     this.previous = { width, height, tones }
     const seen = new Uint8Array(n), queue = new Int32Array(count)
+    const histogram = new Uint32Array(256)
     let result: Uint8Array | undefined
     for (let start = 0; start < n; start++) {
       const tone = tones[start]
@@ -32,10 +33,11 @@ export class WatermarkFilter {
       let left = cols, right = 0, top = rows, bottom = 0, repeated = 0, colorSum = 0
       queue[0] = start
       seen[start] = 1
-      let size = 1
+      let size = 1, hasCore = false
       for (let k = 0; k < size; k++) {
         const i = queue[k], x = i % cols, y = Math.floor(i / cols)
         colorSum += colors[i]
+        if (solid[i]) hasCore = true
         left = Math.min(left, x)
         right = Math.max(right, x)
         top = Math.min(top, y)
@@ -65,6 +67,24 @@ export class WatermarkFilter {
         if (!column) continue
       }
       const colored = colorSum > 24 * size
+      // 망점처럼 흰 틈이 모든 격자에 있는 무늬는 보존한다. 여백 문구와 반복 획은 별도 근거가 있다.
+      if (!colored && !hasCore && !column && repeated < size * 0.6) continue
+      // 스캔지의 옅은 음영과 번진 가로선은 넓은 획처럼 이어져도 격자마다 농도가 다르다.
+      // 종이와 대비가 작거나 가로로 긴 회색 성분은 같은 농도의 격자가 충분할 때만 쓴다.
+      if (!colored && (tone >= 210 || w > 6 * h)) {
+        histogram.fill(0)
+        let sum = 0, peak = 0
+        for (let k = 0; k < size; k++) {
+          const v = tones[queue[k]]
+          sum += v
+          peak = Math.max(peak, ++histogram[v])
+        }
+        const pale = sum >= 225 * size
+        // 직선을 가르고 남은 용지 끝의 그림자는 격자 끝에서 떨어져 있을 수도 있다.
+        const margin = Math.min(left, top, cols - right - 1, rows - bottom - 1)
+        if (pale && !column && margin < Math.min(rows, cols) * 0.1) continue
+        if ((pale || w > 6 * h) && peak * 3 < size * 2) continue
+      }
       result ??= new Uint8Array(data)
       for (const i of column ?? queue.subarray(0, size)) {
         const x = (i % cols) * step, y = Math.floor(i / cols) * step
@@ -94,7 +114,7 @@ export class WatermarkFilter {
 
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */
 function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number) {
-  const tones = new Uint8Array(n), colors = new Uint8Array(n)
+  const tones = new Uint8Array(n), colors = new Uint8Array(n), solid = new Uint8Array(n)
   let white = 0, count = 0
   for (let i = 0; i < n; i++) {
     const x = (i % cols) * step, y = Math.floor(i / cols) * step
@@ -116,10 +136,11 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
     if (hits >= step * step * 0.42 && high - low <= 24) {
       tones[i] = Math.round(sum / hits)
       colors[i] = Math.round(color / hits)
+      if (hits === step * step && high - low <= 5) solid[i] = 1
       count++
     }
   }
-  return { tones, colors, count, white }
+  return { tones, colors, solid, count, white }
 }
 
 /** 작은 빈 사각형과 같은 높이로 이어지는 가로 글줄은 반복되더라도 보호한다. */

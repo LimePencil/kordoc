@@ -169,3 +169,30 @@ describe("스캔 워터마크 전처리", () => {
     assert.ok(await pixel(rasters[1]) < 210)
   })
 })
+
+it("번진 가로선과 농도가 고르지 않은 옅은 스캔 음영은 그대로 둔다", () => {
+  for (const horizontal of [true, false]) {
+    const data = sheet([], 0)
+    for (let x = 60; x < 480; x++) {
+      const top = horizontal ? 150 + Math.floor(x / 15) : 510 - x
+      for (let y = top; y < top + 12; y++) {
+        const v = (horizontal ? 154 : 227) + (Math.floor(x / 3) % 10)
+        data.set([v, v, v], pos(x, y))
+      }
+    }
+    assert.ok(new WatermarkFilter().apply(data, side, side) === data)
+  }
+  const faint = sheet([232, 232, 232])
+  assert.ok(new WatermarkFilter().apply(faint, side, side) !== faint)
+})
+
+it("망점으로 채운 영수증 바탕과 용지 끝의 옅은 음영은 보존한다", () => {
+  const data = sheet([], 0)
+  for (let y = 0; y < 100; y++) {
+    for (let x = 0; x < 24 + y / 2; x++) {
+      data.set([233, 233, 233], pos(x, y))
+      if ((x + y) % 2) data.set([190, 190, 190], pos(x + 240, y + 240))
+    }
+  }
+  assert.ok(new WatermarkFilter().apply(data, side, side) === data)
+})

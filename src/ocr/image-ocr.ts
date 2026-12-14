@@ -10,6 +10,7 @@
  * HEIC 는 optional dependency `libheif-js`(image/heic)로 RGBA 로 디코딩해 sharp 에 넘긴다.
  */
 
+import { restoreWatermarkLeads } from "./watermark-lines.js"
 import { WatermarkFilter } from "./watermark.js"
 import { rescueEmptyCells } from "./empty-cell-rescue.js"
 import type { ExtractedImage, IRBlock, OcrPageLines, ParseOptions, ParseWarning } from "../types.js"
@@ -136,9 +137,11 @@ export async function parseImageDocument(
   }
   // 쪽 검출이 놓친 빈 칸 글 — 괘선 칸만 잘라 다시 읽는다(empty-cell-rescue)
   if (config.tuning.postprocess) items = [...items, ...await rescueEmptyCells(engine, config.tuning, data, width, height, ruling, items)]
+  const filtered = input !== data && config.tuning.postprocess
+  if (filtered) restoreWatermarkLeads(items, data, width)
   // 수식 OCR(선택) — 수식 자리 글상자를 $LaTeX$ 로 (image-formula)
   if (options?.formulaOcr) items = await applyImageFormulas(items, data, width, height, warnings)
-  const lines = config.lines ? pageLines(page, width, height, scale, angle, items, stats.dropped, false, dewarp) : undefined
+  const lines = config.lines ? pageLines(page, width, height, scale, angle, items, stats.dropped, false, dewarp, filtered) : undefined
   const raster = options?.pageImages ? { raster: { data, width, height } } : undefined
   if (stats.droppedLowConf > 0) {
     warnings.push({
