@@ -65,7 +65,7 @@ export class WatermarkFilter {
     if (paleOnly) return data
     const seen = new Uint8Array(n), queue = new Int32Array(count)
     const histogram = new Uint32Array(256)
-    let result: Uint8Array | undefined
+    let result: Uint8Array | undefined, keptShade = false
     for (let start = 0; start < n; start++) {
       const tone = tones[start]
       if (!tone || seen[start]) continue
@@ -140,6 +140,12 @@ export class WatermarkFilter {
         if (pale && repeated < size * 0.6 && paleTiles - size > Math.min(rows, cols) ** 2 * 0.07) continue
         if (pale && !column && (atPageEnd || nearEdge)) continue
         if ((weak || pale || w > 6 * h) && peak * 3 < size * 2) continue
+        // 격자 농도가 완전히 같은 획은 번진 가장자리가 바탕처럼 보여도 보정한다.
+        if (target === "export" && pale && weak && peak < size && paleTiles - size > size &&
+            blendsIntoPaper(data, width, step, cols, tones, queue, size, Math.min(margin, Math.ceil(Math.min(w, h) / 2)))) {
+          keptShade = true
+          continue
+        }
       }
       const checkEdgeTint = target === "export" && nearEdge && colored
       const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
@@ -170,8 +176,33 @@ export class WatermarkFilter {
         }
       }
     }
-    return result ?? (builtin ? data : darkDiagonal(data, width, height, step, copy))
+    // 옅은 성분을 보존한 경우에도 이전에 검사하지 않던 짙은 사선을 새로 지우지 않는다.
+    return result ?? (builtin || keptShade ? data : darkDiagonal(data, width, height, step, copy))
   }
+}
+
+/** 옅은 바탕의 일부만 격자 기준을 넘으면 불규칙한 획처럼 보인다. 경계 바깥의 과반이
+ * 안쪽과 비슷하고 짧은 변의 절반만큼 더 나가도 흰 종이가 아닌지 확인한다. 쪽 가장자리는 이미 제외됐다. */
+function blendsIntoPaper(data: Uint8Array, width: number, step: number, cols: number,
+  tones: Uint8Array, queue: Int32Array, size: number, offset: number) {
+  const mid = Math.floor(step / 2)
+  let balance = 0, paper = 0
+  for (let k = 0; k < size; k++) {
+    const i = queue[k]
+    for (let d = 0; d < 4; d++) {
+      const sign = d % 2 ? -1 : 1
+      const j = i + sign * (d < 2 ? 1 : cols)
+      if (tones[j]) continue
+      const p = ((Math.floor(j / cols) * step + mid) * width + j % cols * step + mid) * 4
+      const v = Math.min(data[p], data[p + 1], data[p + 2])
+      balance += data[p + 3] === 255 && Math.abs(v - tones[i]) <= 5 ? 1 : -1
+      if (tones[i + offset * (j - i)]) continue
+      const q = p + (offset - 1) * sign * (d < 2 ? 1 : width) * step * 4
+      const outside = Math.min(data[q], data[q + 1], data[q + 2])
+      if (data[q + 3] === 255 && outside >= PALE_TONE) paper += outside < 245 ? 1 : -1
+    }
+  }
+  return balance > 0 && paper > 0
 }
 
 /** 가장자리에서 색 농도가 우연히 비슷한 잉크를 보호한다. 같은 색을 덧씌운 종이와 잉크는

@@ -366,6 +366,27 @@ it("번진 가로선과 농도가 고르지 않은 옅은 스캔 음영은 그�
   assert.ok(new WatermarkFilter().apply(faint, side, side) !== faint)
 })
 
+it("옅은 종이의 망점은 보존하고 흰 종이의 번진 사선은 내보낼 때 밝힌다", () => {
+  const data = new Uint8Array(side * side * 4).fill(255)
+  for (const center of [150, 300, 450]) {
+    for (let x = -75; x <= 75; x++) for (let y = -60; y <= 60; y++) {
+      const d = Math.abs(x) + 2 * Math.abs(y)
+      const shade = d < 38 && x % 5 !== 0 && y % 7 !== 0
+      const v = shade ? (d < 18 ? 235 : 236) : 240
+      data.set([v, v, v], pos(180 + x, center + y))
+    }
+    for (let x = -54; x < 54; x++) for (let y = -4; y < 12; y++) {
+      const v = y < 0 || y >= 8 || Math.abs(x) > 49 ? 239 : 236
+      data.set([v, v, v], pos(420 + x, center + y + Math.round(x * 0.4)))
+    }
+  }
+  const out = new WatermarkFilter().apply(data, side, side, "export")
+  for (const center of [150, 300, 450]) {
+    assert.equal(out[pos(181, center + 1)], 235)
+    assert.equal(out[pos(420, center + 3)], 255)
+  }
+})
+
 it("망점으로 채운 영수증 바탕과 용지 끝의 옅은 음영은 보존한다", () => {
   const data = sheet([], 0)
   for (let y = 0; y < 100; y++) {
