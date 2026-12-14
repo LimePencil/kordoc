@@ -69,7 +69,7 @@ node --import tsx --test tests/pdf-no-tables.test.ts tests/pdf-ocr-provider-regi
 | thinking-skills-pyp-level-a | `a35ef29705` | 109 |
 | mathematics-additional-pyp-igcse | `5ad49edcac` | 249 |
 
-원본 SHA-256으로 중복을 제거했다. 2,024개 해시를 소문자 16진수로 정렬해 각 줄 끝에 LF를 붙인 목록의 SHA-256은 `c86c9b3469e94c397ccee15ef5398466754a586e7a205486e985665931dcd411`이다.
+중앙 표식 원본 3개와 리본 원본 2,021개를 합쳐 원본 SHA-256으로 중복을 확인했다. 2,024개 해시를 소문자 16진수로 정렬해 각 줄 끝에 LF를 붙인 목록의 SHA-256은 `c86c9b3469e94c397ccee15ef5398466754a586e7a205486e985665931dcd411`이다.
 
 한국어 시료는 `kwsahe/k-safety-law-rag@fae332dc08`의 PDF 7건이다. 식별 도장은 첫 쪽의 별도 `/arXivStAmP` 스트림에 있는 회색 20pt 텍스트를 대상으로 버전 제외 식별자가 같은 문서를 한 번만 썼다. 세로 `0 1 -1 0 32 y`와 대각선 `0.707 0.707 -0.707 0.707 155 230`을 각각 표식이 없는 같은 쪽에 대조했다.
 
