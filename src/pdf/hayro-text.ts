@@ -9,6 +9,7 @@ import { bidi } from "./bidi.js"
 import type { HayroDoc } from "./hayro.js"
 import type { PdfTextItem } from "./text-line.js"
 import { pdfString } from "./hayro-meta.js"
+import { uprightTurn, turnedTransform, type PageTurn } from "./page-rotation.js"
 
 export const EV = { GLYPH: 1, SAVE: 2, RESTORE: 3, BEGIN_TEXT: 4, END_TEXT: 5, FONT: 6, XOBJECT: 7, MARK_BEGIN: 8, MARK_END: 9,
   CLIP_PUSH: 10, CLIP_POP: 11, RUN_END: 12, TEXT_MATRIX: 13, PATH: 20, IMAGE: 21, FORM_BEGIN: 22, FORM_END: 23, FONT_KEY: 24,
@@ -46,6 +47,10 @@ const SPECIAL_CHAR = /^(\s)|(\p{Mn})|(\p{Cf})$/u
 
 export interface HayroTextPage {
   items: PdfTextItem[]
+  /** 원래 쪽 범위와 회전, 본문 방향을 따라 글과 선에 적용할 변환. 글 조각은 아직 원 좌표다. */
+  view: number[]
+  rotate: number
+  turn: PageTurn | null
   /** 쪽에 큰 반투명 대각선 문구 하나뿐일 때만. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
   scanLabel?: PdfTextItem
   /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
@@ -145,7 +150,7 @@ export function hayroTextPage(doc: HayroDoc, pageNumber: number): HayroTextPage 
   const clippedGlyphTexts = clipGlyphTexts(events, strings)
   applyActualText(events, strings)
   // 첫 연산자에서 멈춘 쪽은 센 일이 0 이어도 내용 스트림이 있다
-  return { ...buildItems(events, strings, doc.pageView(pageNumber - 1)), events, strings, cut, clippedGlyphTexts, unread: (ops > 0 || aborted) && !drawsAnything(events),
+  return { ...buildItems(events, strings, doc.pageView(pageNumber - 1), doc.pageRotate(pageNumber - 1)), events, strings, cut, clippedGlyphTexts, unread: (ops > 0 || aborted) && !drawsAnything(events),
     emptyContent: ops === 0 && !aborted, aborted, decodeLimits }
 }
 
@@ -193,8 +198,8 @@ function wordGaps(str: string[], gaps: number[], tight: number): PdfTextItem["ga
 const PJ = 16
 
 /** 대각선 기준선이 작은 본문 글 두 줄 이상을 가로지르는가. 표는 양쪽 칸 사이도 한 줄이다. */
-function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[]): boolean {
-  const [a, b, c, d, x, y] = mark.transform
+function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null): boolean {
+  const [a, b, c, d, x, y] = turn ? turnedTransform(mark.transform, turn) : mark.transform
   const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
   const centered = Math.hypot(x + endX - view[0] - view[2], y + endY - view[1] - view[3]) <= 2 * mark.height
   const lo = Math.min(y, endY), hi = Math.max(y, endY)
@@ -203,7 +208,7 @@ function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[]): b
   let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
   for (const it of items) {
     if (it.watermark) return false
-    const [, tilt, , , u, v] = it.transform
+    const [, tilt, , , u, v] = turn ? turnedTransform(it.transform, turn) : it.transform
     if (tilt || !it.height || it.height * 3 > mark.height || !it.str.trim()) continue
     if (it.width >= 2 * it.height) {
       x1 = Math.min(x1, u); y1 = Math.min(y1, v)
@@ -230,7 +235,7 @@ function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[]): b
 }
 
 /** @param view pdfjs page.view [x0,y0,x1,y1] — 이 상자 밖에 찍히는 글자는 pdfjs 처럼 버린다(자리만 나아가고 조각·끝자리는 그대로) */
-function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit<HayroTextPage, "events" | "strings" | "cut" | "clippedGlyphTexts" | "unread" | "emptyContent" | "aborted" | "decodeLimits"> {
+function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotate: number): Omit<HayroTextPage, "events" | "strings" | "cut" | "clippedGlyphTexts" | "unread" | "emptyContent" | "aborted" | "decodeLimits"> {
   const items: PdfTextItem[] = []
   let offPage = 0
   const fonts: string[] = []
@@ -240,6 +245,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
   const stack: Array<[string | null, string | null, number]> = []
   let item: Item | null = null
   let faint = false, faintIndex = -1, faintCount = 0
+  let stamps: Set<PdfTextItem> | undefined
   let tci = freshTci()
   const last = [" ", " "]; let lastPos = 0
   const saveLastChar = (c: string) => { const next = (lastPos + 1) % 2; const r = last[lastPos] !== " " && last[next] === " "; last[lastPos] = c; lastPos = next; return r }
@@ -250,8 +256,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
     tci.totalWidth += tci.width * tci.scale
     // pdfjs runBidiTransform — normalizeUnicode 로 합자(ﬁ ﬂ)·호환 문자를 풀고, bidi 로 오른쪽에서 왼쪽으로 쓰는 글자를 논리 순서로 되돌린다
     const it: PdfTextItem & { hasEOL?: boolean } = { str: bidi(normalizeUnicode(item.str.join(""))).str, transform: item.t, width: tci.totalWidth, height: tci.height, fontName: item.fontName }
-    // 세로·대각선 식별 도장. 도표 축, 본문 인용, 같은 글꼴을 쓰는 일반 글은 건드리지 않는다.
-    if (res === "arXivStAmP" && item.t[1] !== 0 && /^arXiv:\d{4}\.\d{4,5}v\d+\b/.test(it.str)) it.watermark = true
+    if (res === "arXivStAmP" && /^arXiv:\d{4}\.\d{4,5}v\d+\b/.test(it.str)) (stamps ??= new Set()).add(it)
     if (faint) { faintIndex = items.length; faintCount++ }
     if (item.gaps) it.gaps = wordGaps(item.str, item.gaps, item.tight)
     if (eol) it.hasEOL = true
@@ -399,12 +404,18 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
     }
   }
   flush()
+  // 본문 방향으로 세워 문구를 판정하되 가림·글리프 복원이 끝날 때까지 원 좌표를 유지한다.
+  const turn = uprightTurn(items, ((rotate % 360) + 360) % 360, view, stamps)
+  if (stamps) for (const it of stamps) {
+    const t = turn ? turnedTransform(it.transform, turn) : it.transform
+    if (t[1] !== 0) it.watermark = true
+  }
   if (faintCount === 1) {
     const mark = items[faintIndex], a = Math.abs(mark.transform[0]), b = Math.abs(mark.transform[1])
     if (!mark.watermark && mark.height >= 36 && mark.width >= 2 * mark.height && Math.min(a, b) * 2 >= Math.max(a, b)) {
-      if (items.length === 1) return { items, fonts, fontNames, offPage, scanLabel: mark }
-      if (crossesBody(mark, items, view)) mark.watermark = "inferred"
+      if (items.length === 1) return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
+      if (crossesBody(mark, items, turn ? [0, 0, turn.width, turn.height] : view, turn)) mark.watermark = "inferred"
     }
   }
-  return { items, fonts, fontNames, offPage }
+  return { items, fonts, fontNames, offPage, view, rotate, turn }
 }

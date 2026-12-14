@@ -41,13 +41,13 @@ const cellItems = (): NormItem[] => [
   ni("항목B", 110, 565, 30), ni("5678", 310, 565, 30),
 ]
 
-function buildSyntheticPdf(contentStream: string, form = "", annotation = ""): ArrayBuffer {
+function buildSyntheticPdf(contentStream: string, form = "", annotation = "", box = "[0 0 612 792]"): ArrayBuffer {
   const annot = annotation ? `/Annots [<< /Type /Annot /Subtype /${annotation} /Rect [170 565 470 661] /AP << /N 6 0 R >> >>]` : ""
   const resources = form ? "/XObject << /Mark 6 0 R >> /ExtGState << /Fade << /ca 0.25 >> /Opaque << /ca 1 >> /Stroke << /CA 0.25 >> /Clear << /ca 0 >> >>" : ""
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /arXivStAmP 4 0 R >> /Properties << /WM << /Subtype /Watermark >> >> ${resources} >> /Contents 5 0 R ${annot} >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox ${box} /Resources << /Font << /F1 4 0 R /arXivStAmP 4 0 R >> /Properties << /WM << /Subtype /Watermark >> >> ${resources} >> /Contents 5 0 R ${annot} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     `<< /Length ${contentStream.length} >>\nstream\n${contentStream}\nendstream`,
   ]
@@ -155,6 +155,36 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   const diagonal = "0.707 0.707 -0.707 0.707 170 590"
   const untagged = (label: string, matrix = diagonal, size = 72, paint = "/Fade gs") =>
     `q ${paint} BT /F1 ${size} Tf ${matrix} Tm (${label}) Tj ET Q\n`
+
+  // 본문은 쪽 회전과 반대로 돌려 담는다. 긴 태그 문구는 용지에 가로로 찍어 본문과 방향이 다르다.
+  const fixed = "/Artifact /WM BDC BT /F1 10 Tf 97 158 Td (This document was made for internal review by the audit committee only.) Tj ET EMC\n"
+  const stamp = (matrix: string) => `BT /arXivStAmP 20 Tf ${matrix} Tm (arXiv:2401.12345v2 [cs.CL]) Tj ET\n`
+  const twoLines = "BT /F1 11 Tf 50 620 Td (First item listed for inspection in this department.) Tj ET\n" +
+    "BT /F1 11 Tf 50 593 Td (Second item from the department for next year.) Tj ET\n"
+  for (const [name, stream, extra] of [
+    ["긴 태그 문구와 표", body, fixed],
+    ["세로 논문 도장만 있는 쪽", stamp("0 1 -1 0 32 237"), ""],
+    ["가로 논문 인용만 있는 쪽", stamp("1 0 0 1 50 72"), ""],
+    ["세로 논문 도장", body + stamp("0 1 -1 0 32 237"), ""],
+    ["가로 논문 인용", body + stamp("1 0 0 1 50 72"), ""],
+    ["대각선 문구와 표", body + untagged("DRAFT"), ""],
+    ["대각선 문구와 본문", twoLines + untagged("DRAFT"), ""],
+    ["불투명한 제목", body + untagged("DRAFT", diagonal, 72, "0.85 g"), ""],
+    ["스캔과 문구", "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n" + untagged("DRAFT"), ""],
+  ]) it(`${name} 문서에서 원점과 회전이 달라도 읽기 순서와 글자 수를 지킨다`, async () => {
+    const flat = await read(stream + extra, form)
+    for (const [degrees, matrix, box] of [
+      [90, "0 1 -1 0 829 53", "[37 53 829 665]"],
+      [180, "-1 0 0 -1 649 845", "[37 53 649 845]"],
+      [270, "0 -1 1 0 37 665", "[37 53 829 665]"],
+    ]) {
+      const bytes = buildSyntheticPdf(`q ${matrix} cm\n${stream}Q\n${extra}`, form, "", `${box} /Rotate ${degrees}`)
+      const doc = await parsePdfDocument(bytes, { ocr: false })
+      assert.equal(doc.markdown, flat.markdown, `/Rotate ${degrees}`)
+      assert.deepEqual(doc.blocks, flat.blocks, `/Rotate ${degrees}`)
+      assert.deepEqual(doc.pageQuality, flat.pageQuality)
+    }
+  })
 
   it("숫자 워터마크는 보존하고 쪽 번호만 거른다", async () => {
     const numbered = (n: string) => watermark.replace("DRAFT", n) + `BT /F1 10 Tf 290 20 Td (${n}) Tj ET\n`

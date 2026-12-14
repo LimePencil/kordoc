@@ -54,7 +54,7 @@ import { removeSideTabs } from "./side-tabs.js"
 import { superscriptNoteMarks, inlineFootnotes, footnoteSeparators, type PageNotes } from "./footnotes.js"
 import { demoteNonHeadingRoles } from "./heading-demote.js"
 import { computeMedianFontSizeFromFreq, detectHeadings, mergeStackedHeadingLines, detectTypographyHeadings, detectDocumentStyleHeadings, detectSiblingStyleHeadings, detectRepeatedPageLabels, detectPageLeadHeadings, refineDocumentStyleHeadings, detectMarkerHeadings, detectTableCaptions, detectKoreanListBlocks, removeHeaderFooterBlocks, runningLinePatterns, stripAbsorbedRunningLines } from "./block-detect.js"
-import { uprightTurn, turnItems, turnRect } from "./page-rotation.js"
+import { turnItems, turnRect } from "./page-rotation.js"
 import { fieldsWithoutAppearance } from "./form-values.js"
 import { dropPageNumberLines } from "./page-number-lines.js"
 import { collectPdfOutline } from "./outline.js"
@@ -248,9 +248,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       for (const number of selectionContextPages(pageFilter, effectivePageCount)) {
         try {
           const content = hayroTextPage(doc, number)
-          let view = doc.pageView(number - 1)
-          const turn = uprightTurn(content.items, ((doc.pageRotate(number - 1) % 360) + 360) % 360, view)
-          if (turn) { turnItems(content.items, turn); view = [0, 0, turn.width, turn.height] }
+          const { turn } = content
+          const view = turn ? [0, 0, turn.width, turn.height] : content.view
+          if (turn) turnItems(content.items, turn)
           pageHeights.set(number, view[3]! - view[1]!)
           pushAll(headerContext, marginContextBlocks(content.items.filter(it => !it.watermark), number, view))
         } catch { /* unavailable context leaves selected content intact */ }
@@ -280,11 +280,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         if (page.decodeLimits) bombPages.add(i)
         if (page.decodeLimits) warnings.push({ page: i, message: `페이지 ${i}: 스트림 ${page.decodeLimits}개가 풀면 ${MAX_CONTENT_BYTES / 1048576}MB 를 넘어 읽지 않았습니다 (압축 폭탄 의심)`, code: "PARTIAL_PARSE" })
         if (page.clippedGlyphTexts) warnings.push({ page: i, message: `페이지 ${i}: 글리프 ${page.clippedGlyphTexts}개의 유니코드 매김(ToUnicode)이 ${MAX_GLYPH_TEXT}자를 넘어 앞 ${MAX_GLYPH_TEXT}자만 읽었습니다`, code: "PARTIAL_PARSE" })
-        const rotate = doc.pageRotate(i - 1)
-        // Text and paths use unrotated user coordinates, including the CropBox origin.
-        const view = doc.pageView(i - 1) as [number, number, number, number]
         // /Rotate 쪽은 글과 선을 보이는 방향으로 세운다: 글리프 흐름을 맞대는 복원 단계가 끝난 뒤 조각을 옮기고, 연산자 목록은 앞에 행렬을 더한다
-        const turn = uprightTurn(page.items, ((rotate % 360) + 360) % 360, view)
+        const { view, rotate, turn } = page
         const [viewX1, viewY1, viewX2, viewY2] = turn ? [0, 0, turn.width, turn.height] : view
         const pageW = viewX2 - viewX1, pageH = viewY2 - viewY1
         pageHeights.set(i, pageH)
@@ -293,7 +290,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
         if (page.scanLabel && extractImageRegions(rawOps.fnArray, rawOps.argsArray, true).some(r =>
-          r.x1 <= viewX1 + 1 && r.y1 <= viewY1 + 1 && r.x2 >= viewX2 - 1 && r.y2 >= viewY2 - 1)) page.scanLabel.watermark = true
+          r.x1 <= view[0] + 1 && r.y1 <= view[1] + 1 && r.x2 >= view[2] - 1 && r.y2 >= view[3] - 1)) page.scanLabel.watermark = true
         const differencesOf = (loadedName: string) => (fontObj(loadedName) as { differences?: ArrayLike<string | undefined> } | null | undefined)?.differences
         // 가림 판정은 복원 전 원시 글리프 흐름으로 맞춘다. 집합은 복원 후에도 같은 아이템을 가리킨다.
         const occluded = occludedTextItems(rawItems, rawOps.fnArray, rawOps.argsArray)
