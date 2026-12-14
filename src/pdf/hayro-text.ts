@@ -274,7 +274,6 @@ function loneScanLabel(mark: PdfTextItem & LabelRange, items: PdfTextItem[], vie
   return true
 }
 
-/** 대각선 기준선이 작은 본문 글 두 줄 이상을 가로지르는가. 표는 양쪽 칸 사이도 한 줄이다. */
 function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null): "crossing" | "body" | "blank" | undefined {
   const [a, b, c, d, x, y] = turn ? turnedTransform(mark.transform, turn) : mark.transform
   const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
