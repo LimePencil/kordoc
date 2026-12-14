@@ -79,7 +79,7 @@ export async function parseImageDocument(
     const direct = kind === "png" || kind === "jpeg" || kind === "webp"
     if (!direct || filter) {
       const px = await decodeToRgba(buffer, page - 1)
-      const input = filter?.apply(px.data, px.width, px.height) ?? px.data
+      const input = filter?.apply(px.data, px.width, px.height, "provider") ?? px.data
       if (!direct || input !== px.data) {
         bytes = encodePng(px.width, px.height, input)
         mime = "image/png"

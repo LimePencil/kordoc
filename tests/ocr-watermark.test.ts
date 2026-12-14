@@ -60,6 +60,81 @@ describe("스캔 워터마크 전처리", () => {
     assert.equal(new WatermarkFilter().apply(data, side, side), data)
   })
 
+  it("첫 쪽 양쪽 여백의 세로 문구를 보정하고 단독 기호에는 손대지 않는다", () => {
+    for (const x of [30, 552]) {
+      const data = sheet([], 0)
+      const glyph = (y: number) => {
+        for (let r = 0; r < 18; r++) for (let c = 0; c < 18; c++) {
+          if (c < 4 || r < 4 || r >= 14 || c >= 14 || (r >= 6 && r <= 8)) data.set([212, 212, 212], pos(x + c, y + r))
+        }
+      }
+      glyph(90)
+      assert.equal(new WatermarkFilter().apply(data, side, side), data)
+      glyph(117)
+      glyph(144)
+      const out = new WatermarkFilter().apply(data, side, side)
+      for (const y of [90, 117, 144]) assert.equal(out[pos(x + 1, y + 1)], 255)
+      // 외부 OCR에는 쪽 간 반복 근거가 없는 작은 글자를 그대로 전달한다.
+      const delegated = new WatermarkFilter().apply(data, side, side, "provider")
+      assert.equal(delegated[pos(x + 1, 91)], 212)
+    }
+  })
+
+  it("여백 세로 문구의 작은 조각이 본문에 한 글자로 남지 않는다", () => {
+    const data = sheet([], 0)
+    for (const y of [90, 120, 150]) {
+      for (let r = 0; r < 24; r++) for (let c = 0; c < 24; c++) {
+        const stroke = y === 90 ? c < 3 || c >= 21 : c < 3 || r < 3 || r >= 21 || c >= 21 || (r >= 9 && r <= 11)
+        if (stroke) data.set([210, 210, 210], pos(36 + c, y + r))
+      }
+    }
+    data.set([16, 16, 16], pos(36, 96))
+    const out = new WatermarkFilter().apply(data, side, side)
+    assert.equal(out[pos(37, 122)], 255)
+    assert.equal(out[pos(37, 93)], 255)
+    assert.equal(out[pos(36, 96)], 16)
+  })
+
+  it("여백의 빈 체크박스 열·숫자 행은 반복돼도 보존한다", () => {
+    const data = sheet([], 0)
+    for (const y of [90, 117, 144]) {
+      for (let r = 0; r < 18; r++) for (let c = 0; c < 18; c++) {
+        if (c < 4 || c >= 14 || r < 4 || r >= 14) data.set([212, 212, 212], pos(30 + c, y + r))
+      }
+    }
+    for (const x of [180, 219, 258]) {
+      for (let r = 0; r < 33; r++) for (let c = 0; c < 24; c++) {
+        if (c < 5 || c >= 19 || r < 5 || r >= 28 || Math.abs(r - 16) < 3) data.set([195, 195, 195], pos(x + c, 210 + r))
+      }
+    }
+    const filter = new WatermarkFilter()
+    for (let i = 0; i < 2; i++) {
+      const out = filter.apply(data, side, side)
+      assert.equal(out[pos(31, 91)], 212)
+      assert.equal(out[pos(181, 211)], 195)
+    }
+  })
+
+  it("같은 농도의 사선과 맞닿은 그래프 축은 보존한다", () => {
+    const data = sheet()
+    for (let x = 30; x < 580; x++) for (let y = 210; y < 213; y++) {
+      data.set([196, 196, 196], pos(x, y))
+    }
+    const out = new WatermarkFilter().apply(data, side, side)
+    assert.equal(out[pos(80, 211)], 196)
+    assert.equal(out[pos(265, 190)], 255)
+  })
+
+  it("서로 연결된 연회색 표 테두리는 워터마크로 보지 않는다", () => {
+    const data = sheet([], 0)
+    for (let x = 60; x < 540; x++) for (let y = 90; y < 480; y++) {
+      if (x % 96 < 3 || y % 60 < 3) data.set([194, 194, 194], pos(x, y))
+    }
+    const out = new WatermarkFilter().apply(data, side, side)
+    assert.equal(out[pos(96, 159)], 194)
+    assert.equal(out[pos(111, 120)], 194)
+  })
+
   it("작은 획의 반복 근거는 같은 문서·판형에서만 쓴다", () => {
     const data = sheet([195, 195, 195], 22)
     const filter = new WatermarkFilter()

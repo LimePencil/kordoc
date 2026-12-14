@@ -7,7 +7,7 @@ export class WatermarkFilter {
   // 문서마다 한 인스턴스. 앞쪽의 격자 밝기만 보관하며 다른 판형에서는 쓰지 않는다.
   private previous?: { width: number; height: number; tones: Uint8Array }
 
-  apply(data: Uint8Array, width: number, height: number): Uint8Array {
+  apply(data: Uint8Array, width: number, height: number, engine: "builtin" | "provider" = "builtin"): Uint8Array {
     const side = Math.min(width, height)
     // 보정본은 최대 48 MB. 원본과 크기가 항상 같아야 좌표가 맞는다.
     const prev = this.previous
@@ -21,6 +21,8 @@ export class WatermarkFilter {
     // 사진·넓은 음영 면은 건드리지 않는다.
     if (white < width * height * 0.62 || count < 24 || count > n * 0.14) return data
 
+    // 차트 축·표 선이 대각선과 닿으면 하나의 큰 성분으로 합쳐진다. 묶기 전에 긴 직선을 분리한다.
+    const rules = straightRules(tones, cols, rows)
     this.previous = { width, height, tones }
     const seen = new Uint8Array(n), queue = new Int32Array(count)
     let result: Uint8Array | undefined
@@ -51,17 +53,26 @@ export class WatermarkFilter {
       }
       // 작은 글자·긴 직선·사각형 채움 제외. 같은 위치와 농도로 반복된 획은 작은 것도 허용한다.
       const w = right - left + 1, h = bottom - top + 1
-      const repeat = repeated >= size * 0.6
-      if (size < (repeat ? 24 : 60) || Math.min(w, h) < 5 || size > w * h * 0.8 ||
-          Math.max(w, h) * step < side * (repeat ? 0.025 : 0.045)) continue
+      if (size < 24 || Math.min(w, h) < 5 || size > w * h * 0.8) continue
+      const span = Math.max(w, h) * step / side
+      if (span < 0.025) continue
+      if (h * step <= side * 0.055 && isLabel(tones, cols, left, top, w, h, tone)) continue
+      // 작은 세로 문구의 첫 쪽 보정은 내장 엔진에서만 검증됐다. 외부 OCR은 반복 근거가 있어야 한다.
+      let column: number[] | undefined
+      if ((span < 0.045 || size < 60) && repeated < size * 0.6) {
+        if (engine === "provider") continue
+        column = marginColumn(tones, cols, rows, left, top, w, h, tone)
+        if (!column) continue
+      }
       const colored = colorSum > 24 * size
       result ??= new Uint8Array(data)
-      for (let k = 0; k < size; k++) {
-        const i = queue[k], x = (i % cols) * step, y = Math.floor(i / cols) * step
+      for (const i of column ?? queue.subarray(0, size)) {
+        const x = (i % cols) * step, y = Math.floor(i / cols) * step
         const bg = prior && Math.abs(prior[i] - tones[i]) <= 10 ? Math.max(prior[i], tones[i]) : tones[i]
         // 가장자리의 반투명 픽셀까지 포함. 원본에서 매번 읽어 겹친 부위를 거듭 밝히지 않는다.
         for (let dy = Math.max(0, y - step); dy < Math.min(height, y + step * 2); dy++) {
           for (let dx = Math.max(0, x - step); dx < Math.min(width, x + step * 2); dx++) {
+            if (rules && dx < cols * step && rules[Math.floor(dy / step) * cols + Math.floor(dx / step)]) continue
             const p = (dy * width + dx) * 4
             const low = Math.min(data[p], data[p + 1], data[p + 2])
             if (low >= 250 || data[p + 3] !== 255) continue
@@ -109,4 +120,90 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
     }
   }
   return { tones, colors, count, white }
+}
+
+/** 작은 빈 사각형과 같은 높이로 이어지는 가로 글줄은 반복되더라도 보호한다. */
+function isLabel(tones: Uint8Array, cols: number, left: number, top: number, w: number, h: number, tone: number): boolean {
+  const matches = (x: number, y: number) => Math.abs(tones[y * cols + x] - tone) <= 14
+  if (Math.abs(w - h) <= 2 && matches(left, top) && matches(left + w - 1, top) &&
+      matches(left, top + h - 1) && matches(left + w - 1, top + h - 1)) {
+    let hollow = true
+    for (let y = Math.floor(h / 3); y < Math.ceil(2 * h / 3); y++) {
+      for (let x = Math.floor(w / 3); x < Math.ceil(2 * w / 3); x++) {
+        if (matches(left + x, top + y)) hollow = false
+      }
+    }
+    if (hollow) return true
+  }
+  for (const dir of [-1, 1]) {
+    let filled = 0
+    for (let i = 1; i <= 2 * h; i++) {
+      const x = (dir < 0 ? left : left + w - 1) + dir * i
+      if (x < 0 || x >= cols) break
+      let first = h, last = -1
+      for (let y = 0; y < h; y++) {
+        if (!matches(x, top + y)) continue
+        first = Math.min(first, y)
+        last = y
+      }
+      if (last - first >= h * 0.6) filled++
+    }
+    if (filled >= h * 0.55) return true
+  }
+  return false
+}
+
+/** 여백에서 비슷한 크기와 농도의 글자가 세로로 세 개 이상 줄지으면 첫 쪽도 보정한다. */
+function marginColumn(tones: Uint8Array, cols: number, rows: number, left: number, top: number,
+  w: number, h: number, tone: number): number[] | undefined {
+  if (Math.min(left, cols - left - w) + w > cols * 0.13 || h < w * 0.7 || h > w * 1.3) return
+  // 글자 크기로 검색 범위를 한정한다. 위·아래 이웃이 모두 있거나 한쪽으로 두 글자가 이어져야 한다.
+  const pitch = Math.round(Math.max(w, h) * 1.25)
+  const nearby = (offset: number) => {
+    const y0 = top + offset * pitch
+    if (y0 < 0 || y0 + h > rows) return false
+    let hits = 0
+    for (let y = y0; y < y0 + h; y++) {
+      for (let x = left; x < left + w; x++) if (Math.abs(tones[y * cols + x] - tone) <= 14) hits++
+    }
+    return hits >= w * h * 0.21 && hits <= w * h * 0.8
+  }
+  const above = nearby(-1), below = nearby(1)
+  const first = above && below ? -1 : above && nearby(-2) ? -2 : below && nearby(2) ? 0 : undefined
+  if (first === undefined) return
+  // 줄을 확인한 뒤에는 분리된 자모까지 한꺼번에 보정한다. 일부만 남기면 OCR이 숫자로 읽기도 한다.
+  const tiles: number[] = []
+  const pad = Math.ceil(w / 4)
+  for (let y = Math.max(0, top + first * pitch - pad); y < Math.min(rows, top + (first + 2) * pitch + h + pad); y++) {
+    for (let x = Math.max(0, left - pad); x < Math.min(cols, left + w + pad); x++) {
+      const i = y * cols + x
+      if (Math.abs(tones[i] - tone) <= 14) tiles.push(i)
+    }
+  }
+  return tiles
+}
+
+/** 양 방향을 원래 격자에서 검사해야 교차 지점에서 다른 방향의 선이 끊기지 않는다. */
+function straightRules(tones: Uint8Array, cols: number, rows: number): Uint8Array | undefined {
+  const minRun = Math.max(24, Math.ceil(Math.min(cols, rows) * 0.09))
+  let mask: Uint8Array | undefined
+  function scan(start: number, stride: number, length: number) {
+    let run = 0
+    for (let k = 0; k <= length; k++) {
+      const i = start + k * stride
+      if (k < length && tones[i]) {
+        run++
+        continue
+      }
+      if (run >= minRun) {
+        mask ??= new Uint8Array(tones.length)
+        for (let j = 1; j <= run; j++) mask[i - j * stride] = 1
+      }
+      run = 0
+    }
+  }
+  for (let y = 0; y < rows; y++) scan(y * cols, 1, cols)
+  for (let x = 0; x < cols; x++) scan(x, cols, rows)
+  if (mask) for (let i = 0; i < tones.length; i++) if (mask[i]) tones[i] = 0
+  return mask
 }

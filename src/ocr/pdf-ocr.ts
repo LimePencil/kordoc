@@ -444,7 +444,7 @@ export async function ocrOnePage(
     return { blocks, ...raster }
   }
 
-  const png = await encode(filter && !vectorOps ? filter.apply(rgba, rw, rh) : rgba, rw, rh)
+  const png = await encode(filter && !vectorOps ? filter.apply(rgba, rw, rh, "provider") : rgba, rw, rh)
   const text = await mode(new Uint8Array(png), pageNo, "image/png")
   if (!text.trim()) {
     warnings.push({ page: pageNo, message: `페이지 ${pageNo} OCR 결과 없음`, code: "OCR_FAILED" })
