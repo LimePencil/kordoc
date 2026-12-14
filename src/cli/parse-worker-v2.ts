@@ -71,6 +71,7 @@ const optionsSchema = z.object({
   maxImages: z.number().int().positive(),
   maxImageBytes: z.number().int().positive(),
   ocr: z.union([z.boolean(), z.literal("force")]),
+  ocrWatermark: z.boolean(),
   ocrLines: z.union([z.boolean(), z.literal("all")]),
   ocrLineCandidates: z.number().int(),
   ocrChars: z.union([z.boolean(), z.number().int()]),

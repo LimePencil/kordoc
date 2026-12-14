@@ -257,6 +257,9 @@ export interface ParseOptions {
    *  - 함수: 사용자 제공 OcrProvider (Claude Vision·Tesseract 등) — 판정은 `true`와 동일. OCR 할 쪽은 쪽 전체를, 텍스트층이 멀쩡한 쪽의
    *    글 없는 그림은 그림 영역마다 잘라 PNG 로 넘기고 결과를 그 그림 자리(표 칸 안 그림이면 그 칸 안)에 넣는다. */
   ocr?: boolean | "force" | OcrProvider
+  /** 실험적 스캔 전처리(기본 끔). 전체 쪽 OCR 입력의 연한 워터마크를 약하게 한다.
+   *  원본 이미지·표 괘선·pageImages 는 보존한다. 외부 제공자에게도 보정한 경우 PNG 를 준다. */
+  ocrWatermark?: boolean
   /** 내장 OCR 이 인식한 줄을 결과 `ocrLines` 로 낸다 (PDF·이미지 입력, 기본 끔 — 끄면 산출 불변).
    *  `true`: 블록을 만드는 데 쓴 줄. `"all"`: 거기에 저신뢰(conf < 0.5)로 버린 줄도 `dropped: true` 로 함께.
    *  사용자 OcrProvider·HWP 삽입 그림 OCR 에는 줄 좌표가 없어 해당 없음 */

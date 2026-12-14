@@ -38,6 +38,7 @@ const ocrOptions = [
   new Option("--no-ocr").hideHelp(),
   new Option("--ocr-force").hideHelp(),
   new Option("--formula-ocr", "PDF 수식 OCR 활성화 (MFD+MFR ONNX, 첫 사용 시 모델 ~155MB 자동 다운로드)"),
+  new Option("--ocr-watermark", "스캔 OCR 입력에서 연한 워터마크 완화 (실험적)"),
   new Option("--ocr-lines", "내장 OCR 이 읽은 줄(래스터 px 상자·신뢰도)을 --format json 결과 ocrLines 로"),
   new Option("--ocr-lines-all", "--ocr-lines 에 저신뢰로 버린 줄도 dropped 표시로 함께"),
   new Option("--ocr-line-candidates <n>", "--ocr-lines 의 줄마다 인식 모델의 상위 읽기 후보 n 개(1~5)를 candidates 로"),

@@ -7,8 +7,9 @@ import { isAbsolute } from "path"
 import type { ParseOptions } from "../types.js"
 
 /** OCR 엔진 옵션 검증 — 잘못이면 사유 문자열(parse() 실패 결과·워커 INVALID_OPTIONS 가 그대로 쓴다), 맞으면 null */
-export function validateOcrOptions(o: Pick<ParseOptions, "ocrLines" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages" | "ocrLineCandidates" | "ocrChars"> | undefined): string | null {
+export function validateOcrOptions(o: Pick<ParseOptions, "ocrWatermark" | "ocrLines" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages" | "ocrLineCandidates" | "ocrChars"> | undefined): string | null {
   if (!o) return null
+  if (o.ocrWatermark !== undefined && typeof o.ocrWatermark !== "boolean") return "ocrWatermark 는 true·false 입니다"
   // 후보 수 상한 5 — 빔 폭(ctc-beam.ts 32)과 함께 줄마다의 일을 묶는다
   const n = o.ocrLineCandidates
   if (n !== undefined && (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 5)) return `ocrLineCandidates 는 0~5 정수입니다 (받은 값: ${JSON.stringify(n)})`

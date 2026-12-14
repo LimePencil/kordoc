@@ -21,8 +21,8 @@ export const ocrModes = new Map<string, boolean | "force" | undefined>([
   ["force", "force"],
 ])
 
-export function cliOcrEngineOptions(opts: OptionValues): Pick<ParseOptions, "ocr" | "ocrLines" | "ocrLineCandidates" | "ocrChars" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages"> {
-  const out: Pick<ParseOptions, "ocr" | "ocrLines" | "ocrLineCandidates" | "ocrChars" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages"> = {}
+export function cliOcrEngineOptions(opts: OptionValues): Pick<ParseOptions, "ocr" | "ocrWatermark" | "ocrLines" | "ocrLineCandidates" | "ocrChars" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages"> {
+  const out: Pick<ParseOptions, "ocr" | "ocrWatermark" | "ocrLines" | "ocrLineCandidates" | "ocrChars" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages"> = {}
   let mode: string | undefined = opts.ocrMode
   if (mode === undefined) {
     if (opts.ocr === false) mode = "off"
@@ -32,6 +32,7 @@ export function cliOcrEngineOptions(opts: OptionValues): Pick<ParseOptions, "ocr
   const ocr = ocrModes.get(mode ?? "auto")
   if (ocr !== undefined) out.ocr = ocr
   const file = (path: string, sha256: unknown) => ({ path: resolve(path), sha256: typeof sha256 === "string" ? sha256 : "" })
+  if (opts.ocrWatermark) out.ocrWatermark = true
   if (opts.ocrLinesAll) out.ocrLines = "all"
   else if (opts.ocrLines) out.ocrLines = true
   // 숫자가 아니면 받은 글 그대로 넘겨 parse() 가 그 값을 들어 거부한다
