@@ -333,3 +333,34 @@ it("음영 위의 유색 막은 종이와 잉크에 같은 색이 남을 때만 
   for (let y = 0; y < side; y++) for (let x = 81; x < 90; x++) data.set([205, 205, 205], pos(x, y))
   assert.equal(new WatermarkFilter().apply(data, side, side), data)
 })
+
+it("바탕 음영이 넓은 종이에서는 옅은 얼룩만 보존하고 뚜렷한 사선은 보정한다", () => {
+  for (const v of [235, 196]) {
+    const data = sheet([v, v, v])
+    for (let y = 0; y < side; y++) for (let x = 0; x < 60; x++) data.set([235, 235, 235], pos(x, y))
+    for (const engine of ["builtin", "provider", "export"] as const) {
+      const out = new WatermarkFilter().apply(data, side, side, engine)
+      assert.equal(out[pos(200, 251)], v === 235 ? 235 : 255)
+      assert.equal(out[pos(200, 255)], 15)
+    }
+  }
+})
+
+it("균일한 속이 없는 유색 망점과 농도가 들쭉날쭉한 작은 색 면은 보정하지 않는다", () => {
+  const dots = sheet([], 0), patch = sheet([], 0)
+  for (let x = 150; x < 350; x++) {
+    for (let y = 450 - x; y < 462 - x; y += 2) dots.set([250, 220, 220], pos(x, y))
+  }
+  for (let x = 0; x < 72; x++) {
+    const top = 120 + Math.floor(x / 4)
+    for (let y = top; y < top + 12; y++) {
+      const v = 190 + Math.floor(x / 3) % 8 + (x >= 18 && y % 2 ? 8 : 0)
+      patch.set([v + 10, v, v], pos(120 + x, y))
+    }
+  }
+  for (const data of [dots, patch]) {
+    for (const engine of ["builtin", "provider", "export"] as const) {
+      assert.ok(new WatermarkFilter().apply(data, side, side, engine) === data)
+    }
+  }
+})

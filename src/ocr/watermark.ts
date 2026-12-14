@@ -21,7 +21,8 @@ export class WatermarkFilter {
     if (white < width * height * 0.62 || count < 24) return data
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
-    const dense = count > n * 0.14
+    const shadeLimit = n * 0.14
+    const dense = count > shadeLimit
     if (dense) {
       if (!builtin || count > n * 0.2) return data
       let coloredCount = 0
@@ -29,7 +30,7 @@ export class WatermarkFilter {
         if (colors[i] > 24 && 255 - tones[i] - colors[i] < 18) coloredCount++
         else tones[i] = 0
       }
-      if (coloredCount > Math.min(cols, rows) ** 2 * 0.06 || count - coloredCount > n * 0.14) return data
+      if (coloredCount > Math.min(cols, rows) ** 2 * 0.06 || count - coloredCount > shadeLimit) return data
     }
 
     // 차트 축·표 선이 대각선과 닿으면 하나의 큰 성분으로 합쳐진다. 묶기 전에 긴 직선을 분리한다.
@@ -70,7 +71,8 @@ export class WatermarkFilter {
       if (size < 24 || Math.min(w, h) < 5 || size > w * h * 0.8) continue
       const span = Math.max(w, h) * step / side
       if (span < 0.025) continue
-      if (h * step <= side * 0.055 && isLabel(tones, cols, left, top, w, h, tone)) continue
+      const short = h * step <= side * 0.055
+      if (short && isLabel(tones, cols, left, top, w, h, tone)) continue
       // 작은 세로 문구의 첫 쪽 보정은 내장 엔진에서만 검증됐다. 외부 OCR은 반복 근거가 있어야 한다.
       let column: number[] | undefined
       if ((span < 0.045 || size < 60) && repeated < size * 0.6) {
@@ -82,12 +84,15 @@ export class WatermarkFilter {
       // 긴 영수증은 쪽 높이로 위아래 여백을 잰다. 끝에만 있는 회색 획은 균일한 격자가
       // 절반 이상일 때 내장 OCR에서만 보정한다. 여백 문구와 반복 획은 별도 근거가 있다.
       const atPageEnd = Math.min(bottom + 1, rows - top) <= rows * 0.1
-      if (!colored && !column && repeated < size * 0.6) {
-        if (!cores || (atPageEnd && (!builtin || cores * 2 < size))) continue
+      const isolated = !column && repeated < size * 0.6
+      if (isolated) {
+        if (!cores && (!colored || tone >= 210)) continue
+        if (!colored && atPageEnd && (!builtin || cores * 2 < size)) continue
       }
       // 스캔지의 옅은 음영과 번진 가로선은 넓은 획처럼 이어져도 격자마다 농도가 다르다.
       // 종이와 대비가 작거나 가로로 긴 회색 성분은 같은 농도의 격자가 충분할 때만 쓴다.
-      if (!colored && (tone >= 210 || w > 6 * h)) {
+      const weak = isolated && cores * 3 < size * 2 && (tone >= 210 || (short && colorSum > 0))
+      if (!colored && (weak || tone >= 210 || w > 6 * h)) {
         histogram.fill(0)
         let sum = 0, peak = 0
         for (let k = 0; k < size; k++) {
@@ -98,8 +103,9 @@ export class WatermarkFilter {
         const pale = sum >= 225 * size
         // 직선을 가르고 남은 용지 끝의 그림자는 격자 끝에서 떨어져 있을 수도 있다.
         const margin = Math.min(left, top, cols - right - 1, rows - bottom - 1)
+        if (pale && isolated && count - size > shadeLimit / 2) continue
         if (pale && !column && (atPageEnd || margin < Math.min(rows, cols) * 0.1)) continue
-        if ((pale || w > 6 * h) && peak * 3 < size * 2) continue
+        if ((weak || pale || w > 6 * h) && peak * 3 < size * 2) continue
       }
       const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
       if (dense && tint === undefined) continue
