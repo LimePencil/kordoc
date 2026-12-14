@@ -7,7 +7,8 @@ export class WatermarkFilter {
   // 문서마다 한 인스턴스. 앞쪽의 격자 밝기만 보관하며 다른 판형에서는 쓰지 않는다.
   private previous?: { width: number; height: number; tones: Uint8Array }
 
-  apply(data: Uint8Array, width: number, height: number, engine: "builtin" | "provider" = "builtin"): Uint8Array {
+  apply(data: Uint8Array, width: number, height: number, target: "builtin" | "provider" | "export" = "builtin"): Uint8Array {
+    const builtin = target === "builtin"
     const side = Math.min(width, height)
     // 보정본은 최대 48 MB. 원본과 크기가 항상 같아야 좌표가 맞는다.
     const prev = this.previous
@@ -22,7 +23,7 @@ export class WatermarkFilter {
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
     const dense = count > n * 0.14
     if (dense) {
-      if (engine === "provider" || count > n * 0.2) return data
+      if (!builtin || count > n * 0.2) return data
       let coloredCount = 0
       for (let i = 0; i < n; i++) {
         if (colors[i] > 24 && 255 - tones[i] - colors[i] < 18) coloredCount++
@@ -73,7 +74,7 @@ export class WatermarkFilter {
       // 작은 세로 문구의 첫 쪽 보정은 내장 엔진에서만 검증됐다. 외부 OCR은 반복 근거가 있어야 한다.
       let column: number[] | undefined
       if ((span < 0.045 || size < 60) && repeated < size * 0.6) {
-        if (engine === "provider") continue
+        if (!builtin) continue
         column = marginColumn(tones, cols, rows, left, top, w, h, tone)
         if (!column) continue
       }
@@ -82,7 +83,7 @@ export class WatermarkFilter {
       // 절반 이상일 때 내장 OCR에서만 보정한다. 여백 문구와 반복 획은 별도 근거가 있다.
       const atPageEnd = Math.min(bottom + 1, rows - top) <= rows * 0.1
       if (!colored && !column && repeated < size * 0.6) {
-        if (!cores || (atPageEnd && (engine === "provider" || cores * 2 < size))) continue
+        if (!cores || (atPageEnd && (!builtin || cores * 2 < size))) continue
       }
       // 스캔지의 옅은 음영과 번진 가로선은 넓은 획처럼 이어져도 격자마다 농도가 다르다.
       // 종이와 대비가 작거나 가로로 긴 회색 성분은 같은 농도의 격자가 충분할 때만 쓴다.
@@ -117,6 +118,8 @@ export class WatermarkFilter {
             // 유색 막이 검은 획 위에 올라가도 채널 차는 남는다. 바탕의 농도와 채널 차가
             // 맞을 때만 어두운 픽셀까지 역보정한다. 무채색 잉크와 다른 색 글자는 보호한다.
             const chroma = high - low
+            // 유색 획 주변의 옅은 점은 채널 차보다 회색 성분이 크면 출력에 그대로 남긴다.
+            if (target === "export" && colored && chroma <= 24 && chroma < 255 - high) continue
             const tinted = colored && chroma > 24 && Math.abs(255 - bg - chroma) < 18
             if (tint !== undefined && (!tinted || !sameTint(data, p, tint))) continue
             if (!tinted && low < bg - 20) continue

@@ -70,6 +70,21 @@ describe("pageImages: watermark-reduced", () => {
     }
   })
 
+  it("내보낸 PNG에서 유색 워터마크 곁의 회색 점을 보존한다", async t => {
+    const sharp = await import("sharp").then(m => m.default).catch(() => null)
+    if (!sharp) return t.skip("sharp 미설치")
+    const data = sheet([248, 156, 158])
+    const dot = pos(200, 248)
+    data.set([190, 192, 191], dot)
+    data.set([250, 240, 240], dot + 4)
+    const page = await new PageImageSink("watermark-reduced").encode(1, { data, width: side, height: side })
+    const out = await sharp(page.data).ensureAlpha().raw().toBuffer()
+    assert.deepEqual([...out.subarray(dot, dot + 3)], [190, 192, 191])
+    assert.equal(out[dot + 5], 255)
+    assert.equal(out[pos(250, 205) + 1], 255)
+    assert.deepEqual([...data.subarray(dot, dot + 3)], [190, 192, 191])
+  })
+
   it("쪽 순서와 재시도에 상관없이 작은 회색 획과 원본을 보존한다", async () => {
     const raster = { data: sheet([195, 195, 195], 22), width: side, height: side }
     const png = new PageImageSink("png")

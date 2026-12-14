@@ -66,7 +66,7 @@ export class PageImageSink {
     let webp: Uint8Array | undefined
     if (this.format === "watermark-reduced") {
       // 선택한 쪽과 처리 순서에 따라 결과가 달라지지 않도록 앞쪽의 반복 근거를 쓰지 않는다.
-      data = new WatermarkFilter().apply(data, width, height, "provider")
+      data = new WatermarkFilter().apply(data, width, height, "export")
     } else if (this.format === "webp") {
       if (this.webp === undefined) this.webp = await loadWebpEncoder()
       if (this.webp && width <= WEBP_MAX_DIM && height <= WEBP_MAX_DIM) webp = await this.webp(data, width, height).catch(() => undefined)
