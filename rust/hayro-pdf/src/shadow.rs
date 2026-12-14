@@ -76,7 +76,7 @@ pub enum Item<'a> {
     /// Watermark 주석은 페이지의 BDC 대신 모양 스트림 전체가 표시 문구다.
     WatermarkBegin, WatermarkEnd,
     // 콜백 자리 (Clip·Pop 의 real=false 는 hayro 가 생략한 덮는 클립 — 장치가 대신 낸다)
-    Run { mode: u8, glyphs: Rc<Vec<GlyphPlan>>, mask: Option<Rc<MaskRec<'a>>> },
+    Run { mode: u8, fill_only: bool, glyphs: Rc<Vec<GlyphPlan>>, mask: Option<Rc<MaskRec<'a>>> },
     /// 경로 칠하기 — 둘째 값은 pdf.js 셈으로 색을 다시 낼 색 공간, 셋째는 콘텐츠가 그린 경로
     /// 끝 값은 콘텐츠의 칠하기 연산 — 0 긋기, 1 채움, 2 짝홀 채움, 3 채움에 딸린 긋기(B·B*·b·b*)
     Draw(Option<Rc<MaskRec<'a>>>, Option<Rc<Pcs>>, Rc<PathForm>, u8),
@@ -745,7 +745,7 @@ impl<'a> Shadow<'a> {
         let mask = cx.st().mask.clone();
         cx.heavy += glyphs.len() as u64 * GLYPH_BYTES;
         let g = Rc::new(glyphs);
-        let run = |m: u8| Item::Run { mode: m, glyphs: g.clone(), mask: mask.clone() };
+        let run = |m: u8| Item::Run { mode: m, fill_only: mode == 0, glyphs: g.clone(), mask: mask.clone() };
         match mode {
             0 | 4 => out.push(run(RUN_FILL)),
             1 | 5 => out.push(run(RUN_STROKE)),

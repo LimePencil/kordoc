@@ -409,7 +409,7 @@ impl<'a> Device<'a> for Events<'_, 'a> {
     }
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         let Some(it) = self.next("draw_glyph_run", false) else { return };
-        let (pm, plan, rec) = match it { Item::Run { mode, glyphs, mask } => (mode, glyphs, mask), it => return self.mismatch("draw_glyph_run", &it) };
+        let Item::Run { mode: pm, fill_only, glyphs: plan, mask: rec } = it else { return self.mismatch("draw_glyph_run", &it) };
         let m = match mode { DrawMode::Fill(_) => RUN_FILL, DrawMode::Stroke(_) => RUN_STROKE, DrawMode::Invisible => RUN_INVISIBLE, DrawMode::FillAndStroke(..) => 9 };
         let gs = run.glyphs();
         if m != pm || gs.len() != plan.len() { return self.fail(format!("p{}: glyph run differs from the plan (mode {}/{}, {} glyphs vs {})", self.page, m, pm, gs.len(), plan.len())) }
@@ -417,12 +417,12 @@ impl<'a> Device<'a> for Events<'_, 'a> {
             if g.char_code() != p.code || !same_affine(&g.transform(), &p.t) { return self.fail(format!("p{}: glyph code {} differs from the plan code {} (or its transform)", self.page, g.char_code(), p.code)) }
         }
         self.mask(props.soft_mask.as_ref(), rec.as_ref());
-        // 채우고 긋기(Tr 2)는 같은 묶음이 채우기·긋기로 두 번 온다 — 글은 한 번만 낸다(pdfjs 와 같게)
+        // 채우고 긋기(2·6 Tr)는 같은 묶음이 채우기·긋기로 두 번 온다 — 글은 한 번만 낸다(pdfjs 와 같게)
         let sig = gs.first().map(|g| { let p = (props.transform * g.transform()).as_coeffs(); (gs.len(), p[4], p[5]) });
         if matches!(mode, DrawMode::Stroke(_)) && sig.is_some() && sig == self.last_fill { self.last_fill = None; return }
         self.last_fill = if matches!(mode, DrawMode::Fill(_)) { sig } else { None };
-        // GLYPH[13]: 보통 0, 보이지 않음 1, 대각선 채우기 불투명도 1/3 이하 2. 가로·세로 글은 색을 변환하지 않는다.
-        let faint = m == RUN_FILL && plan.first().is_some_and(|p| p.pj[1] != 0.0 && p.pj[0] != 0.0)
+        // GLYPH[13]은 보통 0, 보이지 않으면 1, 채우기만 하는 대각선 글(0 Tr)의 알파가 1~85(255 기준)이면 2다.
+        let faint = fill_only && plan.first().is_some_and(|p| p.pj[1] != 0.0 && p.pj[0] != 0.0)
             && (1.0..=85.0).contains(&paint_rgba(&props.paint)[3]);
         let visibility = if m == RUN_INVISIBLE { 1.0 } else if faint { 2.0 } else { 0.0 };
         for (g, p) in gs.iter().zip(plan.iter()) {

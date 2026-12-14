@@ -285,6 +285,17 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
+  it("대각선 글에 불투명한 윤곽선이나 글자 클립이 있으면 반투명 채우기만으로 분리하지 않는다", async () => {
+    const mark = untagged("DRAFT")
+    await verify(body + mark.replace("BT", "BT 0 Tr"), form)
+    for (const mode of [1, 2, 4, 5, 6]) {
+      const title = mark.replace("BT", `BT ${mode} Tr`)
+      const opaque = await read(body + title.replace("/Fade gs", "0 g"), form)
+      const faint = await read(body + title, form)
+      assert.deepEqual(faint.blocks, opaque.blocks, `${mode} Tr`)
+    }
+  })
+
   it("채우기와 긋기, 보이지 않는 글, 한 낱말 중간에 바뀐 불투명도를 구별한다", async () => {
     const mark = untagged("DRAFT")
     for (const alt of [
