@@ -1,3 +1,5 @@
+const PALE_TONE = 225
+
 /**
  * 스캔에 합성된 연한 글씨를 OCR 입력이나 별도 출력용 사본에서 완화한다.
  * OCR 전에 쪽 전체를 이진화하면 가는 획과 소수점까지 손상된다. 작은 격자에서 비슷한
@@ -17,7 +19,7 @@ export class WatermarkFilter {
     const step = Math.max(3, Math.round(side / 440))
     const cols = Math.floor(width / step), rows = Math.floor(height / step)
     const n = cols * rows
-    const { tones, colors, solid, count, white } = sampleTiles(data, width, step, cols, n)
+    const { tones, colors, solid, count, white, paleTiles } = sampleTiles(data, width, step, cols, n)
     if (white < width * height * 0.62 || count < 24) return data
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
@@ -100,10 +102,12 @@ export class WatermarkFilter {
           sum += v
           peak = Math.max(peak, ++histogram[v])
         }
-        const pale = sum >= 225 * size
+        const pale = sum >= PALE_TONE * size
         // 직선을 가르고 남은 용지 끝의 그림자는 격자 끝에서 떨어져 있을 수도 있다.
         const margin = Math.min(left, top, cols - right - 1, rows - bottom - 1)
         if (pale && isolated && count - size > shadeLimit / 2) continue
+        // 긴 영수증은 옅은 음영의 넓이를 짧은 변 기준으로 잰다. 여백의 얼룩도 세로 문구처럼 모일 수 있다.
+        if (pale && repeated < size * 0.6 && paleTiles - size > Math.min(rows, cols) ** 2 * 0.07) continue
         if (pale && !column && (atPageEnd || margin < Math.min(rows, cols) * 0.1)) continue
         if ((weak || pale || w > 6 * h) && peak * 3 < size * 2) continue
       }
@@ -172,7 +176,7 @@ function overprint(data: Uint8Array, width: number, height: number, step: number
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */
 function sampleTiles(data: Uint8Array, width: number, step: number, cols: number, n: number) {
   const tones = new Uint8Array(n), colors = new Uint8Array(n), solid = new Uint8Array(n)
-  let white = 0, count = 0
+  let white = 0, count = 0, paleTiles = 0
   for (let i = 0; i < n; i++) {
     const x = (i % cols) * step, y = Math.floor(i / cols) * step
     let sum = 0, color = 0, hits = 0, low = 255, high = 0
@@ -192,12 +196,13 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
     }
     if (hits >= step * step * 0.42 && high - low <= 24) {
       tones[i] = Math.round(sum / hits)
+      if (tones[i] >= PALE_TONE) paleTiles++
       colors[i] = Math.round(color / hits)
       if (hits === step * step && high - low <= 5) solid[i] = 1
       count++
     }
   }
-  return { tones, colors, solid, count, white }
+  return { tones, colors, solid, count, white, paleTiles }
 }
 
 /** 작은 빈 사각형과 같은 높이로 이어지는 가로 글줄은 반복되더라도 보호한다. */

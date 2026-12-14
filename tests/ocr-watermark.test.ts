@@ -346,6 +346,24 @@ it("바탕 음영이 넓은 종이에서는 옅은 얼룩만 보존하고 뚜렷
   }
 })
 
+it("긴 영수증의 옅은 바탕 음영은 여백의 세로 무늬도 보존한다", () => {
+  const height = side * 2
+  const data = new Uint8Array(side * height * 4).fill(255)
+  data.set(sheet([235, 235, 235]))
+  const shade = (x: number, y: number) => data.fill(235, pos(x, y), pos(x, y) + 3)
+  for (let y = 0; y < side; y++) for (let x = 0; x < 60; x++) shade(x, y)
+  for (const top of [540, 567, 594]) {
+    for (let y = 0; y < 18; y++) for (let x = 0; x < 18; x++) {
+      if (x < 4 || y < 4 || y >= 14 || x >= 14 || (y >= 6 && y <= 8)) shade(552 + x, top + y)
+    }
+  }
+  const targets = ["builtin", "provider", "export"] as const
+  for (const target of targets) assert.ok(new WatermarkFilter().apply(data, side, height, target) === data)
+  // 옅은 획과 농도가 다른 장식은 같은 바탕 음영으로 세지 않는다.
+  for (let y = 0; y < side; y++) for (let x = 0; x < 60; x++) data.fill(195, pos(x, y), pos(x, y) + 3)
+  for (const target of targets) assert.equal(new WatermarkFilter().apply(data, side, height, target)[pos(200, 251)], 255)
+})
+
 it("균일한 속이 없는 유색 망점과 농도가 들쭉날쭉한 작은 색 면은 보정하지 않는다", () => {
   const dots = sheet([], 0), patch = sheet([], 0)
   for (let x = 150; x < 350; x++) {
