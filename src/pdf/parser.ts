@@ -255,6 +255,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const rawItems = page.items
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
+        if (page.scanLabel && extractImageRegions(rawOps.fnArray, rawOps.argsArray, true).some(r =>
+          r.x1 <= viewX1 + 1 && r.y1 <= viewY1 + 1 && r.x2 >= viewX2 - 1 && r.y2 >= viewY2 - 1)) page.scanLabel.watermark = true
         const differencesOf = (loadedName: string) => (fontObj(loadedName) as { differences?: ArrayLike<string | undefined> } | null | undefined)?.differences
         // 가림 판정은 복원 전 원시 글리프 흐름으로 맞춘다. 집합은 복원 후에도 같은 아이템을 가리킨다.
         const occluded = occludedTextItems(rawItems, rawOps.fnArray, rawOps.argsArray)
@@ -299,9 +301,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         pushAll(rawItems, spaceMappedDots(rawOps.fnArray, rawOps.argsArray, n => fontObj(n) as { data?: Uint8Array } | null | undefined))
         // 가림·글리프 복원은 그리기 명령과 같은 순서로 끝낸 뒤 분리한다. 워터마크의 공백도 본문의 간격 힌트가 되지 않게 한다.
         let body = occluded.size ? rawItems.filter(it => !occluded.has(it)) : rawItems
+        let inferred: NormItem[] | undefined
         if (body.some(it => it.watermark)) {
-          const marks = normalizeItems(body.filter(it => it.watermark))
+          const marked = body.filter(it => it.watermark)
+          const marks = normalizeItems(marked)
           const { visible } = filterHiddenText(marks, pageW, pageH, viewX1, viewY1)
+          if (marked[0].watermark === "inferred") inferred = visible
           const label = visible.map(it => it.text).join(" ").trim()
           if (label) watermarks.set(i, { type: "paragraph", pageNumber: i, text: escapeLiteralTags(escapeLiteralDollar(label)) })
           body = body.filter(it => !it.watermark)
@@ -336,8 +341,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // Downstream table/header/page-break geometry assumes an origin of (0,0).
         // Translate both text and graphics, after annotations have matched user coordinates.
         // Filtering alone would retain text but misclassify a repeated body as a header.
+        const layer = inferred ? visible.concat(inferred) : visible
         const shifted = viewX1 !== 0 || viewY1 !== 0
-        if (shifted) for (const item of visible) { item.x -= viewX1; item.y -= viewY1 }
+        if (shifted) for (const item of layer) { item.x -= viewX1; item.y -= viewY1 }
         const opList = shifted ? {
           fnArray: [OPS.transform, ...rawOps.fnArray],
           argsArray: [[1, 0, 0, 1, -viewX1, -viewY1], ...rawOps.argsArray],
@@ -389,7 +395,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
             if (area < pageArea * 0.02 && !headerLogo && !textStrip) continue // 작은 장식 이미지 무시
             const large = area >= pageArea * 0.05
             if (large) pagesWithLargeImage.add(i)
-            const hasText = visible.some(it => {
+            const hasText = layer.some(it => {
               const cx = it.x + it.w / 2
               const cy = it.y + (it.h || it.fontSize) / 2
               return cx >= r.x1 && cx <= r.x2 && cy >= r.y1 && cy <= r.y2
@@ -427,7 +433,11 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         } catch { /* 이미지 추출 실패가 텍스트 파싱을 막지 않도록 */ }
 
         // 이미지 기반 PDF 감지 + 크기 제한용 문자 수 집계 + 페이지 품질 신호
-        let pageText = ""
+        let pageText = inferred ? watermarks.get(i)?.text ?? "" : ""
+        if (pageText) {
+          totalChars += pageText.replace(/\s/g, "").length
+          totalTextBytes += pageText.length * 2
+        }
         for (const b of pageBlocks) {
           let t = b.text || ""
           // 표 블록은 text 없이 table만 가지므로 셀 텍스트도 집계 — 괘선 양식(표-전용)
@@ -442,7 +452,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           pageText += pageText ? "\n" + t : t
         }
         // 텍스트층 밖 곡선 글자 — 글자를 채운 경로로 그린 쪽은 텍스트층 신호만으론 멀쩡해 보인다 (vector-glyphs.ts)
-        const vector = scanVectorGlyphs(opList.fnArray, opList.argsArray, visible)
+        const vector = scanVectorGlyphs(opList.fnArray, opList.argsArray, layer)
         const quality = computePageQuality(i, pageText, vector.glyphs)
         pageQuality.push(quality)
         // 회전·원점 이동 쪽은 OCR 래스터 좌표가 사용자 공간과 어긋나 종전대로(래스터 괘선) 둔다

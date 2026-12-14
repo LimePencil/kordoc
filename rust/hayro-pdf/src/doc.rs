@@ -421,7 +421,10 @@ impl<'a> Device<'a> for Events<'_, 'a> {
         let sig = gs.first().map(|g| { let p = (props.transform * g.transform()).as_coeffs(); (gs.len(), p[4], p[5]) });
         if matches!(mode, DrawMode::Stroke(_)) && sig.is_some() && sig == self.last_fill { self.last_fill = None; return }
         self.last_fill = if matches!(mode, DrawMode::Fill(_)) { sig } else { None };
-        let invisible = if matches!(mode, DrawMode::Invisible) { 1.0 } else { 0.0 };
+        // GLYPH[13]: 보통 0, 보이지 않음 1, 대각선 채우기 불투명도 1/3 이하 2. 가로·세로 글은 색을 변환하지 않는다.
+        let faint = m == RUN_FILL && plan.first().is_some_and(|p| p.pj[1] != 0.0 && p.pj[0] != 0.0)
+            && (1.0..=85.0).contains(&paint_rgba(&props.paint)[3]);
+        let visibility = if m == RUN_INVISIBLE { 1.0 } else if faint { 2.0 } else { 0.0 };
         for (g, p) in gs.iter().zip(plan.iter()) {
             let t: Affine = props.transform * g.transform();
             let c = t.as_coeffs();
@@ -433,7 +436,7 @@ impl<'a> Device<'a> for Events<'_, 'a> {
                 }
             };
             let n = props.transform * p.next;
-            self.buf.extend_from_slice(&[GLYPH, cp, g.char_code() as f64, c[0], c[1], c[2], c[3], c[4], c[5], n.x, n.y, p.aw as f64, p.at as f64, invisible, p.gid as f64, p.raw as f64]);
+            self.buf.extend_from_slice(&[GLYPH, cp, g.char_code() as f64, c[0], c[1], c[2], c[3], c[4], c[5], n.x, n.y, p.aw as f64, p.at as f64, visibility, p.gid as f64, p.raw as f64]);
             self.buf.extend_from_slice(&p.pj);
             self.buf.push(p.tj);
         }

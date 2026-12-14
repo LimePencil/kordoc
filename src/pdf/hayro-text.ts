@@ -46,6 +46,8 @@ const SPECIAL_CHAR = /^(\s)|(\p{Mn})|(\p{Cf})$/u
 
 export interface HayroTextPage {
   items: PdfTextItem[]
+  /** 쪽에 큰 반투명 대각선 문구 하나뿐일 때만. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
+  scanLabel?: PdfTextItem
   /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
   events: ArrayLike<number>
   strings: string[]
@@ -176,6 +178,34 @@ function unrotate(x: number, y: number, m: number[], lx: number, ly: number, pm:
 /** 글자 사건에서 pdf.js 셈 값이 시작하는 자리 — [시작 행렬 6, 끝자리 2, CTM a·b, Tlm a·b, 글자 크기, 폭, 폭 × Tz] (rust/hayro-pdf Pj::glyph) */
 const PJ = 16
 
+/** 대각선 기준선이 작은 본문 글 두 줄 이상을 가로지르는가. 표는 양쪽 칸 사이도 한 줄이다. */
+function crossesBody(mark: PdfTextItem, items: PdfTextItem[], view: number[]): boolean {
+  const [a, b, c, d, x, y] = mark.transform
+  const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
+  const rows = new Map<number, number>()
+  let bottom = Infinity, top = -Infinity
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
+  for (const it of items) {
+    if (it.watermark) return false
+    const [, tilt, , , u, v] = it.transform
+    if (tilt || !it.height || it.height * 3 > mark.height || !it.str.trim()) continue
+    if (it.width >= 2 * it.height) {
+      x1 = Math.min(x1, u); y1 = Math.min(y1, v)
+      x2 = Math.max(x2, u + it.width); y2 = Math.max(y2, v + it.height)
+    }
+    if (v < Math.min(y, endY) || v > Math.max(y, endY)) continue
+    const cut = x + (v - y) * a / b, row = Math.round(v)
+    const sides = (rows.get(row) ?? 0) | (u <= cut ? 1 : 0) | (u + it.width >= cut ? 2 : 0)
+    rows.set(row, sides)
+    if (sides === 3) { bottom = Math.min(bottom, v); top = Math.max(top, v) }
+  }
+  if (top - bottom > 3) return true
+  // 빈칸에 걸쳐 글줄이 없을 때는 쪽 중심에서 1em 안이고, 돌린 문구 전체가 본문 범위 안이어야 한다. 짧은 눈금은 범위에서 뺀다.
+  return Math.hypot(x + endX - view[0] - view[2], y + endY - view[1] - view[3]) <= 2 * mark.height &&
+    x1 <= Math.min(x, endX) + Math.min(0, c) && x2 >= Math.max(x, endX) + Math.max(0, c) &&
+    y1 <= Math.min(y, endY) + Math.min(0, d) && y2 >= Math.max(y, endY) + Math.max(0, d)
+}
+
 /** @param view pdfjs page.view [x0,y0,x1,y1] — 이 상자 밖에 찍히는 글자는 pdfjs 처럼 버린다(자리만 나아가고 조각·끝자리는 그대로) */
 function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit<HayroTextPage, "events" | "strings" | "cut" | "clippedGlyphTexts" | "unread" | "emptyContent" | "aborted" | "decodeLimits"> {
   const items: PdfTextItem[] = []
@@ -186,6 +216,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
   let font: string | null = null, res: string | null = null, size = 0
   const stack: Array<[string | null, string | null, number]> = []
   let item: Item | null = null
+  let faint = false, faintIndex = -1, faintCount = 0
   let tci = freshTci()
   const last = [" ", " "]; let lastPos = 0
   const saveLastChar = (c: string) => { const next = (lastPos + 1) % 2; const r = last[lastPos] !== " " && last[next] === " "; last[lastPos] = c; lastPos = next; return r }
@@ -198,6 +229,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
     const it: PdfTextItem & { hasEOL?: boolean } = { str: bidi(normalizeUnicode(item.str.join(""))).str, transform: item.t, width: tci.totalWidth, height: tci.height, fontName: item.fontName }
     // 세로·대각선 식별 도장. 도표 축, 본문 인용, 같은 글꼴을 쓰는 일반 글은 건드리지 않는다.
     if (res === "arXivStAmP" && item.t[1] !== 0 && /^arXiv:\d{4}\.\d{4,5}v\d+\b/.test(it.str)) it.watermark = true
+    if (faint) { faintIndex = items.length; faintCount++ }
     if (eol) it.hasEOL = true
     items.push(it)
     item = null
@@ -325,8 +357,9 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
       // pdfjs ensureTextContentItem — 조각을 열 때 자리·높이·배율·문턱(글자 크기)을 잡는다
       if (!item) {
         item = { str: [], t, fontName: font ?? "" }
+        faint = ev[i + 13] === 2
         tci.fontName = item.fontName; tci.width = tci.totalWidth = 0; tci.height = Math.hypot(t[2]!, t[3]!); tci.scale = scale(); tci.fs = fs
-      }
+      } else if (faint && ev[i + 13] !== 2) faint = false
       tci.width += sdx
       // 폭이 0 인 글자는 끝자리(prevTransform)를 바꾸지 않는다
       if (sdx) tci.prev = [t[0]!, t[1]!, t[2]!, t[3]!, endX, endY]
@@ -335,5 +368,12 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[]): Omit
     }
   }
   flush()
+  if (faintCount === 1) {
+    const mark = items[faintIndex], a = Math.abs(mark.transform[0]), b = Math.abs(mark.transform[1])
+    if (!mark.watermark && mark.height >= 36 && mark.width >= 2 * mark.height && Math.min(a, b) * 2 >= Math.max(a, b)) {
+      if (items.length === 1) return { items, fonts, fontNames, offPage, scanLabel: mark }
+      if (crossesBody(mark, items, view)) mark.watermark = "inferred"
+    }
+  }
   return { items, fonts, fontNames, offPage }
 }

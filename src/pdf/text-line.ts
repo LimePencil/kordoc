@@ -17,8 +17,8 @@ export interface PdfTextItem {
   width: number
   height: number
   fontName?: string
-  /** 본문과 분리해 보존할 명시적 워터마크·식별 표식 */
-  watermark?: true
+  /** 본문과 분리할 워터마크·식별 표식. inferred는 글자 수와 OCR 판정에 남긴다 */
+  watermark?: true | "inferred"
 }
 
 export interface NormItem {

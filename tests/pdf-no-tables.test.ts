@@ -43,7 +43,7 @@ const cellItems = (): NormItem[] => [
 
 function buildSyntheticPdf(contentStream: string, form = "", annotation = ""): ArrayBuffer {
   const annot = annotation ? `/Annots [<< /Type /Annot /Subtype /${annotation} /Rect [170 565 470 661] /AP << /N 6 0 R >> >>]` : ""
-  const resources = form ? "/XObject << /Mark 6 0 R >> /ExtGState << /Fade << /ca 0.25 >> >>" : ""
+  const resources = form ? "/XObject << /Mark 6 0 R >> /ExtGState << /Fade << /ca 0.25 >> /Opaque << /ca 1 >> /Stroke << /CA 0.25 >> /Clear << /ca 0 >> >>" : ""
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -152,11 +152,140 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     await verify(watermark + body)
   })
 
+  const diagonal = "0.707 0.707 -0.707 0.707 170 590"
+  const untagged = (label: string, matrix = diagonal, size = 72, paint = "/Fade gs") =>
+    `q ${paint} BT /F1 ${size} Tf ${matrix} Tm (${label}) Tj ET Q\n`
+
   it("숫자 워터마크만 남은 쪽에서 같은 숫자의 쪽번호만 거른다", async () => {
     const footer = "BT /F1 10 Tf 290 20 Td (2026) Tj ET\n"
     const doc = await read(watermark.replace("DRAFT", "2026") + footer)
     assert.equal(doc.markdown, "2026")
     assert.deepEqual(doc.pages?.map(p => p.markdown), ["2026"])
+  })
+
+  it("본문을 가로지르는 반투명 대각선 문구는 OCR 설정과 무관하게 표와 분리한다", async () => {
+    const clean = await read(body)
+    const mark = untagged("DRAFT")
+    for (const stream of [mark + body, body + mark, body + "q 2.12 -2.12 2.12 2.12 145 650 cm /Fade gs /Mark Do Q\n"]) {
+      const bytes = buildSyntheticPdf(stream, form)
+      for (const ocrWatermark of [undefined, false, true]) {
+        const doc = await parsePdfDocument(bytes, { ocr: false, ocrWatermark })
+        assert.equal(doc.markdown, "DRAFT\n\n" + clean.markdown)
+        assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+        assert.equal(doc.pageQuality?.[0]?.textChars, 54)
+      }
+    }
+  })
+
+  it("본문 두 줄에 걸친 임의 문구는 이스케이프하고 외부 OCR을 부르지 않는다", async () => {
+    const prose = "BT /F1 12 Tf 50 618 Td (A long paragraph crossing the seal, from a plain registration form.) Tj ET\n" +
+      "BT /F1 12 Tf 50 590 Td (Payment due today. Retain your receipt for verification.) Tj ET\n"
+    const mark = untagged("A$<u>B", "0.866 0.5 -0.5 0.866 120 570")
+    let calls = 0
+    const doc = await parsePdfDocument(buildSyntheticPdf(prose + mark, form), {
+      ocr: async () => { calls++; return "unexpected" },
+    })
+    assert.equal(calls, 0)
+    assert.equal(doc.blocks[0].text, "A\\$\\<u>B")
+    assert.deepEqual(doc.blocks.slice(1), (await read(prose)).blocks)
+  })
+
+  it("분리한 글자도 텍스트층 글자 수에 넣어 짧은 쪽을 스캔으로 오인하지 않는다", async () => {
+    const short = "BT /F1 12 Tf 50 620 Td (AA) Tj ET BT /F1 12 Tf 340 620 Td (12) Tj ET\n" +
+      "BT /F1 12 Tf 50 593 Td (BB) Tj ET BT /F1 12 Tf 340 593 Td (34) Tj ET\n"
+    const bytes = buildSyntheticPdf(short + untagged("DRAFT"), form)
+    const doc = await parsePdfDocument(bytes, { ocr: false })
+    assert.equal(doc.blocks[0].text, "DRAFT")
+    assert.equal(doc.pageQuality?.[0]?.textChars, 13)
+    assert.ok(!doc.isImageBased)
+  })
+
+  it("표 가운데 빈칸만 가로지른 문구도 채우기가 흐릴 때만 분리한다", async () => {
+    const grid = [225, 300, 395, 510, 585].map(y => `65 ${y} m 545 ${y} l S\n`).join("") +
+      [65, 175, 395, 545].map(x => `${x} 225 m ${x} 585 l S\n`).join("")
+    const labels = [[80, 540, "Name"], [246, 540, "Detail"], [440, 540, "Total"], [80, 430, "Note"],
+      [80, 343, "Filed"], [80, 250, "Data"], [246, 250, "Address"], [440, 250, "1750"]]
+      .map(([x, y, t]) => `BT /F1 12 Tf ${x} ${y} Td (${t}) Tj ET\n`).join("")
+    const mark = untagged("DRAFT", "0.707 0.707 -0.707 0.707 225 330", 56)
+    const clean = await read(grid + labels)
+    const faint = await read(grid + labels + mark, form)
+    const opaque = await read(grid + labels + mark.replace("/Fade gs", "0 g"), form)
+    assert.equal(clean.blocks[0].table?.cells[2][1].text, "")
+    assert.equal(opaque.blocks[0].table?.cells[2][1].text, "DRAFT")
+    assert.equal(faint.blocks[0].text, "DRAFT")
+    assert.deepEqual(faint.blocks.slice(1), clean.blocks)
+  })
+
+  it("쪽 가운데 도표 눈금 사이의 반투명 범례는 그대로 둔다", async () => {
+    const chart = "60 600 m 60 188 l 550 188 l S\n" +
+      [0, 20, 40, 60, 80, 100].map((v, i) => `BT /F1 12 Tf 33 ${205 + 74 * i} Td (${v}) Tj ET\n`).join("") +
+      [0, 10, 20, 30, 40, 50].map((v, i) => `BT /F1 12 Tf ${70 + 86 * i} 160 Td (${v}) Tj ET\n`).join("")
+    const legend = untagged("SALES", "0.707 0.707 -0.707 0.707 225 330", 56)
+    const opaque = await read(chart + legend.replace("/Fade gs", "0 g"), form)
+    const faint = await read(chart + legend, form)
+    assert.deepEqual(faint.blocks, opaque.blocks)
+  })
+
+  it("스캔 한 쪽에 대각선 문구만 있어도 본문을 OCR로 읽고 문구는 남긴다", async () => {
+    const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
+    for (const label of ["RESTRICTED HANDLING ONLY", "DRAFT"]) {
+      const mark = untagged(label, "0.707 0.707 -0.707 0.707 75 110", 48)
+      const bytes = buildSyntheticPdf(scan + mark, form)
+      const off = await parsePdfDocument(bytes, { ocr: false })
+      assert.equal(off.markdown, label)
+      let calls = 0
+      const doc = await parsePdfDocument(bytes, { ocr: async () => { calls++; return "Scanned body." } })
+      assert.equal(calls, 1)
+      assert.equal(doc.markdown, label + "\n\nScanned body.")
+    }
+  })
+
+  it("그림 위에 있던 문구를 분리해도 글 없는 그림으로 바꾸지 않는다", async () => {
+    const image = "q 210 0 0 150 120 535 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
+    let calls = 0
+    const doc = await parsePdfDocument(buildSyntheticPdf(image + body + untagged("DRAFT"), form), {
+      ocr: async () => { calls++; return "unexpected" },
+    })
+    assert.equal(calls, 0)
+    assert.equal(doc.blocks[0].text, "DRAFT")
+    assert.ok(!doc.warnings?.some(w => w.code === "SKIPPED_IMAGE" || w.code === "OCR_FAILED"))
+  })
+
+  it("같은 자리의 불투명한 대각선 제목은 회색이어도 본문으로 읽는다", async () => {
+    for (const paint of ["0 g", "0.85 g", "1 g", "0 0 1 rg"]) {
+      const doc = await read(body + untagged("DRAFT", diagonal, 72, paint), form)
+      assert.equal(doc.markdown.match(/DRAFT/g)?.length, 2)
+      assert.notEqual(doc.blocks[0].text, "DRAFT")
+    }
+  })
+
+  it("채우기와 긋기, 보이지 않는 글, 한 낱말 중간에 바뀐 불투명도를 구별한다", async () => {
+    const mark = untagged("DRAFT")
+    for (const alt of [
+      mark.replace("/Fade", "/Stroke"), mark.replace("/Fade", "/Clear"),
+      mark.replace("BT", "BT 3 Tr"), mark.replace("(DRAFT) Tj", "(DRA) Tj /Opaque gs (FT) Tj"),
+    ]) {
+      const doc = await read(body + alt, form)
+      assert.notEqual(doc.blocks[0].text, "DRAFT")
+      assert.equal(doc.pageQuality?.[0]?.textChars, 54)
+    }
+  })
+
+  it("한 줄 제목, 도표 눈금 옆 범례, 작은 글씨, 가로·세로 글씨에는 투명도만으로 순서를 바꾸지 않는다", async () => {
+    const chart = "60 370 m 60 185 l 420 185 l S\n" +
+      [0, 20, 40, 60].map((v, i) => `BT /F1 10 Tf 36 ${200 + 45 * i} Td (${v}) Tj ET\n`).join("")
+    for (const extra of [
+      untagged("DRAFT", "0.707 0.707 -0.707 0.707 65 637"),
+      chart + untagged("SALES", "0.707 0.707 -0.707 0.707 120 185"),
+      untagged("DRAFT", diagonal, 14),
+      untagged("DRAFT", "1 0 0 1 170 590"),
+      untagged("DRAFT", "0 1 -1 0 170 545"),
+      untagged("DRAFT") + untagged("COPY", "0.707 0.707 -0.707 0.707 50 270"),
+    ]) {
+      const opaque = await read(body + extra.replaceAll("/Fade gs", "0 g"), form)
+      const faint = await read(body + extra, form)
+      assert.deepEqual(faint.blocks, opaque.blocks, extra)
+    }
   })
 
   for (const [position, matrix] of [
