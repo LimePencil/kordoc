@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { parse } from "../src/index.js"
 import { removeHeaderFooterBlocks } from "../src/pdf/block-detect.js"
 import { selectionContextPages } from "../src/pdf/selection-context.js"
 import type { IRBlock, ParseWarning } from "../src/types.js"
@@ -35,6 +36,18 @@ const fixture = () => pdf(Array.from({ length: 7 }, (_, i) => [
   line("Body content continues without losing a word.", 560),
   line((i + 1) + " |", 35, 8),
 ].join("\n")))
+
+it("짧은 금액과 표식이 있는 쪽은 그대로 두고 이웃한 스캔만 OCR로 읽는다", async t => {
+  if (!await import("sharp").catch(() => null)) { t.skip("sharp 미설치"); return }
+  const cover = line("7002 USD", 710) + "\n/Artifact << /Subtype /Watermark >> BDC\n" + line("CONFIDENTIAL", 420, 36) + "\nEMC"
+  const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID rgb EI Q"
+  const calls: number[] = []
+  const r = await parse(pdf([cover, scan]), { ocr: async (_, page) => { calls.push(page); return "Scanned body text" } })
+  assert.ok(r.success)
+  assert.deepEqual(calls, [2])
+  assert.equal(r.markdown, "CONFIDENTIAL\n\n7002 USD\n\nScanned body text")
+  assert.deepEqual(r.pageQuality?.map(q => [q.textChars, !!q.ocrApplied]), [[7, false], [0, true]])
+})
 
 describe("PDF selected-page running header context", () => {
   it("removes repeated margins from a single selected page", async () => {
