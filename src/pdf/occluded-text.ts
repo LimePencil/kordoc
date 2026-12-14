@@ -103,10 +103,10 @@ export function occludedTextItems(items: PdfTextItem[], fnArray: ArrayLike<numbe
     const [a, b, c, d, e, f] = it.transform
     const size = Math.hypot(a, b) || it.height
     const r: Rect = { x1: e, y1: f, x2: e + it.width, y2: f + size }
-    // 회전한 워터마크의 폭은 기준선 방향이다. 가로로 놓고 재면 세로 글자 옆의 배경이 글을 덮은 것으로 보인다.
-    // 진행 벡터와 글자 높이 벡터가 만드는 네 꼭짓점을 모두 포함하는 상자를 쓴다.
-    if (it.watermark && b && size) {
-      const dx = a / size * it.width, dy = b / size * it.width
+    // 워터마크는 진행·높이 벡터가 만드는 네 꼭짓점으로 영역을 잰다. 두 벡터가 평행하면 기존 상자를 쓴다.
+    // 음수 Tf·Tz의 진행 방향은 이미 행렬에 반영되어 있어 폭은 절댓값을 쓴다.
+    if (it.watermark && size && a * d !== b * c) {
+      const scale = Math.abs(it.width) / size, dx = a * scale, dy = b * scale
       r.x1 = e + Math.min(0, dx) + Math.min(0, c)
       r.x2 = e + Math.max(0, dx) + Math.max(0, c)
       r.y1 = f + Math.min(0, dy) + Math.min(0, d)

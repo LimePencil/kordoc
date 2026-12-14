@@ -381,12 +381,20 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
-  it("세로 표시 문구는 회전한 글자 영역 전체를 덮은 경우에만 숨긴다", async () => {
-    const mark = "/Artifact /WM BDC BT /F1 20 Tf 0 1 -1 0 58 400 Tm (DRAFT) Tj ET EMC\n"
-    // 기준선 오른편 흰 배경은 세로 글자를 덮지 않는다. 왼편까지 덮으면 감춘다.
-    await verify(mark + "q 1 g 58 390 200 120 re f Q\n" + body)
-    const hidden = await read(mark + "q 1 g 30 390 200 120 re f Q\n" + body)
+  for (const [name, transform, partial, full] of [
+    ["세로", "0 1 -1 0 58 400", "58 390 200 120", "30 390 200 120"],
+    ["180도 회전", "-1 0 0 -1 180 390", "180 390 90 30", "100 365 90 30"],
+    ["기울임", "1 0 -0.8 1 180 390", "180 390 90 30", "155 380 130 40"],
+    ["세로 확대", "1 0 0 3 180 390", "175 385 100 35", "175 380 100 80"],
+    ["가로 확대", "2 0 0 1 180 390", "175 380 110 50", "175 380 160 35"],
+    ["가로 반전", "-100 Tz 1 0 0 1 180 390", "180 385 100 35", "100 380 90 40"],
+  ]) it(`${name} 표시 문구는 글자 영역 전체를 덮은 경우에만 숨긴다`, async () => {
+    const mark = `/Artifact /WM BDC q BT /F1 20 Tf ${transform} Tm (DRAFT) Tj ET Q EMC\n`
+    const draw = (rect: string) => mark + `q 1 g ${rect} re f Q\n` + body
+    await verify(draw(partial))
+    const hidden = await read(draw(full))
     assert.equal(hidden.markdown, (await read(body)).markdown)
+    assert.ok(hidden.warnings?.some(w => w.code === "HIDDEN_TEXT_FILTERED"))
   })
 
   it("이름으로 참조한 속성과 중첩된 내용도 EMC까지만 분리한다", async () => {
