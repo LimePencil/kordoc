@@ -90,8 +90,12 @@ function hasFullPageImage(ops: OpList, view: number[]): boolean {
     r.x1 <= view[0] + 1 && r.y1 <= view[1] + 1 && r.x2 >= view[2] - 1 && r.y2 >= view[3] - 1)
 }
 
-function startsWithMark(first: IRBlock | undefined, mark: IRBlock): boolean {
-  return first?.type === "paragraph" && first.pageNumber === mark.pageNumber && first.text?.split(/[\r\n]/, 1)[0] === mark.text
+function watermarkText(items: NormItem[]): string {
+  return escapeLiteralTags(escapeLiteralDollar(items.map(it => it.text).join(" ").trim()))
+}
+
+function startsWithMark(first: IRBlock | undefined, page: number, text: string): first is IRBlock & { text: string } {
+  return first?.type === "paragraph" && first.pageNumber === page && first.text?.split(/[\r\n]/, 1)[0] === text
 }
 
 export { mergeCrossPageTables }
@@ -249,11 +253,11 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // A selected page alone cannot establish the existing three-page repetition rule.
     // Read only nearby text margins; context never enters output, OCR, counts or progress.
     const headerContext: IRBlock[] = []
-    const watermarks = new Map<number, IRBlock>()
+    // OCR 대조와 품질 판정에는 화면에 찍힌 글만, 출력에는 링크를 붙인 글을 쓴다.
+    const labels = new Map<number, { text: string; linked?: string; scan?: boolean }>()
     const diagonals = effectivePageCount > 1 ? new Map<number, string>() : undefined
     const markedTextPages = new Set<number>()
     let markCharsForDetection = 0
-    const markOnlyScans = options?.ocrWatermark && typeof options.ocr === "function" ? new Set<number>() : undefined
     if (pageFilter && options?.removeHeaderFooter !== false && pageFilter.size < effectivePageCount) {
       for (const number of selectionContextPages(pageFilter, effectivePageCount)) {
         try {
@@ -362,28 +366,29 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 가림·글리프 복원은 그리기 명령과 같은 순서로 끝낸 뒤 분리한다. 워터마크의 공백도 본문의 간격 힌트가 되지 않게 한다.
         let body = occluded.size ? rawItems.filter(it => !occluded.has(it)) : rawItems
         let hiddenCount = occluded.size
+        let markItems: NormItem[] | undefined
         let inferred: NormItem[] | undefined
         let pageText = ""
         if (body.some(it => it.watermark)) {
           const marked = body.filter(it => it.watermark)
           const visibleMarks = (raw: PdfTextItem[]) => filterHiddenText(normalizeItems(raw), pageW, pageH, viewX1, viewY1)
-          const markText = (items: NormItem[]) => escapeLiteralTags(escapeLiteralDollar(items.map(it => it.text).join(" ").trim()))
           // 쪽 밖의 조각을 먼저 합치면 숨긴 글이 되살아나거나 보이던 글이 사라진다.
           const count = marked.length
           const original = visibleMarks(marked)
           if (count > 1 && !original.hiddenCount) joinWatermarkRuns(marked)
           const { visible, hiddenCount: hiddenMarks } = marked.length === count ? original : visibleMarks(marked)
           hiddenCount += hiddenMarks
-          const label = markText(visible)
+          const label = watermarkText(visible)
           if (label) {
-            watermarks.set(i, { type: "paragraph", text: label, pageNumber: i })
+            labels.set(i, { text: label })
+            markItems = visible
             totalTextBytes += label.length * 2
           }
           // 태그 문구와 함께 표시해도 본문 품질과 그림 위의 글 판정에는 추론한 문구만 넣는다.
           const implicit = marked.filter(it => it.watermark === "inferred")
           if (implicit.length) {
             inferred = implicit.length === marked.length ? visible : visibleMarks(implicit).visible
-            pageText = inferred === visible ? label : markText(inferred)
+            pageText = inferred === visible ? label : watermarkText(inferred)
           }
           body = body.filter(it => !it.watermark)
         }
@@ -410,9 +415,21 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         mergeEnclosedDigits(visible)
 
         // 링크 어노테이션(/Annots /URI) → [text](url) 래핑 — 실패해도 텍스트 파싱 진행
+        const mark = labels.get(i)
         try {
           const links = checkedLinks ?? pdfLinkAnnotations(doc, i - 1)
-          applyLinkAnnotations(visible, turn ? links.map(l => l.rect ? { ...l, rect: turnRect(l.rect, turn) } : l) : links)
+          const annotations = turn ? links.map(l => l.rect ? { ...l, rect: turnRect(l.rect, turn) } : l) : links
+          applyLinkAnnotations(visible, annotations)
+          if (mark && markItems && annotations.length) {
+            // 추론한 문구는 뒤의 그림 영역·벡터 글자 검사에도 쓰므로 원본을 바꾸지 않는다.
+            const runs = markItems.map(item => ({ ...item }))
+            applyLinkAnnotations(runs, annotations)
+            const linked = watermarkText(runs)
+            if (linked !== mark.text) {
+              mark.linked = linked
+              totalTextBytes += (linked.length - mark.text.length) * 2
+            }
+          }
         } catch { /* 어노테이션 파싱 실패 무시 */ }
 
         // Downstream table/header/page-break geometry assumes an origin of (0,0).
@@ -528,7 +545,6 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const vector = scanVectorGlyphs(opList.fnArray, opList.argsArray, layer)
         const quality = computePageQuality(i, pageText, vector.glyphs)
         pageQuality.push(quality)
-        const mark = watermarks.get(i)
         // 긴 표시 문구가 이웃한 스캔의 OCR을 막지 않도록 이 쪽에 모자란 글자 수까지만 센다.
         if (mark?.text && !inferred && !imageRegions.length && !vector.glyphs && (!quality.textChars || textLayerUsable(quality))) {
           const shortfall = Math.max(0, MIN_TEXT_PER_PAGE - quality.textChars)
@@ -538,8 +554,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           }
         }
         // 표시 문구 외에 글이 있으면 같은 제목일 수 있으므로 OCR 첫 줄과 합치지 않는다.
-        if (markOnlyScans && mark && !layer.length && pagesWithLargeImage.has(i) &&
-            (fullScan ?? hasFullPageImage(rawOps, view))) markOnlyScans.add(i)
+        if (mark && options?.ocrWatermark && typeof options.ocr === "function" && !layer.length && pagesWithLargeImage.has(i) &&
+            (fullScan ?? hasFullPageImage(rawOps, view))) mark.scan = true
         // 회전·원점 이동 쪽은 OCR 래스터 좌표가 사용자 공간과 어긋나 종전대로(래스터 괘선) 둔다
         if (options?.ocr && quality.ocrReason === "vector_text" && rotate % 360 === 0 && viewX1 === 0 && viewY1 === 0) {
           vectorPageOps.set(i, ocrVectorOps(opList, vector.paths))
@@ -633,8 +649,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
               if (options?.ocr === "force" || isImageBased || needsOcr) {
                 // 텍스트층 글자가 멀쩡히 있는 쪽(글자가 적어 low_text 나 이미지 기반 문서로 잡혔다)은 OCR 이 더 많이 읽었을 때만 바꾼다.
                 // OCR 첫 줄에 그대로 되풀이된 표시 문구는 본문 글자 수에서 뺀다. 표시 문구만 읽은 쪽은 실패다.
-                const mark = watermarks.get(p)
-                const repeatedChars = mark && startsWithMark(obs[0], mark) ? nonSpaceChars([mark]) : 0
+                const mark = labels.get(p)
+                const repeatedChars = mark && startsWithMark(obs[0], p, mark.text) ? mark.text.replace(/[ \t\n\r]/g, "").length : 0
                 const usable = options?.ocr !== "force" && pq && textLayerUsable(pq)
                 if (repeatedChars || usable) {
                   const read = nonSpaceChars(obs) - repeatedChars
@@ -831,16 +847,22 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     detectKoreanListBlocks(blocks)
 
     // 표·문단·쪽 사이를 모두 이은 뒤에만 쪽별 독립 문단을 넣는다. 표시 문구가 유일한 쪽도 보존한다.
-    if (watermarks.size) {
+    const watermarks = new Map<number, IRBlock>()
+    if (labels.size) {
       const body = blocks.slice()
       blocks.length = 0
       let at = 0
-      for (const [pageNumber, mark] of watermarks) {
+      for (const [pageNumber, mark] of labels) {
         while (at < body.length && (body[at].pageNumber ?? 0) < pageNumber) blocks.push(body[at++])
         const first = body[at]
-        if (markOnlyScans?.has(pageNumber) && ocrDone.has(pageNumber) && !first?.bbox && startsWithMark(first, mark)) {
+        if (mark.scan && ocrDone.has(pageNumber) && !first?.bbox && startsWithMark(first, pageNumber, mark.text)) {
+          if (mark.linked) first.text = mark.linked + first.text.slice(mark.text.length)
           watermarks.set(pageNumber, first)
-        } else blocks.push(mark)
+        } else {
+          const block: IRBlock = { type: "paragraph", text: mark.linked ?? mark.text, pageNumber }
+          watermarks.set(pageNumber, block)
+          blocks.push(block)
+        }
       }
       while (at < body.length) blocks.push(body[at++])
     }

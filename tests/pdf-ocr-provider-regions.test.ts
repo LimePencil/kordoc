@@ -211,6 +211,20 @@ it("워터마크 보정을 켜면 스캔 첫 줄과 같은 문구는 다시 붙�
   assert.equal(on.pages?.[0].markdown, on.markdown)
 })
 
+it("스캔의 OCR 첫 줄을 링크 없는 문구와 비교하고 한 번만 링크를 붙인다", async t => {
+  const jpeg = await chartJpeg(120, 170)
+  if (!jpeg) { t.skip("sharp 미설치"); return }
+  const url = "https://example.org/report"
+  const box = `[0 0 ${W} ${H}] /Annots [<< /Type /Annot /Subtype /Link /Rect [175 405 360 460] /A << /S /URI /URI (${url}) >> >>]`
+  const pdf = onePagePdf(scan + mark("DRAFT"), jpeg, 120, 170, box)
+  const doc = await parse(pdf, { ocrWatermark: true, ocr: async () => "DRAFT\r\nScanned body." })
+  assert.ok(doc.success && doc.pageQuality?.[0].ocrApplied)
+  assert.deepEqual(doc.blocks.filter(b => b.type === "paragraph").map(b => b.text), [`[DRAFT](${url})\r\nScanned body.`])
+  const empty = await parse(pdf, { ocrWatermark: true, ocr: async () => "DRAFT" })
+  assert.ok(empty.success && !empty.pageQuality?.[0].ocrApplied)
+  assert.equal(empty.markdown, `[DRAFT](${url})\n\n![image](image_001.png)`)
+})
+
 it("본문의 같은 단어나 첫 줄이 아닌 표식은 따로 남긴다", async t => {
   const jpeg = await chartJpeg(120, 170)
   if (!jpeg) { t.skip("sharp 미설치"); return }

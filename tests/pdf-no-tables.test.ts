@@ -159,6 +159,45 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   // 본문은 쪽 회전과 반대로 돌려 담는다. 긴 태그 문구는 용지에 가로로 찍어 본문과 방향이 다르다.
   const fixed = "/Artifact /WM BDC BT /F1 10 Tf 97 158 Td (This document was made for internal review by the audit committee only.) Tj ET EMC\n"
   const stamp = (matrix: string) => `BT /arXivStAmP 20 Tf ${matrix} Tm (arXiv:2401.12345v2 [cs.CL]) Tj ET\n`
+  const url = "https://example.org/report"
+  const linkedPage = (uri = url, rect = "165 575 370 765", box = "[0 0 612 792]") =>
+    `${box} /Annots [<< /Type /Annot /Subtype /Link /Rect [${rect}] /A << /S /URI /URI (${uri}) >> >>]`
+
+  it("태그와 사선 추론으로 분리한 워터마크의 링크를 한 번 남기고 주소는 품질에 세지 않는다", async () => {
+    const prose = "BT /F1 11 Tf 50 620 Td (First item listed for inspection here.) Tj ET\n" +
+      "BT /F1 11 Tf 50 593 Td (Second item from the department.) Tj ET\n"
+    for (const [label, text] of [
+      [untagged("OPEN"), "OPEN"],
+      [watermark, "DRAFT"],
+      [watermark.replace(diagonal, "1 0 0 1 170 670"), "DRAFT"],
+    ]) {
+      const stream = prose + label
+      const plain = await read(stream, form)
+      const doc = await parsePdfDocument(buildSyntheticPdf(stream, form, "", linkedPage()), { ocr: false })
+      assert.equal(doc.blocks[0].text, `[${text}](${url})`)
+      assert.equal(doc.markdown, plain.markdown.replace(text, `[${text}](${url})`))
+      assert.equal(doc.pages?.[0].markdown, doc.markdown)
+      assert.deepEqual(doc.blocks.slice(1), plain.blocks.slice(1))
+      assert.deepEqual(doc.pageQuality, plain.pageQuality)
+    }
+  })
+
+  it("원점이 옮겨진 회전 쪽에서도 보이는 문구와 링크를 같은 좌표로 맞춘다", async () => {
+    const stream = `q 0 1 -1 0 829 53 cm\n${body}${watermark}Q\n`
+    const box = linkedPage(url, "64 218 254 373", "[37 53 829 665] /Rotate 90")
+    const doc = await parsePdfDocument(buildSyntheticPdf(stream, form, "", box))
+    assert.equal(doc.blocks[0].text, `[DRAFT](${url})`)
+    assert.deepEqual(doc.blocks.slice(1), (await read(body)).blocks)
+  })
+
+  it("표시 문구 밖의 본문 링크만 본문에 두고 안전하지 않은 주소는 버린다", async () => {
+    const stream = watermark + "BT /F1 12 Tf 50 510 Td (Report) Tj ET\n"
+    const doc = await parsePdfDocument(buildSyntheticPdf(stream, form, "", linkedPage(url, "48 505 110 525")))
+    assert.equal(doc.markdown, `DRAFT\n\n[Report](${url})`)
+    const unsafe = await parsePdfDocument(buildSyntheticPdf(stream, form, "", linkedPage("javascript:alert")))
+    assert.equal(unsafe.markdown, "DRAFT\n\nReport")
+  })
+
   const twoLines = "BT /F1 11 Tf 50 620 Td (First item listed for inspection in this department.) Tj ET\n" +
     "BT /F1 11 Tf 50 593 Td (Second item from the department for next year.) Tj ET\n"
   for (const [name, stream, extra] of [
