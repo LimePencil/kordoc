@@ -83,7 +83,7 @@ public final class ParseOptions {
         public Builder qrCodes(boolean v) { return put("qrCodes", v); }
         /** 그림 설명(대체 텍스트)을 그림 블록 alt 와 마크다운 그림 다음 줄로 낸다 (PPTX·DOCX, 기본 false) */
         public Builder imageAlt(boolean v) { return put("imageAlt", v); }
-        /** XLSX 백분율 서식 칸을 "25%" 꼴로 낸다 (기본 false: 원래 값 0.25) */
+        /** XLSX·XLS 백분율 서식 칸을 "25%" 꼴로 낸다 (기본 false: 원래 값 0.25) */
         public Builder xlsxPercent(boolean v) { return put("xlsxPercent", v); }
         /** "xml"(기본, 저장 순서) | "position"(PPTX 도형을 슬라이드 위 자리로 위→아래·왼→오른쪽) */
         public Builder pptxOrder(String order) { wire.put("pptxOrder", order); return this; }
@@ -93,6 +93,7 @@ public final class ParseOptions {
         public Builder maxImageBytes(long n) { wire.put("maxImageBytes", n); return this; }
         /** 차트 값은 표로, SmartArt 는 목록으로, HWP·HWPX 안 엑셀 개체는 시트 표로 (기본 false) */
         public Builder charts(boolean v) { return put("charts", v); }
+        public Builder chartImages(boolean v) { return put("chartImages", v); }
         /** "flow"(기본, 쪽 위 자리로 글 사이) | "page-end"(쪽 끝, 4.24.50 까지의 출력) — PDF 그림 블록 자리 */
         public Builder imagePlacement(String placement) { wire.put("imagePlacement", placement); return this; }
         /** 거의 한 색인 그림(빈 판·단색 띠·옅은 그러데이션)을 뺀다 — 그림 바이트를 낼 때만 */

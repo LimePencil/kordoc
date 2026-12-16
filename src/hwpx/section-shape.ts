@@ -3,7 +3,7 @@ import { extractTextFromNode, findChildByLocalName, MAX_XML_DEPTH } from "../sha
 
 /** 텍스트 pass가 나중 구조 pass에 삭제 여부를 전달할 개체. */
 export const DELETABLE_OBJECT_TAGS = new Set(["tbl", "pic", "shape", "drawingObject", "drawText", "caption",
-  "rect", "ellipse", "polygon", "line", "arc", "curve", "connectLine", "container"])
+  "rect", "ellipse", "polygon", "line", "arc", "curve", "connectLine", "container", "chart", "ole"])
 
 /** 삭제된 묶음 개체의 모든 그림 참조 — BinData 스윕이 삭제 그림을 되살리지 않도록 전달한다. */
 export function collectImageRefs(el: Element, refs: Set<string>, depth = 0): void {
@@ -21,7 +21,7 @@ export function collectImageRefs(el: Element, refs: Set<string>, depth = 0): voi
 /** 같은 Id 의 deleteEnd 가 섹션 어디에도 없는 deleteBegin. 깨진 파일에서 그 뒤 본문 전체를 지운 글로 버리지 않게 깊이 셈에서 뺀다.
  *  Id 가 없는 표시는 종전대로 센다 */
 export function orphanDeleteBegins(root: Element): WeakSet<Element> {
-  const all = (name: string): Element[] => ["hp:" + name, name].flatMap(n => Array.from(root.getElementsByTagName(n) as unknown as ArrayLike<Element>))
+  const all = (name: string): Element[] => Array.from(root.getElementsByTagNameNS("*", name))
   const ends = new Set(all("deleteEnd").map(e => e.getAttribute("Id")).filter(Boolean))
   const orphans = new WeakSet<Element>()
   for (const b of all("deleteBegin")) { const id = b.getAttribute("Id"); if (id && !ends.has(id)) orphans.add(b) }
@@ -29,7 +29,9 @@ export function orphanDeleteBegins(root: Element): WeakSet<Element> {
 }
 
 /** 삭제 개체만 표시하는 선순회 — 본문 텍스트·경고·번호·주석 상태는 해석하지 않는다. */
-export function markDeletedObjects(node: Node, deletedObjects: WeakSet<Element>, refs: Set<string>, orphans?: WeakSet<Element>): void {
+export function markDeletedObjects(node: Node, deletedObjects: WeakSet<Element>, refs: Set<string>, orphans?: WeakSet<Element>,
+  chooseBranch = (node: Element): Element | undefined => findChildByLocalName(node, "case") ?? findChildByLocalName(node, "default") ?? undefined,
+): void {
   let deleteDepth = 0
   const walk = (parent: Node, depth: number) => {
     if (depth > MAX_XML_DEPTH) return
@@ -46,7 +48,7 @@ export function markDeletedObjects(node: Node, deletedObjects: WeakSet<Element>,
         continue
       }
       if (tag === "switch") {
-        const branch = findChildByLocalName(child, "case") ?? findChildByLocalName(child, "default")
+        const branch = chooseBranch(child)
         if (branch) walk(branch, depth + 1)
       } else if (tag !== "hiddenComment" && tag !== "shapeComment" && tag !== "parameters") walk(child, depth + 1)
     }
@@ -94,7 +96,11 @@ export function extractImageRef(el: Element, depth: number = 0, deletedObjects?:
 export function userShapeComment(el: Element): string | undefined {
   const commentEl = findChildByLocalName(el, "shapeComment")
   if (!commentEl) return undefined
-  const text = extractTextFromNode(commentEl)
+  return userCommentText(extractTextFromNode(commentEl))
+}
+
+/** 개체 설명문 글 → 사용자가 쓴 설명. 한컴이 개체를 넣을 때 채우는 "그림입니다. 원본 그림의 이름: …"·"사각형입니다." 는 undefined (HWPX·HWP 공통) */
+export function userCommentText(text: string | undefined): string | undefined {
   if (!text) return undefined
   if (/^그림입니다/.test(text)) return undefined
   if (/^(?:모서리가 둥근 |둥근 )?[^\n]{1,20}입니다\.?$/.test(text)) return undefined
