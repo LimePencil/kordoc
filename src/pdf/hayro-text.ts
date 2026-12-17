@@ -234,9 +234,10 @@ export function joinWatermarkRuns(items: PdfTextItem[]): PdfTextItem[] {
 const ROTATION_ROUNDING_PT = 0.01
 const MAX_REPEATED_LABEL_CHARS = 256
 
-function diagonalLabel(items: PdfTextItem[], first: number, last: number, count: number): (PdfTextItem & LabelRange) | undefined {
+function diagonalLabel(items: PdfTextItem[], first: number, last: number, count: number) {
   const mark = items[first], a = Math.abs(mark.transform[0]), b = Math.abs(mark.transform[1])
-  if (mark.watermark || mark.height + ROTATION_ROUNDING_PT < 36 || Math.min(a, b) * 2 < Math.max(a, b)) return
+  const minor = Math.min(a, b), major = Math.max(a, b)
+  if (mark.watermark || mark.height + ROTATION_ROUNDING_PT < 36 || minor * 4 < major) return
   let width = mark.width, parts = 1
   for (let j = first + 1; j <= last; j++) {
     const it = items[j]
@@ -252,7 +253,7 @@ function diagonalLabel(items: PdfTextItem[], first: number, last: number, count:
   while (after < items.length && !items[after].str.trim()) after++
   if (before >= 0 && watermarkGap(items[before], mark) !== undefined) return
   if (after < items.length && watermarkGap(mark, items[after], width) !== undefined) return
-  return { ...mark, width, first, last }
+  return { ...mark, width, first, last, nearAxis: minor * 2 < major }
 }
 
 /** 쪽 번호는 세운 쪽의 위·아래 여백 중앙에 쪽 차례와 같은 수 하나가 있을 때만 허용한다. 숫자 자체는 본문에 남긴다. */
@@ -518,13 +519,14 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     : mediumCount === 1 ? diagonalLabel(items, mediumIndex, mediumIndex, 1) : undefined
   if (mark) {
     const upright = turn ? [0, 0, turn.width, turn.height] : view
-    if (faintCount && loneScanLabel(mark, items, upright, turn, pageNumber)) {
+    if (!faintCount || mark.nearAxis) {
+      const crossing = mark.first === mark.last && diagonalPlacement(mark, items, upright, turn) === "crossing"
+      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: crossing ? mark.first : undefined }
+    }
+    if (loneScanLabel(mark, items, upright, turn, pageNumber)) {
       return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
     }
     const placement = diagonalPlacement(mark, items, upright, turn)
-    if (!faintCount) {
-      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: placement === "crossing" ? mark.first : undefined }
-    }
     // 본문 두 줄을 직접 가른 마지막 한 조각만 바로 다음 쪽의 빈 곳에 다시 찍힌 문구의 근거로 쓴다.
     if (diagonals && frontLabel && mark.first === mark.last && mark.last === items.length - 1 &&
         (placement === "crossing" || placement === "blank") && mark.str.length <= MAX_REPEATED_LABEL_CHARS) {

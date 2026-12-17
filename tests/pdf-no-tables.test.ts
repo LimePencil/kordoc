@@ -310,6 +310,28 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     assert.ok(doc.markdown.includes(url))
   })
 
+  it("15도와 75도 사선도 가운데에서 두 줄을 직접 가르면 분리한다", async () => {
+    const clean = await read(prose)
+    for (const matrix of ["0.966 0.259 -0.259 0.966 195 355", "0.259 -0.966 0.966 0.259 275 505"]) {
+      for (const paint of ["/Fade gs", "/Medium gs"]) {
+        const mark = untagged("REVIEW", matrix, 56, paint)
+        const doc = await read(prose + mark, form)
+        assert.equal(doc.blocks[0].text, "REVIEW", matrix)
+        assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+        assert.deepEqual((await read(line(395) + mark, form)).blocks,
+          (await read(line(395) + mark.replace(paint, "0 g"), form)).blocks)
+      }
+    }
+  })
+
+  it("가로나 세로에 가까운 글은 본문 여러 줄과 겹쳐도 그대로 둔다", async () => {
+    for (const matrix of ["0.985 0.174 -0.174 0.985 195 359", "0.174 -0.985 0.985 0.174 285 510"]) {
+      const mark = untagged("REVIEW", matrix, 56)
+      const opaque = await read(prose + mark.replace("/Fade gs", "0 g"), form)
+      assert.deepEqual((await read(prose + mark, form)).blocks, opaque.blocks)
+    }
+  })
+
   const taggedCopy = (paint = "") =>
     `/Artifact /WM BDC q ${paint} BT /F1 16 Tf 110 430 Td (COPY) Tj ET Q EMC\n`
 
