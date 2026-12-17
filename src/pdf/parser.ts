@@ -304,10 +304,10 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
         let checkedLinks: ReturnType<typeof pdfLinkAnnotations> | undefined
-        if (page.repeatedLabel !== undefined) {
+        if (page.labelIfNoLinks !== undefined) {
           try {
             checkedLinks = pdfLinkAnnotations(doc, i - 1)
-            if (!checkedLinks.length) rawItems[page.repeatedLabel].watermark = "inferred"
+            if (!checkedLinks.length) rawItems[page.labelIfNoLinks].watermark = "inferred"
           } catch { checkedLinks = [] }
         }
         const fullScan = page.scanLabel && hasFullPageImage(rawOps, view)

@@ -530,10 +530,15 @@ impl<'a> Device<'a> for Events<'_, 'a> {
         let sig = gs.first().map(|g| { let p = (props.transform * g.transform()).as_coeffs(); (gs.len(), p[4], p[5]) });
         if matches!(mode, DrawMode::Stroke(_)) && sig.is_some() && sig == self.last_fill { self.last_fill = None; return }
         self.last_fill = if matches!(mode, DrawMode::Fill(_)) { sig } else { None };
-        // GLYPH[13]은 보통 0, 보이지 않으면 1, 채우기만 하는 대각선 글(0 Tr)의 알파가 1~85(255 기준)이면 2다.
-        let faint = fill_only && plan.first().is_some_and(|p| p.pj[1] != 0.0 && p.pj[0] != 0.0)
-            && (1.0..=85.0).contains(&paint_rgba(&props.paint)[3]);
-        let visibility = if m == RUN_INVISIBLE { 1.0 } else if faint { 2.0 } else { 0.0 };
+        // GLYPH[13]은 보통 0, 보이지 않으면 1이다. 채우기만 하는 사선 글(0 Tr)은 알파에 따라 구분한다.
+        let visibility = if m == RUN_INVISIBLE { 1.0 }
+        else if fill_only && plan.first().is_some_and(|p| p.pj[1] != 0.0 && p.pj[0] != 0.0) {
+            match paint_rgba(&props.paint)[3] as u8 {
+                1..=85 => 2.0,
+                86..=128 => 3.0,
+                _ => 0.0,
+            }
+        } else { 0.0 };
         for (g, p) in gs.iter().zip(plan.iter()) {
             let t: Affine = props.transform * g.transform();
             let c = t.as_coeffs();

@@ -43,7 +43,7 @@ const cellItems = (): NormItem[] => [
 
 function buildSyntheticPdf(contentStream: string, form = "", annotation = "", box = "[0 0 612 792]"): ArrayBuffer {
   const annot = annotation ? `/Annots [<< /Type /Annot /Subtype /${annotation} /Rect [170 565 470 661] /AP << /N 6 0 R >> >>]` : ""
-  const resources = form ? "/XObject << /Mark 6 0 R >> /ExtGState << /Fade << /ca 0.25 >> /Opaque << /ca 1 >> /Stroke << /CA 0.25 >> /Clear << /ca 0 >> >>" : ""
+  const resources = form ? "/XObject << /Mark 6 0 R >> /ExtGState << /Fade << /ca 0.25 >> /Medium << /ca 0.45 >> /Dark << /ca 0.6 >> /Opaque << /ca 1 >> /Stroke << /CA 0.25 >> /Clear << /ca 0 >> >>" : ""
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -275,6 +275,41 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
+  const middle = "0.707 0.707 -0.707 0.707 225 330"
+  const line = (y: number) =>
+    `BT /F1 12 Tf 50 ${y} Td (The documentation for this proposal includes the annual accounts and the original invoices.) Tj ET\n`
+  const prose = [430, 395, 360].map(line).join("")
+  const medium = untagged("REVIEW", middle, 56, "/Medium gs")
+
+  it("45% 채우기 사선은 쪽 가운데에서 본문 두 줄을 직접 가를 때 분리한다", async () => {
+    const clean = await read(prose)
+    for (const stream of [prose + medium, medium + prose]) {
+      const doc = await read(stream, form)
+      assert.equal(doc.blocks[0].text, "REVIEW")
+      assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+      assert.equal(doc.pageQuality?.[0].textChars, clean.pageQuality![0].textChars + 6)
+    }
+  })
+
+  it("중간 농도의 제목·여백 글·링크와 더 진한 글은 본문에 둔다", async () => {
+    for (const stream of [
+      body + untagged("REVIEW", diagonal, 56, "/Medium gs"),
+      line(395) + medium,
+      line(620) + line(593) + untagged("REVIEW", diagonal, 56, "/Medium gs"),
+      prose + medium + untagged("SALES", diagonal, 56, "/Medium gs"),
+      prose + medium.replace("/Medium", "/Dark"),
+      prose + medium.replace("BT", "BT 2 Tr"),
+      prose + medium.replace("(REVIEW) Tj", "(REV) Tj /Fade gs (IEW) Tj"),
+    ]) {
+      const opaque = await read(stream.replace(/\/(Medium|Dark|Fade) gs/g, "0 g"), form)
+      assert.deepEqual((await read(stream, form)).blocks, opaque.blocks, stream)
+    }
+    const linked = (stream: string) => parsePdfDocument(buildSyntheticPdf(stream, form, "", linkedPage(url, "220 325 390 505")), { ocr: false })
+    const doc = await linked(prose + medium)
+    assert.deepEqual(doc.blocks, (await linked(prose + medium.replace("/Medium gs", "0 g"))).blocks)
+    assert.ok(doc.markdown.includes(url))
+  })
+
   const taggedCopy = (paint = "") =>
     `/Artifact /WM BDC q ${paint} BT /F1 16 Tf 110 430 Td (COPY) Tj ET Q EMC\n`
 
@@ -443,6 +478,7 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
       [scan + scanMark + counter().replace("11 Tf", "32 Tf"), "1"],
       [scan + scanMark + counter().replace("290 20 Td", "0 1 -1 0 290 20 Tm"), "1"],
       [scan + scanMark.replace("/Fade gs", "0 g") + counter(), "1"],
+      [scan + scanMark.replace("/Fade", "/Medium") + counter(), "1"],
       [scan + scanMark.replace(`(${scanTitle}) Tj`, "(RESTRICTED) Tj /Opaque gs ( HANDLING ONLY) Tj") + counter(), "1"],
       [scan + scanMark + untagged("DRAFT"), "DRAFT"],
       [scan.replace("612 0 0 792", "20 0 0 20") + scanMark + counter(), "1"],

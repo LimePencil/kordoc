@@ -55,8 +55,7 @@ export interface HayroTextPage {
   turn: PageTurn | null
   /** 태그 문구와 쪽 번호 외에 큰 반투명 사선만 있을 때. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
   scanLabel?: LabelRange
-  /** 직전 쪽 본문 위의 사선과 같은 조각. 링크 여부를 확인한 뒤에만 분리한다. */
-  repeatedLabel?: number
+  labelIfNoLinks?: number
   /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
   events: ArrayLike<number>
   strings: string[]
@@ -332,7 +331,8 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   let font: string | null = null, res: string | null = null, size = 0
   const stack: Array<[string | null, string | null, number]> = []
   let item: Item | null = null
-  let faint = false, frontLabel = false, firstFaint = -1, lastFaint = -1, faintCount = 0
+  let visibility = 0, frontLabel = false, firstFaint = -1, lastFaint = -1, faintCount = 0
+  let mediumIndex = -1, mediumCount = 0
   let stamps: Set<PdfTextItem> | undefined
   let tci = freshTci()
   const last = [" ", " "]; let lastPos = 0
@@ -345,7 +345,11 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     // pdfjs runBidiTransform — normalizeUnicode 로 합자(ﬁ ﬂ)·호환 문자를 풀고, bidi 로 오른쪽에서 왼쪽으로 쓰는 글자를 논리 순서로 되돌린다
     const it: PdfTextItem & { hasEOL?: boolean } = { str: bidi(normalizeUnicode(item.str.join(""))).str, transform: item.t, width: tci.totalWidth, height: tci.height, fontName: item.fontName }
     if (res === "arXivStAmP" && /^arXiv:\d{4}\.\d{4,5}v\d+\b/.test(it.str)) (stamps ??= new Set()).add(it)
-    if (faint && it.str.trim()) {
+    if (visibility === 3 && !markDepth && it.str.trim()) {
+      mediumIndex = items.length
+      mediumCount++
+    }
+    if (visibility === 2 && it.str.trim()) {
       if (!faintCount) firstFaint = items.length
       lastFaint = items.length
       faintCount++
@@ -491,11 +495,11 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
       // pdfjs ensureTextContentItem — 조각을 열 때 자리·높이·배율·문턱(글자 크기)을 잡는다
       if (!item) {
         item = { str: [], t, fontName: font ?? "", tight: 0 }
-        faint = ev[i + 13] === 2
+        visibility = ev[i + 13]!
         // FONT_KEY가 쪽 안의 자원 이름을 글꼴 객체 열쇠로 바꾼 경우에만 다른 쪽과 대조한다.
-        if (faint) frontLabel = !!font && !!res && font !== `hy_${res}`
+        if (visibility === 2) frontLabel = !!font && !!res && font !== `hy_${res}`
         tci.fontName = item.fontName; tci.width = tci.totalWidth = 0; tci.height = Math.hypot(t[2]!, t[3]!); tci.scale = scale(); tci.fs = fs
-      } else if (faint && ev[i + 13] !== 2) faint = false
+      } else if (visibility !== ev[i + 13]) visibility = 0
       tci.width += sdx
       // 폭이 0 인 글자는 끝자리(prevTransform)를 바꾸지 않는다
       if (sdx) tci.prev = [t[0]!, t[1]!, t[2]!, t[3]!, endX, endY]
@@ -510,20 +514,24 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     const t = turn ? turnedTransform(it.transform, turn) : it.transform
     if (t[1] !== 0 && !it.watermark) it.watermark = true
   }
-  const mark = faintCount && diagonalLabel(items, firstFaint, lastFaint, faintCount)
+  const mark = faintCount ? diagonalLabel(items, firstFaint, lastFaint, faintCount)
+    : mediumCount === 1 ? diagonalLabel(items, mediumIndex, mediumIndex, 1) : undefined
   if (mark) {
     const upright = turn ? [0, 0, turn.width, turn.height] : view
-    if (loneScanLabel(mark, items, upright, turn, pageNumber)) {
+    if (faintCount && loneScanLabel(mark, items, upright, turn, pageNumber)) {
       return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
     }
     const placement = diagonalPlacement(mark, items, upright, turn)
+    if (!faintCount) {
+      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: placement === "crossing" ? mark.first : undefined }
+    }
     // 본문 두 줄을 직접 가른 마지막 한 조각만 바로 다음 쪽의 빈 곳에 다시 찍힌 문구의 근거로 쓴다.
     if (diagonals && frontLabel && mark.first === mark.last && mark.last === items.length - 1 &&
         (placement === "crossing" || placement === "blank") && mark.str.length <= MAX_REPEATED_LABEL_CHARS) {
       const key = JSON.stringify([view, rotate, !!turn, mark.transform, mark.width, mark.fontName, mark.str])
       if (placement === "crossing") diagonals.set(pageNumber + 1, key)
       else if (diagonals.get(pageNumber) === key) {
-        return { items, fonts, fontNames, offPage, view, rotate, turn, repeatedLabel: mark.first }
+        return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: mark.first }
       }
     }
     if (placement === "crossing" || placement === "body") {
