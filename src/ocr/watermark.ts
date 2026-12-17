@@ -1,4 +1,5 @@
 import { darkDiagonal } from "./watermark-gray.js"
+import { paperDiagonal } from "./watermark-paper.js"
 
 const PALE_TONE = 225
 const MIN_WHITE_CHANNEL = 245
@@ -34,7 +35,7 @@ export class WatermarkFilter {
     const minWhite = width * height * 0.62
     const { tones, colors, solid, count, white, cast, paleTiles, tints } =
       sampleTiles(data, width, step, cols, n, minWhite, target === "export", large)
-    if (white < minWhite && !cast) return data
+    if (white < minWhite && !cast) return target === "export" && !large ? paperDiagonal(data, width, height, copy) : data
     // 색지는 반복 사선만 검사하고 다음 쪽의 반복 근거로 쓰지 않는다.
     const paleOnly = large || cast
     // 짙은 회색 문구를 밝히면 내장 OCR이 맞게 읽은 글자도 달라져 그 경로는 원본을 유지한다.

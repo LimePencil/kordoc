@@ -184,6 +184,47 @@ describe("어두운 사선 워터마크", () => {
     }
   })
 
+  it("색지에서 기울어진 회색 문구만 내보낼 때 바탕색으로 되돌린다", () => {
+    for (const paper of [[249, 241, 210], [224, 237, 245]]) {
+      const shade = paper.map(c => Math.round(c * 0.77))
+      function tint(data: Uint8Array) {
+        for (let p = 0; p < data.length; p += 4) {
+          if (data[p] === 255) data.set(paper, p)
+          else if (data[p] === 127) data.set(shade, p)
+        }
+        data.set([206, 123, 164], pos(300, 300))
+        return data
+      }
+      for (const dir of [1, -1]) {
+        const data = tint(scan("letters", dir)), clean = tint(scan("plain"))
+        const filter = new WatermarkFilter()
+        for (const target of ["builtin", "provider"] as const) assert.ok(filter.apply(data, side, side, target) === data)
+        const out = filter.apply(data, side, side, "export")
+        assert.deepEqual(data, tint(scan("letters", dir)))
+        let marks = 0, restored = 0
+        for (let p = 0; p < data.length; p++) {
+          if (data[p] === clean[p]) assert.equal(out[p], data[p])
+          else {
+            marks++
+            if (out[p] === clean[p]) restored++
+          }
+        }
+        assert.ok(restored > marks * 0.85, `${restored} / ${marks}`)
+      }
+      const staircase = scan("plain")
+      for (let i = 0; i < 10; i++) {
+        for (let y = 0; y < 52; y++) for (let x = 0; x < 24; x++) {
+          staircase.set([127, 127, 127], pos(100 + i * 40 + x, 130 + i * 26 + y))
+        }
+      }
+      assert.ok(new WatermarkFilter().apply(tint(staircase), side, side, "export") === staircase)
+      for (const shape of ["line", "rails", "triple", "hatch"] as const) {
+        const data = tint(scan(shape))
+        assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data, shape)
+      }
+    }
+  })
+
   it("본문 없이 괘선만 겹친 문구와 단선·평행선·빗금은 보존한다", () => {
     for (const data of [
       scan("letters", 1, "none"), scan("letters", 1, "rules"),
