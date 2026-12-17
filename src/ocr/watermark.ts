@@ -155,7 +155,7 @@ export class WatermarkFilter {
         }
       }
       // 성분 면적의 네 배 안에서만 바탕을 검사해 겹치는 사선의 탐색량을 제한한다.
-      if (target === "export" && !colored && w * h <= size * 4 && filledCell(data, width, step, left, top, w, h, tone)) {
+      if ((target === "export" || colored) && w * h <= size * 4 && filledCell(data, width, step, left, top, w, h, tone)) {
         keptShade = true
         continue
       }
@@ -198,22 +198,22 @@ function filledCell(data: Uint8Array, width: number, step: number, left: number,
   const mid = Math.floor(step / 2)
   const x0 = left * step + mid, x1 = (left + w) * step - mid
   const y0 = top * step + mid, y1 = (top + h) * step - mid
-  const rowBelow = (y: number, limit: number) => {
+  const rowBelow = (y: number, limit: number, channel: typeof Math.max) => {
     let p = (y * width + x0) * 4
     for (let x = x0; x < x1; x++, p += 4) {
-      if (data[p + 3] !== 255 || Math.max(data[p], data[p + 1], data[p + 2]) > limit) return false
+      if (data[p + 3] !== 255 || channel(data[p], data[p + 1], data[p + 2]) > limit) return false
     }
     return true
   }
   const ruled = (y: number, dir: number) => {
     for (let i = 0; i < 2 * step; i++, y += dir) {
       if (y < 0 || y * width * 4 >= data.length) break
-      if (rowBelow(y, tone - 24)) return true
+      if (rowBelow(y, tone - 24, Math.max)) return true
     }
     return false
   }
   if (!ruled(y0, -1) || !ruled(y1 - 1, 1)) return false
-  for (let y = y0; y < y1; y++) if (!rowBelow(y, 237)) return false
+  for (let y = y0; y < y1; y++) if (!rowBelow(y, 237, Math.min)) return false
   return true
 }
 
