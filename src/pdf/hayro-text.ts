@@ -274,12 +274,12 @@ function loneScanLabel(mark: PdfTextItem & LabelRange, items: PdfTextItem[], vie
   return true
 }
 
-function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null): "crossing" | "body" | "blank" | undefined {
+function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null, checkColumns = false): "crossing" | "body" | "blank" | undefined {
   const [a, b, c, d, x, y] = turn ? turnedTransform(mark.transform, turn) : mark.transform
   const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
   const centered = Math.hypot(x + endX - view[0] - view[2], y + endY - view[1] - view[3]) <= 2 * mark.height
   const lo = Math.min(y, endY), hi = Math.max(y, endY)
-  const rows = new Map<number, { left: boolean; right: boolean; hit: boolean; width: number }>()
+  const rows = new Map<number, { left: boolean; right: boolean; hit: boolean; width: number; first: number; last: number }>()
   let near = false, bottom = Infinity, top = -Infinity
   let direct: number | undefined
   let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
@@ -301,17 +301,31 @@ function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number
     if (v < lo || v > hi) continue
     const cut = x + (v - y) * a / b, key = Math.round(v)
     let row = rows.get(key)
-    if (!row) rows.set(key, row = { left: false, right: false, hit: false, width: 0 })
+    if (!row) rows.set(key, row = { left: false, right: false, hit: false, width: 0, first: Infinity, last: -Infinity })
     const left = u <= cut, right = u + it.width >= cut
     row.left ||= left
     row.right ||= right
     if (row.left && row.right) { bottom = Math.min(bottom, v); top = Math.max(top, v) }
+    if (checkColumns && centered && it.width >= 2 * it.height) {
+      if (u + it.width < cut) row.first = Math.min(row.first, Math.round(u))
+      if (u > cut) row.last = Math.max(row.last, Math.round(u))
+    }
     // 직전 쪽의 근거는 본문 두 줄을 직접 가른 문구로 한정한다. 짧은 눈금 값은 줄 폭이 모자란다.
     row.hit ||= left && right && it.width >= it.height
     row.width += it.width
     if (centered && row.hit && row.width >= 2 * mark.height) {
       if (direct !== undefined && Math.abs(v - direct) > 3) return "crossing"
       direct ??= v
+    }
+  }
+  if (checkColumns && centered && top - bottom > 3) {
+    const columns = new Map<string, number>()
+    for (const { first, last } of rows.values()) {
+      if (first >= last) continue
+      const key = `${first},${last}`
+      const count = (columns.get(key) ?? 0) + 1
+      if (count >= 3) return "crossing"
+      columns.set(key, count)
     }
   }
   if (top - bottom > 3) return "body"
@@ -520,7 +534,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   if (mark) {
     const upright = turn ? [0, 0, turn.width, turn.height] : view
     if (!faintCount || mark.nearAxis) {
-      const crossing = mark.first === mark.last && diagonalPlacement(mark, items, upright, turn) === "crossing"
+      const crossing = mark.first === mark.last && diagonalPlacement(mark, items, upright, turn, true) === "crossing"
       return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: crossing ? mark.first : undefined }
     }
     if (loneScanLabel(mark, items, upright, turn, pageNumber)) {

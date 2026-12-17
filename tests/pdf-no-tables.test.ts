@@ -281,6 +281,33 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   const prose = [430, 395, 360].map(line).join("")
   const medium = untagged("REVIEW", middle, 56, "/Medium gs")
 
+  it("쪽 가운데 사선이 짧은 두 열 사이를 세 행에 걸쳐 지나면 표와 분리한다", async () => {
+    const cells = rows.map(([item, amount], i) => {
+      const y = 430 - 30 * i
+      return `BT /F1 11 Tf 105 ${y} Td (${item}) Tj ET\nBT /F1 11 Tf 435 ${y} Td (${amount}) Tj ET\n`
+    }).join("")
+    const clean = await read(cells)
+    assert.deepEqual(clean.blocks[0].table?.cells.map(row => row.map(cell => cell.text)), rows)
+    for (const mark of [medium, untagged("REVIEW", "0.259 -0.966 0.966 0.259 275 505", 56)]) {
+      const doc = await read(cells + mark, form)
+      assert.equal(doc.blocks[0].text, "REVIEW", doc.markdown)
+      assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+    }
+  })
+
+  it("좌우 눈금이나 위치가 다른 차트 값 사이의 사선 제목은 그대로 둔다", async () => {
+    for (const values of [
+      [10, 20, 30].map((value, i) => [[42, value], [550, value]]),
+      [0, 1, 2].map(i => [[50 + i * 30, "USD 150"], [440 - i * 30, "USD 380"]]),
+    ]) {
+      const chart = "60 500 m 60 290 l 540 290 l 540 500 l S\n" + values.map((row, i) =>
+        row.map(([x, value]) => `BT /F1 11 Tf ${x} ${430 - 30 * i} Td (${value}) Tj ET\n`).join("")).join("")
+      const title = untagged("SALES", middle, 56, "/Medium gs")
+      assert.deepEqual((await read(chart + title, form)).blocks,
+        (await read(chart + title.replace("/Medium gs", "0 g"), form)).blocks)
+    }
+  })
+
   it("45% 채우기 사선은 쪽 가운데에서 본문 두 줄을 직접 가를 때 분리한다", async () => {
     const clean = await read(prose)
     for (const stream of [prose + medium, medium + prose]) {
