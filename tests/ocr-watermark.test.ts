@@ -184,15 +184,20 @@ describe("어두운 사선 워터마크", () => {
     }
   })
 
-  it("색지에서 기울어진 회색 문구만 내보낼 때 바탕색으로 되돌린다", () => {
-    for (const paper of [[249, 241, 210], [224, 237, 245]]) {
-      const shade = paper.map(c => Math.round(c * 0.77))
+  it("색지에서 기울어진 회색·유색 문구를 내보낼 때만 바탕색으로 되돌린다", () => {
+    for (const [paper, ink] of [
+      [[249, 241, 210], [0, 0, 0]], [[224, 237, 245], [0, 0, 0]],
+      [[249, 241, 210], [38, 70, 170]], [[224, 237, 245], [194, 32, 62]],
+    ]) {
+      const shade = paper.map((c, i) => Math.round(c * 0.77 + ink[i] * 0.23))
       function tint(data: Uint8Array) {
         for (let p = 0; p < data.length; p += 4) {
           if (data[p] === 255) data.set(paper, p)
           else if (data[p] === 127) data.set(shade, p)
         }
         data.set([206, 123, 164], pos(300, 300))
+        // 문구와 녹색 채널 값만 같은 유색 본문은 바탕색으로 덮지 않는다.
+        data.set([206, shade[1], 92], pos(293, 294))
         return data
       }
       for (const dir of [1, -1]) {
@@ -327,6 +332,32 @@ describe("스캔 워터마크 전처리", () => {
       assert.ok(colorHeader.every((v, i) => v === out[pos(0, 60) + i]), target)
       if (target === "export") assert.ok(grayHeader.every((v, i) => v === out[pos(0, 120) + i]))
       assert.equal(out[pos(190, 263)], 255)
+    }
+  })
+
+  it("옅은 색으로 채운 차트 안의 사선은 짙은 그림 속 음영과 구별한다", () => {
+    for (const bg of [[210, 250, 255], [255, 246, 210]]) {
+      const data = sheet([], 0)
+      for (let y = 104; y < 304; y++) for (let x = 140; x < 360; x++) {
+        const stroke = x + y >= 450 && x + y < 465 && x >= 170 && x < 330
+        data.set(stroke ? [165, 205, 183] : bg, pos(x, y))
+      }
+      const out = new WatermarkFilter().apply(data, side, side, "export")
+      assert.ok(out[pos(210, 247)] > data[pos(210, 247)])
+      assert.equal(out[pos(210, 180)], bg[0])
+    }
+  })
+
+  it("그림 안에 갇힌 음영은 보존하고 흰 종이에 닿는 같은 색의 사선만 보정한다", () => {
+    for (const shade of [[195, 195, 195], [183, 195, 225]]) {
+      const data = sheet(shade)
+      for (let y = 330; y < 560; y++) for (let x = 60; x < 320; x++) {
+        const stroke = x + y >= 630 && x + y < 642 && x >= 135 && x < 250
+        data.set(stroke ? shade : [91, 126, 143], pos(x, y))
+      }
+      const out = new WatermarkFilter().apply(data, side, side, "export")
+      assert.ok(out[pos(200, 256)] > shade[0])
+      assert.ok(out.subarray(pos(0, 330)).every((v, i) => v === data[pos(0, 330) + i]))
     }
   })
 

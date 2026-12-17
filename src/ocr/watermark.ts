@@ -2,6 +2,8 @@ import { darkDiagonal } from "./watermark-gray.js"
 import { paperDiagonal } from "./watermark-paper.js"
 
 const PALE_TONE = 225
+const TONE_TOLERANCE = 14
+const MAX_SHADE = 237
 const MIN_WHITE_CHANNEL = 245
 const MIN_TINT_SHARE = 0.01
 const MIN_TINT_CHROMA = 12
@@ -88,7 +90,7 @@ export class WatermarkFilter {
         for (let r = Math.max(0, y - 2); r <= Math.min(rows - 1, y + 2); r++) {
           for (let c = Math.max(0, x - 2); c <= Math.min(cols - 1, x + 2); c++) {
             const j = r * cols + c
-            if (seen[j] || Math.abs(tones[j] - tone) > 14) continue
+            if (seen[j] || Math.abs(tones[j] - tone) > TONE_TOLERANCE) continue
             seen[j] = 1
             queue[size++] = j
           }
@@ -160,6 +162,11 @@ export class WatermarkFilter {
         keptShade = true
         continue
       }
+      // 그림이나 표 바탕 속에 갇힌 성분은 비슷한 밝기의 사선이어도 보정하지 않는다.
+      if (target === "export" && isolated && !touchesPaper(data, width, step, cols, tones, queue, size)) {
+        keptShade = true
+        continue
+      }
       const checkEdgeTint = target === "export" && nearEdge && colored
       const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
       if (dense && tint === undefined) continue
@@ -194,6 +201,31 @@ export class WatermarkFilter {
   }
 }
 
+/** 흰 쪽의 음영 경계에서 종이색 이웃이 하나라도 보이는지 확인한다. */
+function touchesPaper(data: Uint8Array, width: number, step: number, cols: number,
+  tones: Uint8Array, queue: Int32Array, size: number) {
+  const mid = Math.floor(step / 2)
+  for (let k = 0; k < size; k++) {
+    const i = queue[k]
+    for (let d = 0; d < 4; d++) {
+      const delta = (d % 2 ? -1 : 1) * (d < 2 ? 1 : cols)
+      // 본문 획이나 번짐이 경계를 가린 한 칸은 성분을 묶을 때처럼 건너뛴다.
+      for (let dist = 1; dist <= 2; dist++) {
+        const j = i + dist * delta
+        if (j < 0 || j >= tones.length || Math.abs(j % cols - i % cols) > dist) break
+        if (tones[j] && tones[j] <= tones[i] + TONE_TOLERANCE) break
+        const p = ((Math.floor(j / cols) * step + mid) * width + j % cols * step + mid) * 4
+        if (data[p + 3] !== 255) break
+        const low = Math.min(data[p], data[p + 1], data[p + 2])
+        if (low > MAX_SHADE) return true
+        // 옅은 색 바탕은 한 채널이 흰색이고 성분보다 뚜렷하게 밝아야 한다.
+        if (low >= 192 && low > tones[i] + TONE_TOLERANCE && Math.max(data[p], data[p + 1], data[p + 2]) >= MIN_WHITE_CHANNEL) return true
+      }
+    }
+  }
+  return false
+}
+
 /** 글자로 채움이 끊긴 표 셀은 위아래의 짙은 가로선과 안쪽의 연속된 바탕으로 구별한다. */
 function filledCell(data: Uint8Array, width: number, step: number, left: number, top: number, w: number, h: number, tone: number) {
   const mid = Math.floor(step / 2)
@@ -214,7 +246,7 @@ function filledCell(data: Uint8Array, width: number, step: number, left: number,
     return false
   }
   if (!ruled(y0, -1) || !ruled(y1 - 1, 1)) return false
-  for (let y = y0; y < y1; y++) if (!rowBelow(y, 237, Math.min)) return false
+  for (let y = y0; y < y1; y++) if (!rowBelow(y, MAX_SHADE, Math.min)) return false
   return true
 }
 
@@ -399,7 +431,7 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
           const v = Math.min(r, g, b)
           if (v < 145) continue
           // 음영보다 밝고 유색 사선의 최소 채널 차에 못 미치는 바탕만 흰색과 별도로 센다.
-          if (v > 237) {
+          if (v > MAX_SHADE) {
             if (Math.max(r, g, b) - v < MIN_TINT_CHROMA) {
               paper++
               paperColor = rgba
@@ -439,7 +471,7 @@ function edgeShadow(data: Uint8Array, width: number, step: number, cols: number,
   const shaded = (x: number, y: number) => {
     if (x < 0 || x >= cols || y < 0 || y >= rows) return false
     const p = ((y * step + mid) * width + x * step + mid) * 4
-    return data[p + 3] === 255 && Math.min(data[p], data[p + 1], data[p + 2]) <= 237
+    return data[p + 3] === 255 && Math.min(data[p], data[p + 1], data[p + 2]) <= MAX_SHADE
   }
   const reaches = (x: number, y: number, dx: number, dy: number) =>
     Math.abs(dx) + Math.abs(dy) < edge && ((!dx && !dy) || tones[(y + dy) * cols + x + dx]) &&

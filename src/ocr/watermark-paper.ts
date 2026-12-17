@@ -15,20 +15,43 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
   }
   if (hist[paper] < n * 0.06) return data
   const r = Math.round(red[paper] / hist[paper]), b = Math.round(blue[paper] / hist[paper])
-  const matches = (p: number, g: number) => data[p + 3] === 255 &&
+  const neutral = (p: number, g: number) => data[p + 3] === 255 &&
     Math.abs(data[p] - r * g / paper) <= 4 && Math.abs(data[p + 2] - b * g / paper) <= 4
 
-  hist.fill(0)
+  hist.fill(0); red.fill(0); blue.fill(0)
+  const colors = new Uint32Array(256)
   const tones = new Uint8Array(n)
-  let peak = 0, background = 0
+  let peak = 0, color = 0, background = 0
   for (let i = 0; i < n; i++) {
     const p = offset(i), g = data[p + 1]
-    if (!matches(p, g)) continue
+    const shaded = g >= paper * 0.62 && g <= paper * 0.88
+    if (!neutral(p, g)) {
+      if (shaded && data[p + 3] === 255 && data[p] <= r && data[p + 2] <= b) {
+        red[g] += data[p]; blue[g] += data[p + 2]
+        if (++colors[g] > colors[color]) color = g
+      }
+      continue
+    }
     tones[i] = g
     if (Math.abs(g - paper) <= 6) background++
-    if (g >= paper * 0.62 && g <= paper * 0.88 && ++hist[g] > hist[peak]) peak = g
+    if (shaded && ++hist[g] > hist[peak]) peak = g
   }
-  if (background < n * 0.3 || hist[peak] < n * 0.001) return data
+  if (background < n * 0.3) return data
+  let matches = neutral
+  // 회색 획이 없으면 가장 흔한 유색 음영과 바탕색 사이의 혼합색만 후보로 삼는다.
+  // 가장자리의 반투명 픽셀도 같은 비율로 세 채널이 변해야 한다.
+  if (hist[peak] < n * 0.001) {
+    if (colors[color] < n * 0.001) return data
+    peak = color
+    const dr = (r - red[peak] / colors[peak]) / (paper - peak)
+    const db = (b - blue[peak] / colors[peak]) / (paper - peak)
+    matches = (p, g) => data[p + 3] === 255 && !neutral(p, g) &&
+      Math.abs(data[p] - r + dr * (paper - g)) <= 4 && Math.abs(data[p + 2] - b + db * (paper - g)) <= 4
+    for (let i = 0; i < n; i++) {
+      const p = offset(i), g = data[p + 1]
+      if (Math.abs(g - peak) <= 5) tones[i] = matches(p, g) ? g : 0
+    }
+  }
 
   const inStroke = (i: number) => Math.abs(tones[i] - peak) <= 5 ? 1 : 0
   const strokeCenters: number[] = []
