@@ -318,6 +318,45 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
+  const splitLabel = (stream: string) => stream.replace("(REVIEW) Tj", "(RE) Tj /Span BMC (VI) Tj EMC (EW) Tj")
+
+  it("같은 줄을 여러 조각으로 찍어도 사선 문구와 본문을 한 덩이로 찍었을 때처럼 읽는다", async () => {
+    for (const label of [medium, untagged("REVIEW", "0.966 0.259 -0.259 0.966 195 355", 56)]) {
+      for (const stream of [prose + label, label + prose]) {
+        const whole = await read(stream, form)
+        const split = await read(splitLabel(stream), form)
+        assert.equal(whole.blocks[0].text, "REVIEW")
+        assert.deepEqual(split.blocks, whole.blocks)
+        assert.deepEqual(split.pageQuality, whole.pageQuality)
+      }
+    }
+  })
+
+  it("쪽 중심 밖에서도 긴 본문 세 줄을 직접 가로지르는 사선 문구는 분리한다", async () => {
+    const text = [580, 545, 510].map(line).join("")
+    const clean = await read(text)
+    for (const matrix of ["0.707 0.707 -0.707 0.707 155 480", "0.707 -0.707 0.707 0.707 215 615"]) {
+      const mark = untagged("REVIEW", matrix, 56, "/Medium gs")
+      for (const label of [mark, splitLabel(mark)]) {
+        const doc = await read(text + label, form)
+        assert.equal(doc.blocks[0].text, "REVIEW")
+        assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+        assert.equal(doc.pageQuality?.[0].textChars, clean.pageQuality![0].textChars + 6)
+      }
+    }
+  })
+
+  it("한 곳에 몰린 줄이나 짧은 눈금, 두 줄에만 걸친 사선 문구는 쪽 중심 밖에서 분리하지 않는다", async () => {
+    const mark = untagged("REVIEW", "0.707 0.707 -0.707 0.707 155 480", 56, "/Medium gs")
+    for (const text of [
+      [510, 580].map(line).join(""),
+      [510, 515, 520].map(line).join(""),
+      [510, 545, 580].map(y => `BT /F1 12 Tf ${y - 330} ${y} Td (100) Tj ET\n`).join(""),
+    ]) {
+      assert.deepEqual((await read(text + mark, form)).blocks, (await read(text + mark.replace("/Medium gs", "0 g"), form)).blocks)
+    }
+  })
+
   it("중간 농도의 제목·여백 글·링크와 더 진한 글은 본문에 둔다", async () => {
     for (const stream of [
       body + untagged("REVIEW", diagonal, 56, "/Medium gs"),
@@ -325,6 +364,7 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
       line(620) + line(593) + untagged("REVIEW", diagonal, 56, "/Medium gs"),
       prose + medium + untagged("SALES", diagonal, 56, "/Medium gs"),
       prose + medium.replace("/Medium", "/Dark"),
+      prose + medium.replace("(REVIEW) Tj", "(RE) Tj /Span BMC 0 8 Td (VIEW) Tj EMC"),
       prose + medium.replace("BT", "BT 2 Tr"),
       prose + medium.replace("(REVIEW) Tj", "(REV) Tj /Fade gs (IEW) Tj"),
     ]) {
@@ -335,6 +375,8 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     const doc = await linked(prose + medium)
     assert.deepEqual(doc.blocks, (await linked(prose + medium.replace("/Medium gs", "0 g"))).blocks)
     assert.ok(doc.markdown.includes(url))
+    const split = splitLabel(prose + medium)
+    assert.deepEqual((await linked(split)).blocks, (await linked(split.replace("/Medium gs", "0 g"))).blocks)
   })
 
   it("15도와 75도 사선도 가운데에서 두 줄을 직접 가르면 분리한다", async () => {
@@ -541,6 +583,20 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
       assert.ok(doc.markdown.includes(kept), doc.markdown)
       assert.ok(!doc.warnings?.some(w => w.code === "NEEDS_OCR"))
     }
+  })
+
+  it("사선 조각을 붙인 뒤의 중심점만 그림에 들어가면 그림의 OCR 후보를 유지한다", async () => {
+    const image = "q 240 0 0 145 319 235 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
+    const stream = image + prose + splitLabel(medium)
+    const off = await read(stream, form)
+    assert.equal(off.blocks[0].text, "REVIEW")
+    assert.ok(off.warnings?.some(w => w.code === "SKIPPED_IMAGE"))
+    let calls = 0
+    const on = await parsePdfDocument(buildSyntheticPdf(stream, form), {
+      ocr: async () => { calls++; return "Chart total 431" },
+    })
+    assert.equal(calls, 1)
+    assert.ok(on.markdown.includes("Chart total 431"))
   })
 
   it("그림 위에 있던 문구를 분리해도 글 없는 그림으로 바꾸지 않는다", async () => {

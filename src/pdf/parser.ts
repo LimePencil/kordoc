@@ -307,7 +307,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         if (page.labelIfNoLinks !== undefined) {
           try {
             checkedLinks = pdfLinkAnnotations(doc, i - 1)
-            if (!checkedLinks.length) rawItems[page.labelIfNoLinks].watermark = "inferred"
+            if (!checkedLinks.length) {
+              for (let j = page.labelIfNoLinks.first; j <= page.labelIfNoLinks.last; j++) rawItems[j].watermark = "inferred"
+            }
           } catch { checkedLinks = [] }
         }
         const fullScan = page.scanLabel && hasFullPageImage(rawOps, view)
@@ -375,6 +377,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           // 쪽 밖의 조각을 먼저 합치면 숨긴 글이 되살아나거나 보이던 글이 사라진다.
           const count = marked.length
           const original = visibleMarks(marked)
+          // 붙인 사선의 중심점은 원래 글자가 없던 그림에 걸칠 수 있다. 그림·벡터 검사에는 조각별 좌표를 쓴다.
+          const implicit = marked.filter(it => it.watermark === "inferred")
+          if (implicit.length) inferred = implicit.length === count ? original.visible : visibleMarks(implicit).visible
           if (count > 1 && !original.hiddenCount) joinWatermarkRuns(marked)
           const { visible, hiddenCount: hiddenMarks } = marked.length === count ? original : visibleMarks(marked)
           hiddenCount += hiddenMarks
@@ -384,11 +389,11 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
             markItems = visible
             totalTextBytes += label.length * 2
           }
-          // 태그 문구와 함께 표시해도 본문 품질과 그림 위의 글 판정에는 추론한 문구만 넣는다.
-          const implicit = marked.filter(it => it.watermark === "inferred")
-          if (implicit.length) {
-            inferred = implicit.length === marked.length ? visible : visibleMarks(implicit).visible
-            pageText = inferred === visible ? label : watermarkText(inferred)
+          // 품질에는 태그 문구를 빼고 이어 읽은 글만 센다.
+          if (inferred) {
+            if (implicit.length === count) pageText = label
+            else if (marked.length === count) pageText = watermarkText(inferred)
+            else pageText = watermarkText(visibleMarks(marked.filter(it => it.watermark === "inferred")).visible)
           }
           body = body.filter(it => !it.watermark)
         }

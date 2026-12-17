@@ -55,7 +55,7 @@ export interface HayroTextPage {
   turn: PageTurn | null
   /** 태그 문구와 쪽 번호 외에 큰 반투명 사선만 있을 때. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
   scanLabel?: LabelRange
-  labelIfNoLinks?: number
+  labelIfNoLinks?: LabelRange
   /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
   events: ArrayLike<number>
   strings: string[]
@@ -311,11 +311,25 @@ function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number
       if (u > cut) row.last = Math.max(row.last, Math.round(u))
     }
     // 직전 쪽의 근거는 본문 두 줄을 직접 가른 문구로 한정한다. 짧은 눈금 값은 줄 폭이 모자란다.
-    row.hit ||= left && right && it.width >= it.height
+    row.hit ||= left && right && it.width >= (centered ? it.height : 2 * mark.height)
     row.width += it.width
     if (centered && row.hit && row.width >= 2 * mark.height) {
       if (direct !== undefined && Math.abs(v - direct) > 3) return "crossing"
       direct ??= v
+    }
+  }
+  // 중심 밖에서는 문구가 쪽 안에 있고, 긴 본문 조각 세 줄을 직접 가를 때만 분리한다.
+  // 같은 높이의 짧은 눈금이나 두 열 사이의 빈칸은 교차로 세지 않는다.
+  if (checkColumns && !centered && rows.size >= 3 &&
+      Math.min(x, endX) + Math.min(0, c) >= view[0] && Math.max(x, endX) + Math.max(0, c) <= view[2] &&
+      lo + Math.min(0, d) >= view[1] && hi + Math.max(0, d) <= view[3]) {
+    let low = Infinity, high = -Infinity
+    for (const [y, row] of rows) {
+      if (!row.hit) continue
+      low = Math.min(low, y); high = Math.max(high, y)
+    }
+    if (high - low >= mark.height / 2) {
+      for (const [y, row] of rows) if (row.hit && y > low + 3 && y < high - 3) return "crossing"
     }
   }
   if (checkColumns && centered && top - bottom > 3) {
@@ -347,7 +361,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   const stack: Array<[string | null, string | null, number]> = []
   let item: Item | null = null
   let visibility = 0, frontLabel = false, firstFaint = -1, lastFaint = -1, faintCount = 0
-  let mediumIndex = -1, mediumCount = 0
+  let firstMedium = -1, lastMedium = -1, mediumCount = 0
   let stamps: Set<PdfTextItem> | undefined
   let tci = freshTci()
   const last = [" ", " "]; let lastPos = 0
@@ -361,7 +375,8 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     const it: PdfTextItem & { hasEOL?: boolean } = { str: bidi(normalizeUnicode(item.str.join(""))).str, transform: item.t, width: tci.totalWidth, height: tci.height, fontName: item.fontName }
     if (res === "arXivStAmP" && /^arXiv:\d{4}\.\d{4,5}v\d+\b/.test(it.str)) (stamps ??= new Set()).add(it)
     if (visibility === 3 && !markDepth && it.str.trim()) {
-      mediumIndex = items.length
+      if (!mediumCount) firstMedium = items.length
+      lastMedium = items.length
       mediumCount++
     }
     if (visibility === 2 && it.str.trim()) {
@@ -530,12 +545,12 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     if (t[1] !== 0 && !it.watermark) it.watermark = true
   }
   const mark = faintCount ? diagonalLabel(items, firstFaint, lastFaint, faintCount)
-    : mediumCount === 1 ? diagonalLabel(items, mediumIndex, mediumIndex, 1) : undefined
+    : mediumCount ? diagonalLabel(items, firstMedium, lastMedium, mediumCount) : undefined
   if (mark) {
     const upright = turn ? [0, 0, turn.width, turn.height] : view
     if (!faintCount || mark.nearAxis) {
-      const crossing = mark.first === mark.last && diagonalPlacement(mark, items, upright, turn, true) === "crossing"
-      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: crossing ? mark.first : undefined }
+      const crossing = diagonalPlacement(mark, items, upright, turn, true) === "crossing"
+      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: crossing ? mark : undefined }
     }
     if (loneScanLabel(mark, items, upright, turn, pageNumber)) {
       return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
@@ -547,7 +562,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
       const key = JSON.stringify([view, rotate, !!turn, mark.transform, mark.width, mark.fontName, mark.str])
       if (placement === "crossing") diagonals.set(pageNumber + 1, key)
       else if (diagonals.get(pageNumber) === key) {
-        return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: mark.first }
+        return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: mark }
       }
     }
     if (placement === "crossing" || placement === "body") {
