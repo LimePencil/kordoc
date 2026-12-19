@@ -42,9 +42,12 @@ import {
 import { decodeSST } from "./sst.js"
 import { extractSheetCells, BIFF8_COLS, type RawSheet, type CellValue } from "./cell.js"
 import { decodeUtf16Le } from "./encoding.js"
-import { dateKindOfFmt, dateSerialToIso, digitFormat, type DateKind, type DigitFormat } from "../xlsx/parser.js"
+import { dateKindOfFmt, dateSerialToIso, digitFormat, percentDecimals, percentText, type DateKind, type DigitFormat, type PercentDigits } from "../xlsx/parser.js"
 import { MAX_SHEET_TEXT, MAX_SHEETS, sheetCapWarning, sheetToBlocks, type SheetTextBudget } from "../xlsx/sheet-blocks.js"
 import { sheetNotes, sheetTextObjects } from "./notes.js"
+import { sheetPictureBlocks, workbookPictures } from "./pictures.js"
+import { recordBudget } from "../ppt/record.js"
+import { linkSheetCells } from "../xlsx/sheet-links.js"
 import { locateMemoBlocks } from "../memo-notes.js"
 
 // ─── BoundSheet8 ─────────────────────────────────
@@ -98,6 +101,8 @@ interface GlobalsResult {
   dateXfs: Map<number, DateKind>
   /** XF 인덱스(ixfe) → 0 채움 숫자 서식 (xlsx digitFormat) */
   digitXfs: Map<number, DigitFormat>
+  /** XF 인덱스(ixfe) → 백분율 서식 소수 자리 (xlsxPercent 옵션일 때만 채움) */
+  percentXfs: Map<number, PercentDigits>
   /** DATE1904 레코드 — 1904 날짜 체계 */
   date1904: boolean
   /** Globals 서브스트림이 끝난 records 인덱스 */
@@ -127,7 +132,7 @@ function decodeFormatRecord(data: Buffer): { ifmt: number; code: string } | null
   return { ifmt, code }
 }
 
-function processGlobals(records: BiffRecord[]): GlobalsResult {
+function processGlobals(records: BiffRecord[], percent = false): GlobalsResult {
   const sheets: BoundSheet[] = []
   let codePage = 1200
   let encrypted = false
@@ -174,18 +179,22 @@ function processGlobals(records: BiffRecord[]): GlobalsResult {
   // XF 인덱스별 날짜·0 채움 서식 판정 (내장 + 커스텀 Format)
   const dateXfs = new Map<number, DateKind>()
   const digitXfs = new Map<number, DigitFormat>()
+  const percentXfs = new Map<number, PercentDigits>()
   for (let k = 0; k < xfFmtIds.length; k++) {
     const kind = dateKindOfFmt(xfFmtIds[k], customFormats)
     if (kind) dateXfs.set(k, kind)
     const digits = digitFormat(customFormats.get(xfFmtIds[k]) ?? "")
     if (digits) digitXfs.set(k, digits)
+    // 백분율 서식: 내장 9 "0%"·10 "0.00%"([MS-XLS] 2.4.126 Format 의 내장 서식 번호는 XLSX numFmtId 와 같다)·% 든 사용자 서식
+    const pct = percent && !kind ? percentDecimals(xfFmtIds[k], customFormats) : null
+    if (pct) percentXfs.set(k, pct)
   }
 
   // SST는 Globals 내부 어딘가 — 전체 records 검색하되 첫 EOF 이전만
   const globalsRecords = records.slice(0, i)
   const sst = decodeSST(globalsRecords)
 
-  return { sheets, sst, codePage, encrypted, dateXfs, digitXfs, date1904, endIndex: i }
+  return { sheets, sst, codePage, encrypted, dateXfs, digitXfs, percentXfs, date1904, endIndex: i }
 }
 
 // ─── 시트 BOF 인덱스 찾기 ─────────────────────────
@@ -247,6 +256,8 @@ function rawSheetToBlocks(
   const merges = sheet.merges
     .filter(m => m.c1 < BIFF8_COLS)
     .map(m => ({ r1: m.r1, c1: m.c1, r2: m.r2, c2: Math.min(m.c2, BIFF8_COLS - 1) }))
+  // 칸 하이퍼링크 → "[글](주소)" (XLSX 칸 링크와 같은 도우미)
+  if (sheet.links) linkSheetCells(rows, sheet.links)
   // 종전과 같이 병합 끝 열까지 표 폭에 넣는다 (셀 없는 병합 머리 행도 열이 산다)
   for (const m of merges) if (m.c2 > maxCol) maxCol = m.c2
   return sheetToBlocks(sheetName, rows, maxCol, merges, sheetIndex, warnings, keepAnchoredEmptyCols, textBudget)
@@ -255,19 +266,22 @@ function rawSheetToBlocks(
 // ─── 메인 ─────────────────────────────────────────
 
 export async function parseXlsDocument(buffer: ArrayBuffer, options?: ParseOptions): Promise<InternalParseResult> {
-  return parseXlsDocumentSync(buffer, options)
+  // 시트 그림은 xlsxImages 를 켰을 때만(본문 칸 밖 자료, 끄면 출력 불변)
+  return parseXlsDocumentSync(buffer, options, undefined, undefined, options?.xlsxImages === true)
 }
 
 /**
  * 동기판: HWP 문서 안 엑셀 개체(OLE)처럼 동기 파서 안에서 읽을 때.
  * tableCells 는 바깥 문서의 표 칸 예산: 주면 시트 표가 그 예산을 함께 쓴다(없으면 통합 문서마다 새 예산).
- * sheetText 는 바깥 문서의 시트 글자 예산: 주면 그 남은 양을 함께 쓴다(없으면 통합 문서마다 1,600만 자)
+ * sheetText 는 바깥 문서의 시트 글자 예산: 주면 그 남은 양을 함께 쓴다(없으면 통합 문서마다 1,600만 자).
+ * pictures 면 시트 그림을 그림 블록과 결과 images 로 낸다: 바깥 문서 안 개체로 읽을 때는 그림 이름이 바깥 문서 그림과 겹치니 끈다
  */
 export function parseXlsDocumentSync(
   buffer: ArrayBuffer | Uint8Array,
   options?: ParseOptions,
   tableCells?: TableCellBudget,
   sheetText?: SheetTextBudget,
+  pictures = false,
 ): InternalParseResult {
   const buf = buffer instanceof Uint8Array ? Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength) : Buffer.from(buffer)
 
@@ -302,7 +316,7 @@ export function parseXlsDocumentSync(
   }
 
   // 4. Globals 처리
-  const globals = processGlobals(records)
+  const globals = processGlobals(records, options?.xlsxPercent === true)
   const warnings: ParseWarning[] = []
 
   // 다른 포맷(HWP5/HWP3/HWPX)과 동일하게 throw → success:false + ENCRYPTED.
@@ -312,14 +326,17 @@ export function parseXlsDocumentSync(
   }
 
   // 날짜·0 채움 서식 셀 변환 훅: 숫자 시리얼 → ISO 문자열, 1023456789(서식 000-0000-0000) → 010-2345-6789.
-  // 0 채움을 XLSX 에만 걸어 둬, .xls 명단의 주민·전화번호가 앞 0 과 줄표 없이 나와 가리기가 놓쳤다
-  const convertNum = globals.dateXfs.size > 0 || globals.digitXfs.size > 0
+  // 0 채움을 XLSX 에만 걸어 둬, .xls 명단의 주민·전화번호가 앞 0 과 줄표 없이 나와 가리기가 놓쳤다.
+  // xlsxPercent 면 백분율 서식 칸도 화면처럼 0.25 → "25%" (XLSX 와 같은 순서: 날짜 → 백분율 → 0 채움)
+  const convertNum = globals.dateXfs.size > 0 || globals.digitXfs.size > 0 || globals.percentXfs.size > 0
     ? (n: number, ixfe: number): CellValue => {
         const kind = globals.dateXfs.get(ixfe)
         if (kind) {
           const iso = dateSerialToIso(n, globals.date1904, kind)
           if (iso) return iso
         }
+        const pct = globals.percentXfs.get(ixfe)
+        if (pct) return percentText(String(n), pct) ?? n
         return globals.digitXfs.get(ixfe)?.(String(n)) ?? n
       }
     : undefined
@@ -351,6 +368,9 @@ export function parseXlsDocumentSync(
   const textBudget: SheetTextBudget = sheetText ?? { left: MAX_SHEET_TEXT }
   textBudget.cells ??= tableCells
   const readBofs = new Map<number, string>() // 읽은 시트 BOF 레코드 순번 → 처음 읽은 시트 이름
+  // 그림: OfficeArt 레코드 걷기는 통합 문서 하나에 예산 하나. QR(qrCodes)은 images: false 여도 그림을 읽는다(바이트는 parse() 가 뗀다)
+  const drawingBudget = recordBudget()
+  const store = pictures ? workbookPictures(records, globals.endIndex, options?.images !== false || options?.qrCodes === true, drawingBudget) : undefined
   for (let i = 0; i < totalSheets; i++) {
     if (pageFilter && !pageFilter.has(i + 1)) continue
     const meta = globals.sheets[i]
@@ -395,6 +415,14 @@ export function parseXlsDocumentSync(
       for (const b of blocks) allBlocks.push(b) // 표 칸 예산에 걸린 시트는 칸 글 문단 수십만 개라 펼침 인자로 넘기지 않는다
       // 글상자·도형·체크 상자 글 — 시트 표 뒤 문단으로(칸 밖에 띄운 글도 문서 내용이다)
       for (const text of sheetTextObjects(records, bofIdx)) allBlocks.push({ type: "paragraph", text, pageNumber: i + 1 })
+      // 그림 — 글상자 글 뒤에 그리는 차례대로
+      if (store) {
+        for (const b of sheetPictureBlocks(records, bofIdx, store, i + 1, warnings, drawingBudget, options?.imageAlt === true)) {
+          // 그림 설명도 시트 글자 예산에 든다(글상자 글과 같다): 넘으면 설명만 뺀다
+          if (b.alt && b.alt.length > textBudget.left) { delete b.alt; textBudget.left = 0 } else if (b.alt) textBudget.left -= b.alt.length
+          allBlocks.push(b)
+        }
+      }
       // 칸 메모 — 본문 표에는 섞지 않고 결과 memos 로(XLSX 칸 메모와 같다)
       for (const m of sheetNotes(records, bofIdx, sheet.cells)) memos.push(m) // 칸 메모 수십만 개도 펼침 인자 스택 넘침 없이
     } catch (e) {
@@ -411,12 +439,14 @@ export function parseXlsDocumentSync(
     pageCount: totalSheets,
   }
   const located = memos.length ? locateMemoBlocks(allBlocks, memos, warnings) : []
+  if (drawingBudget.exhausted) warnings.push({ message: "XLS 그리기 레코드가 상한을 넘어 뒤 그림은 읽지 않았습니다", code: "PARTIAL_PARSE" })
 
   return {
     markdown: blocksToMarkdown(allBlocks, { tableFormat: options?.tableFormat }),
     blocks: allBlocks,
     metadata,
     warnings: warnings.length > 0 ? warnings : undefined,
+    ...(store?.images.length ? { images: store.images } : {}),
     ...(located.length ? { memos: located } : {}),
   }
 }

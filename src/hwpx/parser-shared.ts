@@ -10,6 +10,8 @@ import { KordocError, unzipLimitBytes } from "../utils.js"
 import type { CellContext, IRBlock, MemoNote, ParseWarning } from "../types.js"
 // WalkCtx.styleMap 타입 참조 — 타입 전용이라 styles.ts와의 순환은 컴파일 시 소거됨
 import type { HwpxStyleMap } from "./styles.js"
+import type { HwpxChartParts } from "./chart-parts.js"
+import type { SectionPageDetect } from "./page-boundary.js"
 import type { NoteNumberFormat } from "./notes.js"
 import type { Edges } from "../table/layout-frames.js"
 import type { CellZone } from "../table/cell-zones.js"
@@ -85,6 +87,20 @@ export function readZipEntry(file: JSZip.JSZipObject, type: "text" | "uint8array
   })
 }
 
+export interface BinaryBudget {
+  total: number
+  oleBytes?: Map<string, Uint8Array>
+}
+
+export async function readBinaryEntry(file: JSZip.JSZipObject, budget: BinaryBudget): Promise<Uint8Array> {
+  const cached = budget.oleBytes?.get(file.name)
+  if (cached) return cached
+  const bytes = await readZipEntry(file, "uint8array", budget.total)
+  budget.total += bytes.byteLength
+  if (/^BinData\/[^/]+\.(ole|bin)$/i.test(file.name)) budget.oleBytes?.set(file.name, bytes)
+  return bytes
+}
+
 const UTF8_PIECE = 512 * 1024
 const utf8Pieces = new TextDecoder("utf-8", { ignoreBOM: true })
 
@@ -120,6 +136,8 @@ export interface CellCtxEx extends CellContext {
   isHeader?: boolean
   /** 칸의 보이는 변 (borderFillIDRef → header borderFill) — IR 칸의 CELL_EDGES 로 옮긴다 (v4.17.0) */
   edges?: Edges
+  /** 칸 안에서 쪽을 넘는 칸의 직접 문단마다 글·쪽(1-based) — IR 칸의 CELL_PARA_PAGES 로 옮긴다 (#373) */
+  paraPages?: Array<{ text: string; page: number; split?: true }>
   /**
    * cell.text 평탄화 조립용 임시 상태 (#52 후속) — 인라인 흐름(글자취급 표·같은 문단
    * 텍스트)이 "열려" 있어 다음 인라인 항목을 `\n`이 아니라 공백으로 이어야 하는지.
@@ -153,6 +171,12 @@ export interface TableState {
   sourceId?: string
   /** hp:cellzone: 칸 영역 테두리. 영역 둘레 변에서 영역 쪽 선이 보이면 칸 변을 덮는다(안쪽 칸 사이 변은 그대로) */
   zones?: CellZone[]
+  /** 행 사이에서 쪽을 넘는 본문 표의 행마다 쪽(1-based, #369). 칸에 쪽 표시(CELL_PAGES)를 단다 */
+  rowPages?: number[]
+  /** 칸 나눔으로 칸 글이 다음 쪽까지 이어진 행이 있으면 행마다 글이 끝나는 쪽(1-based, #373) */
+  rowEnds?: number[]
+  /** hp:tbl repeatHeader="1": 쪽별 사영에서 이어진 쪽 조각 앞에 머리 행을 다시 붙인다(#369) */
+  repeatHeader?: boolean
 }
 
 /** 섹션 간 공유 상태 — 자동번호 카운터, 머리말/꼬리말, 변경추적 */
@@ -170,16 +194,22 @@ export interface SectionShared {
   keepEmptyParagraphs?: boolean
   /** 미기입 누름틀 안내문도 마크다운에 — ParseOptions.includeFieldPlaceholders (#92) */
   includeFieldPlaceholders?: boolean
+  /** 그림 설명(개체 설명문 hp:shapeComment)을 그림 블록 alt 로 — ParseOptions.imageAlt */
+  imageAlt?: boolean
   /** 실제 페이지 경계 상태 (#66) — base: 이전 섹션까지 누적 페이지 수,
    *  allUsable: 지금까지 파싱한 전 섹션이 조판 캐시(linesegarray)를 신뢰 가능 */
-  pageState: { base: number; allUsable: boolean }
+  pageState: { base: number; allUsable: boolean; uncertainFrom?: number; cacheGapFrom?: number; unsizedFrom?: number; reflowFrom?: number }
+  /** ParseOptions.reflowPages: 조판 캐시로 쪽을 못 센 지금 구역의 쪽을 렌더러가 그린 쪽으로 세는 함수(page-reflow-fallback.ts). 끄면 없음 */
+  reflowPages?: (root: Element) => SectionPageDetect | null
   /** 목차 항목(채움 탭 + 쪽 번호 줄) 글 — 표 칸 안 목차는 틀 표 풀기가 문단을 새로 만들어 블록 표시가 사라지므로 글로도 기억한다 (#121) */
   tocTexts: Set<string>
   /** 메모(fieldBegin type=MEMO) — 문서 순서 (#180). seen 은 같은 문단을 두 번 읽을 때 겹치지 않게 */
   memos: { list: MemoNote[]; seen: WeakSet<Element> }
+  /** 차트·OLE 대체 갈래와 차트 쪽 위치를 판독한다 */
+  chartCases?: true
   /** 차트 파트(chart, chartIDRef 예: "Chart/chart1.xml")·OLE 개체(binaryItemIDRef 예: "ole1") → 차트·엑셀 개체 표 블록. 원본은 파서가
    *  섹션을 걷기 전에 읽어 두고(탐색기는 zip 에 닿지 않는다) 표는 탐색기가 개체를 만난 차례에 만든다(예산을 본문 차례대로) */
-  objectBlocks?: (chart: boolean, ref: string) => IRBlock[] | undefined
+  chartParts?: Pick<HwpxChartParts, "path" | "olePath" | "readBudgetedBlocks" | "canDraw">
   /** 차트·OLE 개체 참조(종류 + chartIDRef·binaryItemIDRef) → 처음 그 표를 낸 요소 (claimObject) */
   objFirst?: Map<string, { first: Element; warned: boolean }>
   /** 깊이 상한으로 글을 버렸다고 이미 알렸나 (warnDepthCut) */
@@ -214,8 +244,29 @@ export interface WalkCtx {
   page?: number
   /** 섹션 프리패스 결과: top-level <hp:p> → 섹션 내 0-based 페이지 */
   paraPage?: Map<Element, number>
+  /** 쪽을 걸친 본문 문단 → 차트/OLE 컨트롤별 섹션 내 0-based 페이지 */
+  splitChartPages?: Map<Element, Map<Element, number>>
+  /** 섹션 프리패스 결과: 행 사이에서 쪽을 넘는 본문 표 → 행마다 섹션 내 0-based 쪽 (#369) */
+  rowPages?: Map<Element, number[]>
+  /** 섹션 프리패스 결과: 칸 글이 다음 쪽까지 이어진 행이 있는 표 → 행마다 글이 끝나는 섹션 내 0-based 쪽 (#373) */
+  rowEnds?: Map<Element, number[]>
+  /** 섹션 프리패스 결과: 칸 안에서 쪽을 넘는 칸(hp:tc) → 직접 문단마다 글·섹션 내 0-based 쪽 (#373) */
+  cellPages?: Map<Element, Array<{ text: string; page: number; split?: true }>>
+  /** 섹션 프리패스 결과: 글자처럼 놓은 개체(표·그림·도형) 중 든 줄이 호스트 시작 쪽보다 뒤 쪽인 개체 → 섹션 내 0-based 쪽 */
+  ctrlPages?: Map<Element, number>
   /** 이전 섹션까지 누적 페이지 수 (전역 페이지 = pageBase + 섹션 내 페이지 + 1) */
   pageBase?: number
+}
+
+/** 개체 el 이 프리패스 ctrlPages 에 있으면 walk 동안 ctx.page 를 그 쪽으로 두고 끝나면 되돌린다 */
+export function atCtrlPage<T>(el: Element, ctx: WalkCtx, walk: () => T): T {
+  const cp = ctx.ctrlPages?.get(el), prev = ctx.page
+  if (cp !== undefined && ctx.pageBase !== undefined) ctx.page = ctx.pageBase + cp + 1
+  try {
+    return walk()
+  } finally {
+    ctx.page = prev
+  }
 }
 
 /** 요소 깊이 상한(MAX_XML_DEPTH)에서 안쪽을 걷지 않고 돌아갈 때, 그 안에 글이 있으면 문서마다 한 번 알린다(종전엔 말없이 버렸다) */

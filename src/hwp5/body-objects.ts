@@ -8,6 +8,7 @@ import type { CellContext, IRBlock, IRTable } from "../types.js"
 import type { Edges } from "../table/layout-frames.js"
 import type { CellZone } from "../table/cell-zones.js"
 import type { Hwp5Ctx } from "./body-state.js"
+import { pushCapped } from "../shared/warning-cap.js"
 
 // ─── 수식 ────────────────────────────────────────────
 
@@ -127,6 +128,18 @@ export function arrangeCells(rows: number, cols: number, cells: Hwp5Cell[], onFo
 }
 
 /**
+ * 개체 설명문: 개체 공통 속성(CTRL_HEADER, ctrl id 4바이트 포함) 44바이트 뒤 길이(WORD) + 글(WCHAR) — HWP 5.0 공개 문서 "개체 공통 속성".
+ * 없거나 잘렸으면 ""
+ */
+export function objectDescription(data: Buffer): string {
+  if (data.length < 46) return ""
+  const len = data.readUInt16LE(44)
+  const end = 46 + len * 2
+  if (len === 0 || end > data.length) return ""
+  return data.subarray(46, end).toString("utf16le").replace(/\0+$/, "")
+}
+
+/**
  * SHAPE_COMPONENT_PICTURE → 이미지 블록.
  * rhwp parse_picture(shape.rs)의 고정 레이아웃:
  *   borderColor(4) + borderWidth(4) + borderAttr(4) + 꼭짓점 x4/y4(32) + crop(16)
@@ -140,7 +153,7 @@ export function pictureToImageBlock(data: Buffer, ctx: Hwp5Ctx): IRBlock | null 
 
   const item = ctx.docInfo?.binData[binDataId - 1]
   if (item?.kind === "link") {
-    ctx.warnings.push({ page: ctx.page, message: `외부 연결 이미지 (binDataId ${binDataId})`, code: "SKIPPED_IMAGE" })
+    pushCapped(ctx.warnings, "HWP 그림", "외부 연결 이미지", { page: ctx.page, message: `외부 연결 이미지 (binDataId ${binDataId})`, code: "SKIPPED_IMAGE" })
     return null
   }
   // DocInfo BIN_DATA가 없으면 binDataId == storageId 관례에 폴백

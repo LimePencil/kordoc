@@ -32,11 +32,13 @@ import { hasKoPubSubst, kopubSubstituted } from "./font-env.js"
 import { RegionCollector, type RenderRegion, type RenderScene } from "./scene.js"
 import { ln, elements, findFirst, buildPara } from "./para-model.js"
 import { readSectionGeom, sniffMime, pixelLimitWarning, pruneDeepElements, splitSectionParts } from "./section-prep.js"
+import { inheritMasterParity, masterPageIds } from "../hwpx/running-stories.js"
 import { readZipEntry } from "../hwpx/parser-shared.js"
 import { decryptHwpxInPlace, isEncryptedManifest, lockedHwpxError } from "../hwpx/crypto.js"
 import { pt, ptNum, MAX_SVG_CHARS, svgDefText, imageDataUri, type Ctx, type RenderImage, type SvgDef } from "./svg-content.js"
 import { drawTable, drawPic, drawPicFrame } from "./svg-objects.js"
 import { renderSectionToPages, type RenderedSection } from "./svg-section.js"
+import type { RenderProbe } from "./page-probe.js"
 export { escapeXml } from "./svg-content.js"
 export { buildPara, measureTableHeight, tabAdvance, type Seg, type ParaChar, type ParaModel, type ExtentMemo } from "./para-model.js"
 
@@ -58,6 +60,8 @@ export interface RenderSvgOptions {
   reflowMode?: WrapMode
   /** 암호로 보호된 HWPX 의 열기 암호 */
   password?: string
+  /** 내부용: 파서 reflowPages 가 그린 쪽을 모은다(page-probe.ts) */
+  probe?: RenderProbe
 }
 
 export interface RenderSvgResult {
@@ -105,6 +109,7 @@ export interface SectionRenderInput {
   reflow: boolean
   reflowMode: WrapMode
   highlights?: string[]
+  probe?: RenderProbe
 }
 
 /**
@@ -119,6 +124,7 @@ export function renderSectionRoots(sections: SectionRoot[], input: SectionRender
     warnings: input.warnings, warned: new Set(), stats: { texts: 0, images: 0, tables: 0, shapes: 0 }, svgBudget: { left: MAX_SVG_CHARS },
     extentMemo: { cell: new WeakMap(), table: new WeakMap(), paraGeom: input.styles.paraGeom },
     regions: new RegionCollector(), parentStack: [], pageBase: 0, pageNumBase: 0, nums: new Map(),
+    ...(input.probe ? { probe: input.probe } : {}),
   }
   const rendered: RenderedSection[] = []
   let pruned = false
@@ -139,6 +145,7 @@ export function renderSectionRoots(sections: SectionRoot[], input: SectionRender
     if (k > lastIdx) break
     const geom = readSectionGeom(root)
     const { pages, pageH } = renderSectionToPages(root, geom, ctxBase, input.reflow, input.reflowMode, masterPages, hasDeletionMarkers, k === lastIdx)
+    input.probe?.placed(root, ctxBase.pageBase, pages.length)
     rendered.push({ pages, PW: geom.PW, pageH, clipId: `pgclip${index}` })
     ctxBase.pageBase += pages.length
   }
@@ -321,19 +328,12 @@ async function renderHwpxParts(src: HwpxPartReader, options?: RenderSvgOptions):
     const doc = createXmlParser().parseFromString(secXml, "text/xml")
     const whole = doc.documentElement as unknown as Element
     if (!whole) { warnings.push(`구역 ${si} XML 파싱 실패 — 생략`); continue }
+    options?.probe?.section(secFiles[si], whole)
     for (const [part, root] of splitSectionParts(whole).entries()) {
+      options?.probe?.alias(root, secFiles[si])
       const secPr = findFirst(root, "secPr")
-      const referenced = secPr ? elements(secPr).filter(el => ln(el) === "masterPage").map(el => masterPages.get(el.getAttribute("idRef") || "")).filter((el): el is Element => !!el) : []
-      // 짝·홀 쪽 바탕쪽 중 한쪽만 정의한 구역은 다른 쪽을 앞 구역에서 이어받는다(한컴 PDF: 짝수·홀수를 정의한 1구역 뒤 홀수만 정의한
-      // 2~10구역의 짝수 쪽마다 1구역 짝수 바탕쪽 머리말 — 짝수를 새로 정의한 11구역부터 바뀜). 양쪽(BOTH)을 정의하면 이어받지 않는다
-      const typeOf = (m: Element): string => m.getAttribute("type") || "BOTH"
-      const has = (t: string): boolean => referenced.some(m => typeOf(m) === t)
-      if (!has("BOTH")) for (const [t, other] of [["EVEN", "ODD"], ["ODD", "EVEN"]] as const) {
-        const prev = lastParity.get(t)
-        if (prev && !has(t) && has(other)) referenced.unshift(prev)
-      }
-      for (const m of referenced) if (typeOf(m) === "EVEN" || typeOf(m) === "ODD") lastParity.set(typeOf(m), m)
-      if (has("BOTH")) lastParity.clear()
+      const referenced = masterPageIds(secPr).map(id => masterPages.get(id)).filter((el): el is Element => !!el)
+      inheritMasterParity(referenced, lastParity)
       roots.push({ root, index: part ? secXmls.length + roots.length : si, masterPages: referenced, hasDeletionMarkers: secXml.includes("deleteBegin") || secXml.includes("deleteEnd") })
     }
   }
@@ -344,7 +344,7 @@ async function renderHwpxParts(src: HwpxPartReader, options?: RenderSvgOptions):
     }
     throw new KordocError("렌더할 구역이 없습니다 — HWPX가 손상되었을 수 있습니다")
   }
-  return renderSectionRoots(roots, { styles, images, warnings, reflow: !!options?.reflow, reflowMode: options?.reflowMode ?? "keep", highlights: options?.highlights })
+  return renderSectionRoots(roots, { styles, images, warnings, reflow: !!options?.reflow, reflowMode: options?.reflowMode ?? "keep", highlights: options?.highlights, probe: options?.probe })
 }
 
 /**

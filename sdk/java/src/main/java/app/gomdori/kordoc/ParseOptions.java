@@ -59,6 +59,8 @@ public final class ParseOptions {
         /** "visual"(기본) | "keep" */
         public Builder layoutTables(String mode) { wire.put("layoutTables", mode); return this; }
         public Builder classifyTables(boolean v) { return put("classifyTables", v); }
+        /** 표 행마다 원본 쪽 범위를 블록 표 rowPages 에 (PDF·조판 쪽 HWP·HWPX, 기본 꺼짐) */
+        public Builder rowPages(boolean v) { return put("rowPages", v); }
         public Builder tables(boolean v) { return put("tables", v); }
         public Builder plain(boolean v) { return put("plain", v); }
         public Builder scriptTags(boolean v) { return put("scriptTags", v); }
@@ -77,14 +79,18 @@ public final class ParseOptions {
             pages.forEach(arr::add);
             return this;
         }
+        /** 조판 캐시가 없어 쪽을 세지 못한 HWP·HWPX 구역을 줄을 다시 짜서 센다 (metadata.pageMode "reflow", 기본 꺼짐: 섹션 근사) */
+        public Builder reflowPages(boolean v) { return put("reflowPages", v); }
         /** false 면 이미지 바이트 추출을 생략한다 (전송 방식과 별개) */
         public Builder images(boolean v) { return put("images", v); }
         public Builder inlineImages(boolean v) { return put("inlineImages", v); }
         public Builder qrCodes(boolean v) { return put("qrCodes", v); }
         /** 그림 설명(대체 텍스트)을 그림 블록 alt 와 마크다운 그림 다음 줄로 낸다 (PPTX·DOCX, 기본 false) */
         public Builder imageAlt(boolean v) { return put("imageAlt", v); }
-        /** XLSX 백분율 서식 칸을 "25%" 꼴로 낸다 (기본 false: 원래 값 0.25) */
+        /** XLSX·XLS 백분율 서식 칸을 "25%" 꼴로 낸다 (기본 false: 원래 값 0.25) */
         public Builder xlsxPercent(boolean v) { return put("xlsxPercent", v); }
+        /** XLSX·XLS 시트 그림을 그림 블록과 images 로 낸다 (기본 false: 내지 않음) */
+        public Builder xlsxImages(boolean v) { return put("xlsxImages", v); }
         /** "xml"(기본, 저장 순서) | "position"(PPTX 도형을 슬라이드 위 자리로 위→아래·왼→오른쪽) */
         public Builder pptxOrder(String order) { wire.put("pptxOrder", order); return this; }
         /** PDF 문서당 그림 추출 개수 상한(양의 정수, 기본 200) */
@@ -93,6 +99,7 @@ public final class ParseOptions {
         public Builder maxImageBytes(long n) { wire.put("maxImageBytes", n); return this; }
         /** 차트 값은 표로, SmartArt 는 목록으로, HWP·HWPX 안 엑셀 개체는 시트 표로 (기본 false) */
         public Builder charts(boolean v) { return put("charts", v); }
+        public Builder chartImages(boolean v) { return put("chartImages", v); }
         /** "flow"(기본, 쪽 위 자리로 글 사이) | "page-end"(쪽 끝, 4.24.50 까지의 출력) — PDF 그림 블록 자리 */
         public Builder imagePlacement(String placement) { wire.put("imagePlacement", placement); return this; }
         /** 거의 한 색인 그림(빈 판·단색 띠·옅은 그러데이션)을 뺀다 — 그림 바이트를 낼 때만 */

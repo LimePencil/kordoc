@@ -11,6 +11,7 @@ import type { Transform } from "stream"
 import { decompressStream, isOutputLimitError, MAX_DECOMPRESS_SIZE } from "./record.js"
 import { CfbReadLimitError, type LenientCfbContainer } from "./cfb-lenient.js"
 import type { ExtractedImage, IRBlock, ParseWarning } from "../types.js"
+import { pushCapped } from "../shared/warning-cap.js"
 
 /** CFB FileIndex 엔트리 (cfb 모듈 호환 최소 형태) */
 export interface BinCfbEntry { name?: string; content?: Buffer | Uint8Array }
@@ -48,13 +49,13 @@ function mimeExt(mime: string): string {
 const MAX_BIN_TOTAL = 256 * 1024 * 1024
 
 /** 한 컨테이너의 BinData 해제 누적량: 상한을 넘은 항목은 풀지 않고 경고 한 번 */
-interface BinBudget { used: number; warned?: boolean; warnings?: ParseWarning[] }
+export interface BinBudget { used: number; warned?: boolean; warnings?: ParseWarning[] }
 
 /**
  * BinData 페이로드 정규화 — 항목별 압축 플래그가 문서 압축 플래그와 다를 수 있으므로
  * 매직바이트가 안 보이면 압축 해제를 시도하고, 실패하면 원본 유지. 누적 상한을 넘는 항목도 원본 그대로(그림으로 안 읽힌다)
  */
-function normalizeBinPayload(data: Buffer, budget: BinBudget, name: string): Buffer {
+export function normalizeBinPayload(data: Buffer, budget: BinBudget, name: string): Buffer {
   if (detectImageMime(data)) return data
   const left = MAX_BIN_TOTAL - budget.used
   if (left > 0) {
@@ -269,12 +270,12 @@ export function resolveImageBlocks(
     if (img === undefined) {
       const bin = binDataMap.get(storageId)
       if (!bin) {
-        warnings.push({ page: block.pageNumber, message: `BinData ${storageId} 없음`, code: "SKIPPED_IMAGE" })
+        pushCapped(warnings, "HWP 그림", "BinData 없음", { page: block.pageNumber, message: `BinData ${storageId} 없음`, code: "SKIPPED_IMAGE" })
         resolved.set(storageId, null)
       } else {
         const mime = binMime(bin)
         if (!mime) {
-          warnings.push({ page: block.pageNumber, message: `BinData ${storageId}: 알 수 없는 이미지 형식`, code: "SKIPPED_IMAGE" })
+          pushCapped(warnings, "HWP 그림", "알 수 없는 이미지 형식", { page: block.pageNumber, message: `BinData ${storageId}: 알 수 없는 이미지 형식`, code: "SKIPPED_IMAGE" })
           resolved.set(storageId, null)
         } else {
           imageIndex++
@@ -324,9 +325,8 @@ export function resolveImageBlocks(
 
 /** BinData 스토리지의 모든 파일을 FileIndex 순회로 수집 — 엔트리명은 "BIN%04X.ext" 16진.
  *  파서(이미지 추출)와 렌더 어댑터(#75 HWP5)가 공유한다. 압축 해제는 항목의 data 를 처음 읽을 때(누적 상한 안에서) */
-export function collectHwp5BinData(fileIndex: BinCfbEntry[] | undefined, readStream?: (path: string) => Buffer | null, warnings?: ParseWarning[], releaseRaw = false): Map<number, { data: Buffer; name: string }> {
+export function collectHwp5BinData(fileIndex: BinCfbEntry[] | undefined, readStream?: (path: string) => Buffer | null, warnings?: ParseWarning[], releaseRaw = false, budget: BinBudget = { used: 0, warnings }): Map<number, { data: Buffer; name: string }> {
   const binDataMap = new Map<number, { data: Buffer; name: string }>()
-  const budget: BinBudget = { used: 0, warnings }
   if (fileIndex) {
     for (const entry of fileIndex) {
       if (!entry?.name || !entry.content) continue
@@ -345,9 +345,8 @@ export function collectHwp5BinData(fileIndex: BinCfbEntry[] | undefined, readStr
 }
 
 /** Lenient CFB: BinData 엔트리 수집 — 엔트리명 "BIN%04X.ext" 16진 */
-export function collectHwp5BinDataLenient(lcfb: LenientCfbContainer, readStream = lcfb.findStream, warnings?: ParseWarning[], releaseRaw = false): Map<number, { data: Buffer; name: string }> {
+export function collectHwp5BinDataLenient(lcfb: LenientCfbContainer, readStream = lcfb.findStream, warnings?: ParseWarning[], releaseRaw = false, budget: BinBudget = { used: 0, warnings }): Map<number, { data: Buffer; name: string }> {
   const binDataMap = new Map<number, { data: Buffer; name: string }>()
-  const budget: BinBudget = { used: 0, warnings }
   const binRe = /^BIN([0-9A-Fa-f]{4,8})(?:\.|$)/
   for (const e of lcfb.entries()) {
     const match = e.name.match(binRe)
@@ -358,7 +357,7 @@ export function collectHwp5BinDataLenient(lcfb: LenientCfbContainer, readStream 
     try { raw = readStream(`/BinData/${e.name}`) ?? readStream(e.name) } catch (err) {
       // 같은 섹터를 여럿이 가리키는 컨테이너는 읽기 상한에서 멈추고 본문은 낸다. 항목 하나의 크기가 깨진 것은 그 그림만 뺀다
       const stop = err instanceof CfbReadLimitError, why = err instanceof Error ? err.message : "알 수 없는 오류"
-      warnings?.push({ message: stop ? `${e.name} 부터 BinData 를 읽지 않았습니다: ${why}` : `${e.name} 을(를) 읽지 못했습니다: ${why}`, code: "SKIPPED_IMAGE" })
+      if (warnings) pushCapped(warnings, "HWP 그림", why, { message: stop ? `${e.name} 부터 BinData 를 읽지 않았습니다: ${why}` : `${e.name} 을(를) 읽지 못했습니다: ${why}`, code: "SKIPPED_IMAGE" })
       if (stop) break
       continue
     }

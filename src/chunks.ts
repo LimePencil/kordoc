@@ -22,7 +22,7 @@
  * - 청크의 breadcrumb은 자기 자신을 제외한 상위 경로다
  */
 
-import type { IRBlock } from "./types.js"
+import type { IRBlock, RowPageRange } from "./types.js"
 import { assignTableIds, blocksToMarkdown } from "./table/builder.js"
 import { plainScripts } from "./script-tags.js"
 
@@ -45,6 +45,8 @@ export interface DocChunk {
     cells?: string[][]
     /** 합친 칸(행·열 합치기) 앵커: 합친 칸이 있는 표만. cells 의 덮인 자리는 앵커 칸이 차지한다 */
     merges?: Array<{ row: number; col: number; rowSpan: number; colSpan: number }>
+    /** 행마다 원본 쪽 범위. 표에 `IRTable.rowPages` 가 있을 때만(`ParseOptions.rowPages`, #373) */
+    rowPages?: RowPageRange[]
   }
 }
 
@@ -56,6 +58,8 @@ export interface ChunkOptions {
    * "block": IRBlock 1개 = 청크 1개
    */
   granularity?: "block" | "section"
+  /** 같은 위계라도 쪽 번호가 바뀌면 청크를 나눈다. */
+  splitByPage?: boolean
   /** 표 출력 형식 — `ParseOptions.tableFormat` 과 같다. "gfm" 이면 표 id 를 문서 전체 순번으로 붙인 뒤 청크마다 렌더한다 */
   tableFormat?: "gfm"
 }
@@ -277,6 +281,7 @@ export function blocksToChunks(blocks: IRBlock[], options?: ChunkOptions): DocCh
         }))
         if (merges.length) summary.merges = merges
       }
+      if (t.rowPages) summary.rowPages = t.rowPages
       push("table", crumb(), md, [i, i], block.pageNumber, summary)
       continue
     }
@@ -326,7 +331,7 @@ export function blocksToChunks(blocks: IRBlock[], options?: ChunkOptions): DocCh
       push("text", breadcrumb, md, [i, i], block.pageNumber)
       continue
     }
-    if (run && sameBreadcrumb(run.breadcrumb, breadcrumb)) {
+    if (run && (!options?.splitByPage || run.page === block.pageNumber) && sameBreadcrumb(run.breadcrumb, breadcrumb)) {
       run.blocks.push(block)
       run.end = i
       if (run.page === undefined) run.page = block.pageNumber

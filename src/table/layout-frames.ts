@@ -27,6 +27,24 @@ import { cellParagraphs } from "./soft-wraps.js"
 /** 쪽 넘김으로 이은 표에서 첫 쪽 뒤에 놓인 칸 → 그 쪽 번호 (PDF 쪽 넘김 잇기가 채움, #136). 표를 풀어 낸 문단과 쪽별 마크다운이
  *  칸이 놓인 쪽을 따른다. 표시가 없는 칸은 표 블록의 쪽이다 */
 export const CELL_PAGES = new WeakMap<IRCell, number>()
+/** 놓인 쪽(CELL_PAGES 값, 표시가 없으면 표 블록 쪽)이 실측이 아니라 짐작인 칸 (#373). 잇기가 행 자리를 맞추지 못했거나 짐작한 쪽을
+ *  물려받은 칸, 행 쪽을 세지 못한 HWP·HWPX 여러 쪽 표의 칸. 행별 쪽 범위(rowPages)가 근거를 "inferred" 로 낸다. 쪽 값은 바꾸지 않는다 */
+export const PAGE_GUESSES = new WeakSet<IRCell>()
+/** 칸 글이 끝나는 쪽이 놓인 쪽(CELL_PAGES)보다 뒤인 칸 → 그 쪽 (#373). HWP·HWPX 칸 나눔(CELL)으로 칸 줄이 다음 쪽까지 이어진 행.
+ *  쪽별 마크다운은 행을 첫 쪽에 두고, 행별 쪽 범위(rowPages)의 끝 쪽만 이 값이다 */
+export const CELL_END_PAGES = new WeakMap<IRCell, number>()
+/**
+ * 칸 안에서 쪽을 넘는 칸 → 직접 문단마다 글·놓인 쪽 (HWP·HWPX 칸 줄 되돌림, #373). 칸 글을 문단으로 풀 때 문단마다 그 쪽에 둔다.
+ * split: 캐시가 가른 칸 안 표 행의 칸이라 쪽별 사영이 칸 글을 문단 쪽에서 가른다(pdf/table-pages.ts paraSplits)
+ */
+export const CELL_PARA_PAGES = new WeakMap<IRCell, Array<{ text: string; page: number; split?: true }>>()
+/** 쪽 조각 표 앞에 다시 붙인 머리 행 수 (HWP·HWPX 머리 행 반복, #373). 그 행은 조각 표가 놓인 쪽에 인쇄된 되풀이 머리다 */
+export const HEADER_COPIES = new WeakMap<IRTable, number>()
+/** 쪽 넘김 잇기가 표에서 뺀 뒤 쪽의 반복 머리 행 — 쪽 번호 → 뺀 행 (PDF, #370). 쪽별 마크다운이 그 쪽 표 앞에 돌려놓는다.
+ *  틀 풀기가 표를 접어 새로 짜면 새 표로 옮긴다 */
+export const PAGE_HEADERS = new WeakMap<IRTable, Map<number, IRCell[][]>>()
+/** 틀 풀기가 이은 표를 여러 띠로 나눌 때 머리 행 가운데 글 행(문단으로 풀린 행)을 뒤 쪽 띠 조각 앞에 같은 글로 놓는다 — 표 띠 → 쪽 → 문단 */
+export const PAGE_LEADS = new WeakMap<IRTable, Map<number, IRBlock[]>>()
 /** 글·블록 없이도 내용이 있는 칸 — PDF 는 칸 그림을 칸 글과 따로 뽑아 그림 칸의 text·blocks 가 빈다. 빈 여백 행 접기가 그림 행을
  *  접지 않게 파서가 표시한다 (경찰복제 [별표] 특수복식 도면 행) */
 export const CONTENT_CELLS = new WeakSet<IRCell>()
@@ -40,15 +58,21 @@ const FRACTION_MAX_CHARS = 40
 
 interface Anchor { r: number; c: number; rs: number; cs: number; cell: IRCell }
 
-function anchorsOf(t: IRTable): Anchor[] {
+/** 칸 앵커(병합에 덮인 자리 제외, 행 우선). limit: 앞 limit 행만 본다(칸의 rs 는 표 끝까지로만 자른다) */
+function anchorsOf(t: IRTable, limit = t.rows): Anchor[] {
   const out: Anchor[] = []
-  const covered = new Set<number>()
-  for (let r = 0; r < t.rows; r++) for (let c = 0; c < t.cols; c++) {
-    if (covered.has(r * t.cols + c)) continue
+  const rows = Math.min(limit, t.rows)
+  let covered: Uint8Array | undefined
+  for (let r = 0; r < rows; r++) for (let c = 0; c < t.cols; c++) {
+    if (covered?.[r * t.cols + c]) continue
     const cell = t.cells[r]?.[c]
     if (!cell) continue
     const rs = Math.max(1, Math.min(cell.rowSpan, t.rows - r)), cs = Math.max(1, Math.min(cell.colSpan, t.cols - c))
-    for (let dr = 0; dr < rs; dr++) for (let dc = 0; dc < cs; dc++) covered.add((r + dr) * t.cols + c + dc)
+    if (rs > 1 || cs > 1) {
+      covered ??= new Uint8Array(rows * t.cols)
+      const maxDr = Math.min(rs, rows - r)
+      for (let dr = 0; dr < maxDr; dr++) for (let dc = 0; dc < cs; dc++) covered[(r + dr) * t.cols + c + dc] = 1
+    }
     out.push({ r, c, rs, cs, cell })
   }
   return out
@@ -59,6 +83,37 @@ function startsByRow(anchors: Anchor[], rows: number): Anchor[][] {
   const out: Anchor[][] = Array.from({ length: rows }, () => [])
   for (const a of anchors) out[a.r].push(a)
   return out
+}
+
+/** 행 글 열쇠 — 쪽 넘김 반복 머리 판정과 같은 기준(밑줄·취소선 표지·공백 무시), 빈 칸은 뺀다 */
+const rowKey = (row: Anchor[]): string => row.map(a => a.cell.text.replace(/<\/?u>|~~/g, "").replace(/\s+/g, "")).filter(Boolean).join("|")
+
+/** 행마다 글 열쇠 (rowKey) */
+export function rowTextKeys(t: IRTable): string[] {
+  return startsByRow(anchorsOf(t), t.rows).map(rowKey)
+}
+
+/** 글 열쇠가 keys 와 같은 연속 행 묶음의 첫 행 — end 앞에서, 묶음 밖으로 걸친 세로 병합 칸이 없는 첫 자리. 없으면 -1 */
+// 묶음과 그 위 행만 보니 end 앞 행만 푼다 (쪽마다 되풀이 머리를 찾을 때 큰 표를 통째로 풀지 않게)
+export function findRowBlock(t: IRTable, keys: string[], end = t.rows): number {
+  const n = keys.length
+  const limit = Math.min(end, t.rows)
+  if (!n || n > limit) return -1
+  const starts = startsByRow(anchorsOf(t, limit), limit)
+  const have = starts.map(rowKey)
+  for (let o = 0; o + n <= limit; o++) {
+    let matched = true
+    for (let i = 0; i < n; i++) if (have[o + i] !== keys[i]) { matched = false; break }
+    if (!matched) continue
+    let clean = true
+    for (let r = 0; r < o + n && clean; r++) {
+      for (const a of starts[r]) {
+        if (!(r + a.rs <= o || (r >= o && r + a.rs <= o + n))) { clean = false; break }
+      }
+    }
+    if (clean) return o
+  }
+  return -1
 }
 
 /** 단위 격자의 보이는 가로선 H[r][c](행 r 윗변)·세로선 V[r][c](열 c 왼변) — 맞닿은 두 칸 가운데 하나라도 그으면 보인다 */
@@ -260,6 +315,107 @@ function tocLines(cells: IRCell[]): string[] | null {
   return lines
 }
 
+const squash = (s: string): string => s.replace(/<[^>]+>|\*\*|~~|\\|\s/g, "")
+
+/**
+ * 칸 문단이 여러 쪽에 놓인 칸(CELL_PARA_PAGES): 꺼낸 글을 원문 문단과 차례로 맞춰 그 문단이 놓인 쪽을 낸다. 못 맞춘 글은 앞 문단 쪽과
+ * own(블록이 이미 가진 쪽, 안쪽 틀 표 풀기·글자처럼 놓은 중첩 표가 단 쪽) 중 뒤 쪽으로 두고, 커서도 그 쪽으로 민다
+ */
+export function paraPager(cell: IRCell, pageNumber: number | undefined): (text: string, own?: number) => number | undefined {
+  const pages = CELL_PARA_PAGES.get(cell)
+  let at = 0, page = pageNumber
+  return (text, own) => {
+    const full = squash(text)
+    const key = full.slice(0, 12)
+    let k = pages && key ? pages.findIndex((p, i) => i >= at && squash(p.text).startsWith(key)) : -1
+    // 자동번호·글머리표 접두가 붙어 앞부분이 어긋난 문단(원문 문단 글이 꼬리와 일치하거나 짧은 접두 바로 뒤에 시작)
+    if (k < 0 && pages && full.length >= 2) {
+      k = pages.findIndex((p, i) => {
+        if (i < at) return false
+        const raw = squash(p.text)
+        if (raw.length < 2) return false
+        if (full.endsWith(raw) && full.length - raw.length <= 12) return true
+        if (raw.length >= 4) {
+          const pos = full.indexOf(raw.slice(0, 12))
+          if (pos > 0 && pos <= 12) return true
+        }
+        return false
+      })
+    }
+    if (k >= 0) { page = Math.max(page ?? 0, pages![k].page); at = k + 1; return page }
+    if (own !== undefined && (page === undefined || own > page)) page = own
+    return page
+  }
+}
+
+/**
+ * 칸 문단 쪽(CELL_PARA_PAGES)이 있는 칸에서 꺼낸 블록들에 원문 문단·중첩 표·개체 쪽을 복원한다. 칸 문단 쪽이 없는 칸은 꺼낸 블록을 칸이 놓인
+ * 쪽(CELL_PAGES)보다 앞에 두지 않는다(liftCellPages 와 같은 규칙): 칸 블록은 표가 시작하는 쪽을 달고 나온다(한성숙 국무총리 경제 협·단체
+ * 간담회 보도자료 한컴 PDF 9쪽: 8쪽에서 시작한 붙임2 틀 표의 "5. 연구개발용 수소용품" 행 아래 칸 글)
+ */
+export function applyCellParaPages(cell: IRCell, blocks: IRBlock[], pageNumber: number | undefined, out: IRBlock[]): void {
+  const at = CELL_PARA_PAGES.has(cell) ? paraPager(cell, pageNumber) : undefined
+  const cp = at ? undefined : CELL_PAGES.get(cell)
+  if (cp !== undefined) liftPages(blocks, cp)
+  for (const b of blocks) {
+    // 칸 문단이 여러 쪽에 놓인 칸: 글 블록(문단·제목·목록)은 원문 문단 쪽, 표는 첫 행 칸이 놓인 쪽(CELL_PAGES)·ctrlPages, 그림 등은 현재 쪽
+    if (at && (b.type === "paragraph" || b.type === "heading" || b.type === "list") && b.text) {
+      out.push({ ...b, pageNumber: at(b.text, b.pageNumber) })
+    } else if (at && b.type === "table" && b.table) {
+      const first = (b.table.cells[0] ?? []).map(c => c && CELL_PAGES.get(c)).filter((p): p is number => p !== undefined)
+      const tp = first.length ? Math.min(...first) : b.pageNumber
+      out.push({ ...b, pageNumber: at("", tp) })
+    } else if (at) {
+      out.push({ ...b, pageNumber: at("", b.pageNumber) })
+    } else out.push(b) // 펼침 인자는 블록 약 12만 개부터 스택 넘침
+  }
+}
+
+/**
+ * 표로 남는 칸도 칸 안 글 블록(문단·제목·목록)에 놓인 쪽을 단다: 칸 문단이 여러 쪽에 놓인 칸(CELL_PARA_PAGES)의 글 블록 쪽을 원문 문단 쪽으로
+ * 고쳐 둔다(제자리). 종전엔 칸 블록이 모두 표가 시작하는 쪽이었다(rhwp issue6718 한컴 2020 PDF: 6쪽에서 시작한 틀 칸의 "* 60일 기간산정의 예외"
+ * 문단은 7쪽). 표·그림 같은 개체는 제 쪽(ctrlPages·행 쪽)을 둔다: 떠 있는 개체의 앵커 줄은 개체 아래 다음 쪽에 저장되기도 한다(rhwp issue5884
+ * 한컴 PDF: 틀 칸 끝 2×2 표는 1쪽, 앵커 줄 12941 은 2쪽). 틀 표 풀기·레이아웃 표 해체 전에 건다(그 둘은 칸 블록을 꺼낼 때 같은 쪽을 다시 낸다)
+ */
+export function stampCellParaPages(blocks: IRBlock[]): void {
+  for (const b of blocks) if (b.type === "table" && b.table) for (const row of b.table.cells) for (const cell of row ?? []) {
+    if (!cell?.blocks?.length) continue
+    stampCellParaPages(cell.blocks)
+    const at = CELL_PARA_PAGES.has(cell) ? paraPager(cell, CELL_PAGES.get(cell) ?? b.pageNumber) : undefined
+    if (at) for (const x of cell.blocks) if ((x.type === "paragraph" || x.type === "heading" || x.type === "list") && x.text) x.pageNumber = at(x.text, x.pageNumber)
+  }
+}
+
+/**
+ * 틀 표 풀기 뒤 표로 남은 칸(띠로 나눈 표 포함): 칸 블록은 그 칸이 놓인 쪽(행 쪽, CELL_PAGES)보다 앞일 수 없다. 칸 블록은 원 표가 시작한 쪽을
+ * 달고 나온다(2025 행정업무운영 편람 한컴 PDF 50쪽: 한글 맞춤법 표 셋째 행. licbyl 허용물질 별표 한컴 PDF 5쪽: 1쪽에서 시작한 193행 틀 표를 띠로
+ * 나눈 5쪽 표의 "제충국" 칸 글이 1쪽에 남았다). 칸 문단 쪽이 있으면 그 쪽이 낫다. 푼 틀 표의 문단은 applyCellParaPages 가 같은 규칙으로 올린다
+ */
+export function liftCellPages(blocks: IRBlock[], nested = false): void {
+  for (const b of blocks) if (b.type === "table" && b.table) {
+    // 칸 안 중첩 표는 첫 행 쪽이 표 블록 쪽과 같을 때만(표가 시작하는 쪽 = 첫 행 쪽). 어긋나면 그 행 쪽은 믿지 않는다
+    // (rhwp issue5884 한컴 PDF: 표 블록 1쪽인 2×2 중첩 표의 행 쪽이 [2, 2] — 첫 행 "예1)" 은 1쪽)
+    const first = (b.table.cells[0] ?? []).map(c => c && CELL_PAGES.get(c)).filter((p): p is number => p !== undefined)
+    if (nested && first.length && Math.min(...first) !== b.pageNumber) continue
+    for (const row of b.table.cells) for (const cell of row ?? []) {
+      if (!cell?.blocks?.length) continue
+      const cp = CELL_PAGES.get(cell)
+      if (cp !== undefined && !CELL_PARA_PAGES.has(cell)) liftPages(cell.blocks, cp)
+      // 칸 안 중첩 표도 제 행 쪽으로(바깥 칸 쪽을 먼저 올린 뒤). 종전엔 바깥 칸 쪽만 내려가 두 쪽에 걸친 중첩 표 뒤 행 칸 글이 앞 쪽에 남았다
+      // (rhwp issue6776 78494 reflowPages: 틀 칸 안 4행 표 셋째·넷째 행이 렌더러 37쪽인데 36쪽, 한컴 2020 PDF 37쪽)
+      liftCellPages(cell.blocks, true)
+    }
+  }
+}
+
+/** 블록(칸 안 표의 칸 블록까지) 쪽을 page 아래로 내려가지 않게 올린다 */
+function liftPages(blocks: IRBlock[], page: number): void {
+  for (const x of blocks) {
+    if (x.pageNumber !== undefined && x.pageNumber < page) x.pageNumber = page
+    if (x.table) for (const row of x.table.cells) for (const c of row ?? []) if (c?.blocks?.length) liftPages(c.blocks, page)
+  }
+}
+
 /** 글 띠 행 → 문단. 칸이 하나면 칸 안 줄마다, 여럿이면 칸 글을 공백으로 이은 한 문단(목차 행은 줄마다 "제목 쪽"). 칸 블록은 재귀로 푼다 */
 function textRow(row: Anchor[], out: IRBlock[], pageNumber: number | undefined, keepEmptyCols: boolean): void {
   const parts: string[] = []
@@ -270,7 +426,8 @@ function textRow(row: Anchor[], out: IRBlock[], pageNumber: number | undefined, 
     if (toc) {
       for (const line of toc) out.push({ type: "paragraph", text: line, pageNumber })
     } else if (parts.length === 1) {
-      for (const text of cellParagraphs(cells[0], parts[0])) out.push({ type: "paragraph", text, pageNumber })
+      const at = paraPager(cells[0], pageNumber)
+      for (const text of cellParagraphs(cells[0], parts[0])) out.push({ type: "paragraph", text, pageNumber: at(text) })
     } else {
       // 칸 글은 공백 하나로 잇고 이은 칸 글을 곁에 둔다: 마크다운 균등배분 접기가 칸 사이 공백은 지우지 않게 (JOINED_CELL_TEXTS)
       const texts = parts.map(p => p.replace(/\s*\n\s*/g, " ").trim()).filter(Boolean)
@@ -284,7 +441,7 @@ function textRow(row: Anchor[], out: IRBlock[], pageNumber: number | undefined, 
   for (const a of row) {
     if (a.cell.blocks?.length) {
       flush()
-      for (const b of unframeLayoutTables(a.cell.blocks, keepEmptyCols)) out.push(b) // 펼침 인자는 블록 약 12만 개부터 스택 넘침
+      applyCellParaPages(a.cell, unframeLayoutTables(a.cell.blocks, keepEmptyCols), pageNumber, out)
       continue
     }
     if (a.cell.text.trim()) { parts.push(a.cell.text.trim()); cells.push(a.cell) }
@@ -312,8 +469,10 @@ function unframeTable(t: IRTable, pageNumber: number | undefined, keepEmptyCols:
       if (whole.renderAsTable) t.renderAsTable = true
       return null
     }
-    return [{ type: "table", table: { ...t, rows: whole.rows, cols: whole.cols, cells: whole.cells,
-      ...(whole.renderAsTable ? { renderAsTable: true } : {}) }, pageNumber }]
+    const table: IRTable = { ...t, rows: whole.rows, cols: whole.cols, cells: whole.cells, ...(whole.renderAsTable ? { renderAsTable: true } : {}) }
+    const headers = PAGE_HEADERS.get(t)
+    if (headers) PAGE_HEADERS.set(table, headers)
+    return [{ type: "table", table, pageNumber }]
   }
   const out: IRBlock[] = []
   // 캡션은 원문 자리대로 — 표 아래 캡션(captionBelow)은 푼 글 뒤
@@ -324,16 +483,24 @@ function unframeTable(t: IRTable, pageNumber: number | undefined, keepEmptyCols:
     const marks = starts[r].map(a => CELL_PAGES.get(a.cell)).filter((p): p is number => p !== undefined)
     return marks.length ? Math.max(...marks) : pageNumber
   }
+  // 표 띠마다 원 표 행 범위, 글 행마다 풀어 낸 문단 — 뒤 쪽 반복 머리 행을 띠에 옮긴다 (bandHeaders)
+  const bandRows: Band[] = [], texts = new Map<number, IRBlock[]>()
   for (let r = 0; r < t.rows;) {
     if (ruled[r]) {
       let r1 = r
       while (r1 + 1 < t.rows && ruled[r1 + 1]) r1++
       const sub = bandTable(t, starts, V, H, r, r1, keepEmptyCols)
-      if (sub) out.push({ type: "table", table: sub, pageNumber: rowPage(r) })
+      if (sub) {
+        const block: IRBlock = { type: "table", table: sub, pageNumber: rowPage(r) }
+        bandRows.push({ block, r0: r, r1 })
+        out.push(block)
+      }
       r = r1 + 1
       continue
     }
+    const at = out.length
     textRow([...starts[r]].sort((x, y) => x.c - y.c), out, rowPage(r), keepEmptyCols)
+    texts.set(r, out.slice(at))
     r++
   }
   if (t.captionBelow) for (const b of caption) out.push(b)
@@ -343,9 +510,55 @@ function unframeTable(t: IRTable, pageNumber: number | undefined, keepEmptyCols:
   const host = t.captionBelow ? bands[bands.length - 1] : bands[0]
   if (host && caption.length) {
     host.table = { ...host.table!, ...(t.caption ? { caption: t.caption } : {}), ...(t.captionBlocks ? { captionBlocks: t.captionBlocks } : {}), ...(t.captionBelow ? { captionBelow: true } : {}) }
-    return out.filter(b => !caption.includes(b))
   }
-  return out
+  const headers = PAGE_HEADERS.get(t)
+  if (headers?.size && pageNumber !== undefined) bandHeaders(t, pageNumber, headers, ruled, rowPage, bandRows, texts)
+  return host && caption.length ? out.filter(b => !caption.includes(b)) : out
+}
+
+type Band = { block: IRBlock; r0: number; r1: number }
+
+/**
+ * 띠로 나눈 이은 표 — 쪽 넘김 잇기가 뺀 뒤 쪽 반복 머리 행을 그 쪽 첫 행이 든 표 띠에 단다(쪽별 마크다운, #370). 머리 행은 첫 쪽에서 글이
+ * 같은 행 묶음을 문서와 같은 모양으로 쓴다: 표 띠에 든 행은 그 띠의 행(PAGE_HEADERS — 다른 띠면 두 띠와 원 표의 열 수가 같을 때만, 접힌
+ * 열이 없어야 칸 자리가 같다), 글 행은 풀어 낸 문단(PAGE_LEADS). 글 행이 표 행 뒤에 오거나, 표 행이 두 띠에 걸치거나, 그 쪽이 글 행으로
+ * 시작하면(머리 행을 붙일 표 조각이 없다) 달지 않는다
+ */
+function bandHeaders(t: IRTable, pageNumber: number, headers: Map<number, IRCell[][]>, ruled: boolean[], rowPage: (r: number) => number | undefined, bands: Band[], texts: Map<number, IRBlock[]>): void {
+  let end = 0
+  while (end < t.rows && (rowPage(end) ?? pageNumber) <= pageNumber) end++
+  const bandOf = (r: number): Band | undefined => bands.find(b => b.r0 <= r && r <= b.r1)
+  for (const [page, raw] of headers) {
+    // 빈 글 행(풀어도 아무것도 안 나온 여백 행)은 없는 행으로 본다
+    const shown = (r: number): boolean => ruled[r] || !!texts.get(r)?.length
+    let first = -1
+    for (let r = end; r < t.rows && first < 0; r++) if (rowPage(r) === page && shown(r)) first = r
+    const target = first >= 0 && ruled[first] ? bandOf(first) : undefined
+    if (!target?.block.table) continue
+    const keys = rowTextKeys({ rows: raw.length, cols: raw[0]?.length ?? 0, cells: raw, hasHeader: false })
+    const o = findRowBlock(t, keys, end)
+    if (o < 0) continue
+    const rows = keys.map((_, i) => o + i).filter(shown)
+    const tableRows = rows.filter(r => ruled[r]), textRows = rows.filter(r => !ruled[r])
+    if (tableRows.length && textRows.some(r => r > tableRows[0])) continue
+    let cells: IRCell[][] | undefined
+    if (tableRows.length) {
+      const src = bandOf(tableRows[0]), st = src?.block.table, tt = target.block.table
+      if (!src || !st || tableRows.some(r => bandOf(r) !== src) || (src !== target && !(st.cols === tt.cols && tt.cols === t.cols))) continue
+      const want = tableRows.map(r => keys[r - o])
+      const k = findRowBlock(st, want)
+      if (k < 0) continue
+      cells = st.cells.slice(k, k + want.length)
+    }
+    const leads = textRows.flatMap(r => texts.get(r) ?? []).map(b => {
+      const copy: IRBlock = { ...b, pageNumber: page }
+      const joined = JOINED_CELL_TEXTS.get(b)
+      if (joined) JOINED_CELL_TEXTS.set(copy, joined)
+      return copy
+    })
+    if (cells) PAGE_HEADERS.set(target.block.table, (PAGE_HEADERS.get(target.block.table) ?? new Map()).set(page, cells))
+    if (leads.length) PAGE_LEADS.set(target.block.table, (PAGE_LEADS.get(target.block.table) ?? new Map()).set(page, leads))
+  }
 }
 
 /** 블록 목록의 보이지 않는 틀 표를 푼다 (표 띠에 남은 칸 안 블록까지). 새 배열을 돌려준다.

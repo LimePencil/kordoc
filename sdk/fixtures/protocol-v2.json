@@ -7,9 +7,9 @@
     "capabilities": ["parse", "options", "transport.images.inline", "transport.images.files", "lint.blocks"]
   },
   "options": [
-    "tableFormat", "htmlTables", "htmlCellLinks", "layoutTables", "classifyTables", "tables", "plain", "scriptTags",
+    "tableFormat", "htmlTables", "htmlCellLinks", "layoutTables", "classifyTables", "rowPages", "tables", "plain", "scriptTags",
     "removeHeaderFooter", "dedupeRunningHeaders", "keepTrailingEmptyCols", "keepEmptyParagraphs", "includeFieldPlaceholders", "memos",
-    "pages", "images", "inlineImages", "qrCodes", "imageAlt", "xlsxPercent", "pptxOrder", "charts", "imageFormat", "imagePlacement",
+    "pages", "reflowPages", "images", "inlineImages", "qrCodes", "imageAlt", "xlsxPercent", "xlsxImages", "pptxOrder", "charts", "chartImages", "imageFormat", "imagePlacement",
     "dropBlankImages", "maxImages", "maxImageBytes", "ocr", "ocrWatermark", "ocrLines", "ocrLineCandidates", "ocrChars", "pageImages", "ocrDet",
     "ocrDetLongSide", "ocrRec", "ocrRecDict", "formulaOcr", "password"
   ],

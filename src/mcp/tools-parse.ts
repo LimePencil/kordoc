@@ -41,12 +41,15 @@ export function chunkPage<T extends { text: string }>(chunks: T[], offset: numbe
     end++
   }
   if (end === from && from < chunks.length) {
-    // 한 청크가 상한보다 크다: 글을 줄여 싣는다. 칸 행렬(includeTableCells)만으로도 넘으면 칸 행렬을 빼고 cells_truncated 를 단다
+    // 한 청크가 상한보다 크다: 글을 줄여 싣는다. 칸 행렬(includeTableCells)·행별 쪽 범위(rowPages)만으로도 넘으면 그것을 빼고
+    // cells_truncated·row_pages_truncated 를 단다
     const c = chunks[from]
     const next = from + 1 < chunks.length ? from + 1 : undefined
     let one: T & Record<string, unknown> = { ...c }
-    const table = (c as { table?: { rows: number; cols: number; cells?: unknown } }).table
-    if (table?.cells && page([one], next).length - maxChars > c.text.length) one = { ...one, table: { rows: table.rows, cols: table.cols }, cells_truncated: true }
+    const table = (c as { table?: { rows: number; cols: number; cells?: unknown; rowPages?: unknown } }).table
+    if ((table?.cells || table?.rowPages) && page([one], next).length - maxChars > c.text.length) {
+      one = { ...one, table: { rows: table.rows, cols: table.cols }, ...(table.cells ? { cells_truncated: true } : {}), ...(table.rowPages ? { row_pages_truncated: true } : {}) }
+    }
     const over = page([one], next).length - maxChars
     return over > 0 ? page([{ ...one, text: c.text.slice(0, Math.max(0, c.text.length - over - 64)), text_truncated: true }], next) : page([one], next)
   }
@@ -85,7 +88,7 @@ export function registerParseTools(mcp: McpServer): void {
       include_field_placeholders: z.boolean().optional()
         .describe("미기입 누름틀 안내문도 출력 — 빈 서식 문서의 칸 용도 보존 (#92, 기본 off, CLI --include-field-placeholders 대응)"),
       charts: z.boolean().optional()
-        .describe("차트 값은 표로(\"차트: 제목 (종류)\" 캡션), SmartArt 는 목록으로, HWP·HWPX 안 엑셀 개체는 시트 표로 (HWP·HWPX·DOCX·PPTX·XLSX, 기본 off, CLI --charts 대응)"),
+        .describe("차트 값은 표로(\"차트: 제목 (종류)\" 캡션), SmartArt 는 목록으로, HWP·HWPX·PPT 안 엑셀 개체는 시트 표로 (HWP·HWPX·DOCX·PPTX·XLSX·ODT, 기본 off, CLI --charts 대응)"),
       memos: z.boolean().optional()
         .describe("메모(한글 \"메모 넣기\")를 문서 끝 \"메모\" 절로: 작성자·시각·붙은 글·메모 글 (#180, HWPX·HWP5·DOCX·XLSX·ODT, 기본 off, CLI --memos 대응). 메모가 있으면 끄더라도 머리 줄에 개수를 알린다"),
       keep_layout_tables: z.boolean().optional()
@@ -326,13 +329,15 @@ export function registerParseTools(mcp: McpServer): void {
 
   server.tool(
     "parse_pages",
-    "문서의 특정 페이지 범위만 파싱합니다. PDF와 한컴 저장본 HWP/HWPX는 실제 페이지 기준(metadata.pageMode=layout), 조판 캐시가 없는 생성 파일은 섹션 단위 근사(pageMode=section)입니다.",
+    "문서의 특정 페이지 범위만 파싱합니다. PDF와 한컴 저장본 HWP/HWPX는 실제 페이지 기준(metadata.pageMode=layout), 조판 캐시가 없는 생성 파일은 섹션 단위 근사(pageMode=section)이고, reflow_pages 를 켜면 줄을 다시 짜서 센 쪽(pageMode=reflow)입니다.",
     {
       file_path: z.string().min(1).describe("파싱할 문서 파일의 절대 경로"),
       pages: z.string().min(1).describe("페이지 범위 (예: '1-3', '1,3,5-7')"),
       ocr: z.boolean().optional().describe("이미지 글자 인식 여부. false면 모델을 내려받지 않습니다."),
+      reflow_pages: z.boolean().optional()
+        .describe("조판 캐시가 없어 섹션 근사가 되는 HWP·HWPX 구역을 렌더러로 줄을 다시 짜서 실제 쪽에 가깝게 셉니다(pageMode=reflow, 기본 off, CLI --reflow-pages 대응). 쪽 번호는 kordoc 조판 추정이라 한글에서 연 쪽과 다를 수 있습니다"),
     },
-    async ({ file_path, pages, ocr }, extra) => heavyTool(extra, async (signal) => {
+    async ({ file_path, pages, ocr, reflow_pages }, extra) => heavyTool(extra, async (signal) => {
       try {
         const resolved = safePath(file_path, PARSE_EXTENSIONS)
         const { buffer } = await readValidatedFile(file_path, MAX_FILE_SIZE, PARSE_EXTENSIONS)
@@ -346,7 +351,7 @@ export function registerParseTools(mcp: McpServer): void {
         }
 
         // filePath 전달 — 배포용 HWP의 COM fallback에 필요 (parse_document·parse_chunks와 동일)
-        const result = await parse(buffer, { pages, filePath: resolved, signal, ...(ocr !== undefined ? { ocr } : {}) })
+        const result = await parse(buffer, { pages, filePath: resolved, signal, ...(ocr !== undefined ? { ocr } : {}), ...(reflow_pages ? { reflowPages: true } : {}) })
 
         if (!result.success) {
           return {
@@ -362,6 +367,7 @@ export function registerParseTools(mcp: McpServer): void {
           `범위: ${pages}`,
           result.pageCount ? `페이지: ${result.pageCount}` : null,
           result.metadata?.pageMode === "section" ? "기준: 섹션 근사" : null,
+          result.metadata?.pageMode === "reflow" ? "기준: 줄을 다시 짜서 센 쪽(근사)" : null,
           unpaged ? "쪽 정보 없음: 범위를 적용하지 못해 문서 전체 (길면 parse_document 의 char_offset 로 나눠 읽기)" : null,
         ].filter(Boolean).join(" | ")
 
@@ -491,12 +497,16 @@ export function registerParseTools(mcp: McpServer): void {
       file_path: z.string().min(1).describe("대상 문서의 절대 경로 (HWP/HWPX/PDF/XLSX/DOCX/ODT)"),
       granularity: z.enum(["section", "block"]).default("section").describe("section=같은 breadcrumb 아래 연속 텍스트 병합(기본), block=IRBlock 1개=청크 1개"),
       include_table_cells: z.boolean().default(false).describe("표 청크에 셀 텍스트 2차원 배열(과 합친 칸 merges) 포함 여부"),
+      row_pages: z.boolean().optional()
+        .describe("표 청크에 행마다 원본 쪽 범위 rowPages({start, end, source}: measured·layout·inferred). 여러 쪽에 걸친 표의 행을 쪽과 함께 인용할 때 (#373, PDF·조판 쪽 HWP·HWPX, 기본 off, CLI --row-pages 대응). 청크 하나가 응답 상한을 넘으면 rowPages 를 빼고 row_pages_truncated 를 단다"),
+      reflow_pages: z.boolean().optional()
+        .describe("조판 캐시가 없어 섹션 근사가 되는 HWP·HWPX 구역을 렌더러로 줄을 다시 짜서 청크 pageNumber 를 실제 쪽에 가깝게 셉니다(기본 off, CLI --reflow-pages 대응)"),
       chunk_offset: z.number().int().min(0).optional().describe("이 순번(0부터) 청크부터 답합니다. 앞 응답의 next_offset 을 넣어 이어 받기"),
     },
-    async ({ file_path, granularity, include_table_cells, chunk_offset }, extra) => heavyTool(extra, async (signal) => {
+    async ({ file_path, granularity, include_table_cells, row_pages, reflow_pages, chunk_offset }, extra) => heavyTool(extra, async (signal) => {
       try {
         const { buffer, resolved } = await readValidatedFile(file_path, MAX_FILE_SIZE, PARSE_EXTENSIONS)
-        const parsed = await parse(buffer, { filePath: resolved, signal })
+        const parsed = await parse(buffer, { filePath: resolved, ...(row_pages ? { rowPages: true } : {}), ...(reflow_pages ? { reflowPages: true } : {}), signal })
         if (!parsed.success) {
           return { content: [{ type: "text", text: `파싱 실패: ${parsed.error}` }], isError: true }
         }
