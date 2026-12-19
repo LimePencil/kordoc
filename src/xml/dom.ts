@@ -193,6 +193,13 @@ const own = (s: string): string => s.length < 13 ? s : (" " + s).slice(1)
 const refIs = (s: AttrSource, a: number, b: number, name: string): boolean =>
   b & 0x80000000 ? (b & 0x7fffffff) === name.length && s.owned.startsWith(name, a) : b === name.length && s.text.startsWith(name, a)
 
+/** 기본 이름공간은 접두사가 없는 속성에 적용하지 않는다. */
+function attributeNamespace(el: XElement, name: string): string | null {
+  const colon = name.indexOf(":")
+  if (name === "xmlns" || name.startsWith("xmlns:")) return XMLNS_NS
+  return colon < 0 ? null : lookupNamespace(el, name.slice(0, colon))
+}
+
 class XElement extends XNode {
   /** 속성 [이름, 값, 이름, 값, …]. 파싱한 요소는 읽기만 하는 동안 짓지 않는다(_at): 33MB 구역(요소 55만·속성 180만)에서
    *  속성 문자열과 배열이 힙 315MB 가운데 절반을 넘었다. 고치거나 목록을 달라면 그때 짓는다 */
@@ -237,6 +244,16 @@ class XElement extends XNode {
   }
   hasAttribute(name: string): boolean { return this.getAttribute(name) !== null }
   getAttributeNS(ns: string | null, local: string): string | null {
+    // getAttribute처럼 읽기만 하면 속성 목록과 각 속성 객체를 만들지 않는다.
+    if (!this._list && this._at >= 0) {
+      const s = this.ownerDocument!._src!, ops = s.ops, n = ops[this._at]!
+      for (let k = 0, i = this._at + 1; k < n; k++, i += 4) {
+        const name = refStr(s, ops[i]!, ops[i + 1]!)
+        if (name.slice(name.indexOf(":") + 1) !== local) continue
+        if (attributeNamespace(this, name) === (ns || null)) return refStr(s, ops[i + 2]!, ops[i + 3]!)
+      }
+      return null
+    }
     for (const at of this.attributes) if (at.localName === local && at.namespaceURI === (ns || null)) return at.value
     return null
   }
@@ -254,7 +271,7 @@ class XElement extends XNode {
       const list = [] as unknown as NamedNodeMap
       for (let i = 0; i < this._a.length; i += 2) {
         const name = this._a[i]!
-        const ns = name === "xmlns" || name.startsWith("xmlns:") ? XMLNS_NS : name.includes(":") ? lookupNamespace(this, name.slice(0, name.indexOf(":"))) : null
+        const ns = attributeNamespace(this, name)
         list.push(new XAttr(name, this._a[i + 1]!, ns, this))
       }
       list.getNamedItem = (n: string) => list.find(x => x.name === n) ?? null

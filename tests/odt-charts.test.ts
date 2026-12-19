@@ -106,6 +106,19 @@ describe("ODT 차트 (charts)", () => {
     assert.deepEqual(parsed.blocks.map(b => [b.type, b.text]), [["image", "image_001.png"]])
   })
 
+  it("거꾸로 적은 직사각형 범위도 행 순서로 읽고, 표 밖 빈 값 다음에 오는 범위의 자리를 지킨다", async () => {
+    const xml = chartXml({
+      plot: `<c:axis><c:categories g:cell-range-address="local-table.$A$2:.$A$7"/></c:axis>
+        <c:series xmlns:s="${NS}chart:1.0" s:label-cell-address=".$B$1 .$C$1"
+          s:values-cell-range-address="local-table.$C$3:.$B$2 .$F$3 .$D$2"/>`,
+      rows: row("", "분기", "합계") + row("가", 10, 20, 0) + row("나", 30, 40) + row("다") + row("라") + row("마") + row("바"),
+    })
+    const parsed = await ok(await archive(frame(), { "Object 1/content.xml": xml }), { charts: true })
+    assert.deepEqual(parsed.blocks[0].table!.cells.map(r => r.map(c => c.text)), [
+      ["항목", "분기 합계"], ["가", "10"], ["나", "20"], ["다", "30"], ["라", "40"], ["마", ""], ["바", "0"],
+    ])
+  })
+
   it("계열 상한 밖 계열은 범위를 펼치지 않는다 (계열 20만 개 × 1만 점이 20억 칸을 훑지 않게)", async () => {
     // 압축하면 50KB 남짓인 개체 하나
     const series = `<c:series c:values-cell-range-address="local-table.$B$1:.$B$10000"/>`.repeat(200_000)
