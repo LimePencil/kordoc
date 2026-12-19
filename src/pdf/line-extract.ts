@@ -40,6 +40,7 @@ const HIDDEN_FILL_TOL = 0.5
 export function extractLines(
   fnArray: Uint32Array | number[],
   argsArray: unknown[][],
+  onFill?: (box: ClipRect, rgb: number, alpha: number) => void,
 ): { horizontals: LineSegment[]; verticals: LineSegment[]; clipRects: ClipRect[]; fillRects: ClipRect[]; hiddenBoxes: ClipRect[]; shortH: LineSegment[]; shortV: LineSegment[]; nonRules: Set<LineSegment> } {
   const horizontals: LineSegment[] = []
   const verticals: LineSegment[] = []
@@ -141,8 +142,10 @@ export function extractLines(
     }
     if (filled && fillAlpha === 0) filled = false
     if (filled) {
+      const start = fillRects.length
       if (pathRects.length) for (const r of pathRects) fillRects.push(r)
       else captureClipRect(currentPath, fillRects, 0.3, 0.3)
+      if (onFill) for (let i = start; i < fillRects.length; i++) onFill(fillRects[i], fillColor, fillAlpha)
     }
     // 순수 채움 사각형의 세그먼트 역할 — 같은 색으로 먼저 칠한 채움 안에 든 사각형은 경계가 보이지 않는다: Word 는 칸 배경
     // 채움 안에 문단 음영(칸 변에서 5.5pt 안쪽)·칸 여백 띠를 같은 색으로 한 번 더 칠해, 그 변이 가짜 행·열 괘선이 되어 표가

@@ -213,6 +213,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     const totalTarget = pageFilter ? pageFilter.size : effectivePageCount
 
     // 전체 문서의 폰트 크기 빈도 수집 (헤딩 감지용) — 빈도 Map으로 메모리 절약
+    /** pageImages 옵션 — 페이지 래스터 모음 */
+    const pageRasters = options?.pageImages ? new (await import("../ocr/page-images.js")).PageImageSink(options.pageImages) : null
     const fontSizeFreq = new Map<number, number>()
     const pageHeights = new Map<number, number>()
     const pageWidths = new Map<number, number>()
@@ -303,6 +305,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         pageHeights.set(i, pageH)
         pageWidths.set(i, pageW)
         const rawItems = page.items
+        // 보정 PNG에서만 원래 PDF 좌표의 작은 삽화와 채움색을 사용한다.
+        const art = pageRasters && rawItems.length && rotate % 360 === 0 && viewX1 === 0 && viewY1 === 0
+          ? pageRasters.beginArtwork(pageW, pageH) : undefined
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
         let checkedLinks: ReturnType<typeof pdfLinkAnnotations> | undefined
@@ -346,7 +351,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         if (controlSpaces) {
           const kept: PdfTextItem[] = []
           const letterSpaced = (it: PdfTextItem) => !!it.gaps || [...it.str.trim()].length === 1
-          rawExtractedLines = extractLines(rawOps.fnArray, rawOps.argsArray)
+          rawExtractedLines = extractLines(rawOps.fnArray, rawOps.argsArray, art?.fill)
           const rules = rawExtractedLines.verticals
           for (let k = 0; k < rawItems.length; k++) {
             const it = rawItems[k] as PdfTextItem & { synthetic?: boolean }
@@ -496,7 +501,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
             // 글 한 줄을 그림으로 찍은 가는 띠(0.5% 이상, 가로가 높이 6배 이상·쪽 높이 4% 이하)도 — 각주를 띠 그림으로 둔 쪽(ODL 184 "1 Evaluated
             // against …")은 줄이 쪽 면적 1~2% 띠 여럿이다. 기본 자동 OCR 은 5% 넘는 그림만 읽어 `ocr: true` 에서만 쓰인다
             const textStrip = area >= pageArea * 0.005 && r.x2 - r.x1 >= (r.y2 - r.y1) * 6 && r.y2 - r.y1 <= pageH * 0.04
-            if (area < pageArea * 0.02 && !headerLogo && !textStrip) continue // 작은 장식 이미지 무시
+            const small = area < pageArea * 0.02 && !headerLogo && !textStrip
+            // 잘게 쪼갠 그림이나 바둑판 무늬에서 조각마다 글자 전체를 다시 훑지 않는다.
+            if (small && (!art || pageImageRegions.length > 128)) continue
             const large = area >= pageArea * 0.05
             if (large) pagesWithLargeImage.add(i)
             const hasText = layer.some(it => {
@@ -507,6 +514,10 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
             if (!hasText) {
               if (large) uncovered++
               if (rotate % 360 === 0 && viewX1 === 0 && viewY1 === 0) {
+                if (small && art) {
+                  art.small.push(r)
+                  continue
+                }
                 const regions = uncoveredImageRegions.get(i) ?? []
                 regions.push(r)
                 uncoveredImageRegions.set(i, regions)
@@ -521,9 +532,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 쪽 선은 한 번만 뽑는다. 옮기거나 돌리지 않은 쪽은 opList 가 rawOps 라 위 합성 공백 정리에서 뽑은 선을 그대로 쓴다.
         // 선을 읽기만 하는 각주 구분선·합성 공백 판정이 쪽 블록 추출(선을 거르고 잇는다)보다 먼저 쓴다
         let preExtractedLines = !shifted && !turn ? rawExtractedLines : undefined
-        if (marks.length) {
-          preExtractedLines ??= extractLines(opList.fnArray, opList.argsArray)
-          noteMarks.set(i, { marks, seps: footnoteSeparators(preExtractedLines.horizontals, pageW, pageH) })
+        if (marks.length || art && visible.length) {
+          preExtractedLines ??= extractLines(opList.fnArray, opList.argsArray, art?.fill)
+          if (marks.length) noteMarks.set(i, { marks, seps: footnoteSeparators(preExtractedLines.horizontals, pageW, pageH) })
         }
         // 본문 글 밖 여백에 세로로 돌려 찍은 글(arXiv 도장)은 가로 줄 흐름에 섞이면 옆 본문 줄에 붙는다 — 따로 떼어 쪽 첫 문단으로
         const stamp = marginStamp(visible)
@@ -561,6 +572,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const vector = scanVectorGlyphs(opList.fnArray, opList.argsArray, layer)
         const quality = computePageQuality(i, pageText, vector.glyphs)
         pageQuality.push(quality)
+        if (art && !quality.needsOcr) pageRasters?.protectFigures(i, art, uncoveredImageRegions.get(i))
         // 긴 표시 문구가 이웃한 스캔의 OCR을 막지 않도록 이 쪽에 모자란 글자 수까지만 센다.
         if (mark?.text && !inferred && !pageImageRegions?.length && !vector.glyphs && (!quality.textChars || textLayerUsable(quality))) {
           const shortfall = Math.max(0, MIN_TEXT_PER_PAGE - quality.textChars)
@@ -622,15 +634,6 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     let ocrError: string | null = null
     /** ocrLines 옵션 — 내장 OCR 이 읽은 쪽별 줄 */
     const ocrLinesOut = new Map<number, OcrPageLines>()
-    /** pageImages 옵션 — 페이지 래스터 모음 */
-    const pageRasters = options?.pageImages ? new (await import("../ocr/page-images.js")).PageImageSink(options.pageImages) : null
-    // 읽을 수 있는 본문과 분리된 삽화만 보호한다. 영역 OCR 여부와 무관하게 같은 그림을 내보낸다.
-    if (pageRasters && options?.pageImages === "watermark-reduced" && uncoveredImageRegions.size) {
-      for (const { page, needsOcr } of pageQuality) {
-        const regions = uncoveredImageRegions.get(page)
-        if (regions && !needsOcr) pageRasters.protectFigures(page, regions, pageWidths.get(page)!, pageHeights.get(page)!)
-      }
-    }
     // 그림 영역 OCR — ocr: true 와 사용자 프로바이더는 후보 전부, 자동 OCR(기본값)은 큰 그림만.
     // 프로바이더는 판정이 true 와 같다고 적어 둔 계약인데 종전엔 영역을 고르지 않아 호출조차 되지 않았다(#225)
     const allRegions = options?.ocr === true || typeof options?.ocr === "function"

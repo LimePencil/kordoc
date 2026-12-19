@@ -138,7 +138,7 @@ export function imagePdf(jpeg: Buffer, w: number, h: number): Buffer {
 }
 
 /** 텍스트층 글 두 줄 + 아래쪽에 글 그림(JPEG 840×260) 한 장인 한 쪽 PDF(420×300pt) — 그림 영역만 읽는 쪽(regionsOnly) */
-export function figurePdf(jpeg: Buffer): Buffer {
+export function figurePdf(jpeg: Buffer, scale = 1): Buffer {
   const parts: Buffer[] = []
   const offsets: number[] = []
   let len = 0
@@ -150,7 +150,7 @@ export function figurePdf(jpeg: Buffer): Buffer {
     push("\nendobj\n")
   }
   // 텍스트층 글이 20자를 넘어야 low_text(쪽 전체 OCR)가 아니라 그림 영역만 읽는 쪽이 된다
-  const content = Buffer.from("BT /F1 16 Tf 30 250 Td (Native text layer line) Tj 0 -24 Td (with enough characters to count) Tj ET q 420 0 0 130 0 20 cm /Im0 Do Q", "latin1")
+  const content = Buffer.from(`BT /F1 16 Tf 30 250 Td (Native text layer line) Tj 0 -24 Td (with enough characters to count) Tj ET q ${420 * scale} 0 0 ${130 * scale} ${210 * (1 - scale)} ${20 + 120 * (1 - scale)} cm /Im0 Do Q`, "latin1")
   push("%PDF-1.4\n")
   obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
   obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")

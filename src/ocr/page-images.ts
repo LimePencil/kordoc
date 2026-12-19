@@ -10,7 +10,8 @@ import { loadWebpEncoder, type WebpEncoder } from "../image/webp.js"
 import { KordocError } from "../utils.js"
 import { validateOcrOptions } from "./options.js"
 import type { ImageRegion } from "../pdf/image-regions.js"
-import { WatermarkFilter, type FigureBounds } from "./watermark.js"
+import { PageArtwork } from "./page-artwork.js"
+import { WatermarkFilter } from "./watermark.js"
 
 /** 인코딩한 바이트 합계 상한 — 이미지 입력의 페이지 이미지(index.ts MAX_PAGE_IMAGE_BYTES)와 같은 128MB */
 const MAX_BYTES = 128 * 1024 * 1024
@@ -31,7 +32,7 @@ export interface PageRaster {
 
 export class PageImageSink {
   private readonly images: PageImage[] = []
-  private figures?: Map<number, FigureBounds[]>
+  private artwork?: Map<number, PageArtwork>
   /** 다룬 페이지 — 담은 것과 상한으로 뺀 것 (뺀 페이지를 다시 렌더링하려다 두 번 세지 않게) */
   private readonly seen = new Set<number>()
   private bytes = 0
@@ -69,17 +70,17 @@ export class PageImageSink {
     return false
   }
 
-  /** 전체 스캔과 분할 스캔을 제외하고 PDF 좌하단 기준 좌표를 래스터 좌상단 기준 비율로 바꾼다. */
-  protectFigures(page: number, regions: ImageRegion[], width: number, height: number): void {
-    let area = 0
-    for (const r of regions) {
-      area += (r.x2 - r.x1) * (r.y2 - r.y1)
-      if (area > width * height / 2) return
-    }
-    this.figures ??= new Map()
-    this.figures.set(page, regions.map(r => ({
-      left: r.x1 / width, right: r.x2 / width, top: 1 - r.y2 / height, bottom: 1 - r.y1 / height,
-    })))
+  /** 두 좌표계가 같은 PDF 쪽에서만 수집한다. 출력 가능한 최대 쪽 수만큼만 기억한다. */
+  beginArtwork(width: number, height: number): PageArtwork | undefined {
+    if (this.format !== "watermark-reduced" || width <= 0 || height <= 0 ||
+        (this.artwork?.size ?? 0) >= Math.floor(this.maxPixels / MIN_PAGE_PIXELS)) return
+    return new PageArtwork(width, height)
+  }
+
+  protectFigures(page: number, art: PageArtwork, images: ImageRegion[] = []): void {
+    if (!art.prepare(images)) return
+    this.artwork ??= new Map()
+    this.artwork.set(page, art)
   }
 
   /** 래스터 → 페이지 이미지 (담지는 않는다) */
@@ -87,8 +88,8 @@ export class PageImageSink {
     let webp: Uint8Array | undefined, png: Uint8Array | undefined
     if (this.format === "watermark-reduced") {
       // 선택한 쪽과 처리 순서에 따라 결과가 달라지지 않도록 앞쪽의 반복 근거를 쓰지 않는다.
-      const figures = transformed ? undefined : this.figures?.get(pageNumber)
-      png = encodeEditedPng(width, height, copy => new WatermarkFilter().apply(data, width, height, "export", copy, figures))
+      const art = transformed ? undefined : this.artwork?.get(pageNumber)
+      png = encodeEditedPng(width, height, copy => new WatermarkFilter().apply(data, width, height, "export", copy, art))
     } else if (this.format === "webp") {
       if (this.webp === undefined) this.webp = await loadWebpEncoder()
       if (this.webp && width <= WEBP_MAX_DIM && height <= WEBP_MAX_DIM) webp = await this.webp(data, width, height).catch(() => undefined)

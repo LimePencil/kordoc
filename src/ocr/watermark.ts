@@ -1,3 +1,4 @@
+import type { PageArtwork } from "./page-artwork.js"
 import { doubleRing, restoreRings, type Ring } from "./watermark-rings.js"
 import { darkDiagonal } from "./watermark-gray.js"
 import { paperDiagonal } from "./watermark-paper.js"
@@ -9,9 +10,6 @@ const MAX_SHADE = 237
 const MIN_WHITE_CHANNEL = 245
 const MIN_TINT_SHARE = 0.01
 const MIN_TINT_CHROMA = 12
-
-/** 래스터의 왼쪽 위를 원점으로 한 삽화 경계. 가로·세로 각각 쪽 크기가 1이다. */
-export interface FigureBounds { left: number; top: number; right: number; bottom: number }
 
 type CopyPixels = (source: Uint8Array) => Uint8Array
 const copyPixels: CopyPixels = source => new Uint8Array(source)
@@ -26,7 +24,7 @@ export class WatermarkFilter {
   private previous?: { width: number; height: number; tones: Uint8Array }
 
   apply(data: Uint8Array, width: number, height: number, target: "builtin" | "provider" | "export" = "builtin",
-    copy: CopyPixels = copyPixels, figures?: readonly FigureBounds[]): Uint8Array {
+    copy: CopyPixels = copyPixels, art?: PageArtwork): Uint8Array {
     const builtin = target === "builtin"
     const side = Math.min(width, height)
     // OCR 보정본은 최대 48 MB. 내보내기는 PNG용 버퍼를 겸해 큰 쪽의 옅은 사선도 검사한다.
@@ -80,6 +78,7 @@ export class WatermarkFilter {
     let result: Uint8Array | undefined, keptShade = false
     let fills: [x0: number, y0: number, x1: number, y1: number, tone: number][] | undefined
     let rings: Ring[] | undefined
+    const inArtwork = art?.project(width, height, step, tones, colors, TONE_TOLERANCE)
     for (let start = 0; start < n; start++) {
       const tone = tones[start]
       if (!tone || seen[start]) continue
@@ -181,14 +180,10 @@ export class WatermarkFilter {
         keptShade = true
         continue
       }
-      // PDF 삽화 안에 머무는 획은 보존한다. 격자 한 칸의 번짐만 허용해 경계를 넘는 사선은 계속 처리한다.
-      if (figures?.some(r =>
-        left >= Math.floor(r.left * width / step) - 1 && right <= Math.ceil(r.right * width / step) &&
-        top >= Math.floor(r.top * height / step) - 1 && bottom <= Math.ceil(r.bottom * height / step))) {
+      if (inArtwork?.(left, top, right, bottom, queue, size)) {
         keptShade = true
         continue
       }
-      // 그림이나 표 바탕 속에 갇힌 성분은 비슷한 밝기의 사선이어도 보정하지 않는다.
       if (target === "export" && isolated && !touchesPaper(data, width, step, cols, tones, queue, size)) {
         keptShade = true
         continue

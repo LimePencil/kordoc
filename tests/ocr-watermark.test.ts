@@ -8,6 +8,7 @@ import { builtinOcrConfig } from "../src/ocr/pdf-ocr.js"
 import { validateOcrOptions } from "../src/ocr/options.js"
 import { rotateQuarter } from "../src/ocr/deskew.js"
 import { WatermarkFilter } from "../src/ocr/watermark.js"
+import { makePdf, text } from "./review65-pdf-helpers.js"
 import { figurePdf, imagePdf } from "./fixtures/sdk-docs.js"
 
 const side = 600
@@ -84,14 +85,14 @@ describe("pageImages: watermark-reduced", () => {
     }
   })
 
-  it("본문과 분리된 삽화 안의 획은 영역 OCR을 켜도 보존한다", async t => {
+  for (const scale of [1, 0.2]) it(`본문과 분리된 삽화 안의 획은 영역 OCR을 켜도 보존한다 (배율 ${scale})`, async t => {
     const sharp = await import("sharp").then(m => m.default).catch(() => null)
     if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")
     const diagram = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="840" height="260">
       <rect width="840" height="260" fill="white"/>
-      <path d="M 120 180 L 360 60 L 520 130" stroke="#bcbcbc" stroke-width="16" fill="none"/>
+      <path d="M 120 180 L 360 60 L 520 130" stroke="#bcbcbc" stroke-width="${scale === 1 ? 16 : 48}" fill="none"/>
     </svg>`)
-    const pdf = figurePdf(await sharp(diagram).jpeg({ quality: 98 }).toBuffer())
+    const pdf = figurePdf(await sharp(diagram).jpeg({ quality: 98 }).toBuffer(), scale)
     const seen: Uint8Array[] = []
     for (const ocr of [false, async (bytes: Uint8Array) => { seen.push(bytes.slice()); return "그림" }] as const) {
       const raw = await parse(pdf, { ocr, images: false, pageImages: "png" })
@@ -100,8 +101,36 @@ describe("pageImages: watermark-reduced", () => {
       assert.ok(reduced.success && reduced.pageImages?.length === 1)
       assert.ok(Buffer.from(raw.pageImages[0].data).equals(reduced.pageImages[0].data))
     }
-    assert.equal(seen.length, 2)
-    assert.deepEqual(seen[1], seen[0])
+    // 작은 삽화는 내보낼 때만 보호한다. 영역 OCR 대상으로 늘리지 않는다.
+    assert.equal(seen.length, scale === 1 ? 2 : 0)
+    if (seen.length) assert.deepEqual(seen[1], seen[0])
+  })
+
+  it("나란히 그린 채움 사각형은 보존하고 바탕을 가로지르는 다른 색의 사선만 밝힌다", async t => {
+    const sharp = await import("sharp").then(m => m.default).catch(() => null)
+    if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")
+    const content = text(28, 347, "Address and delivery charges for each region", 11) +
+      [76, 148.9].map(x => `q 0.92 0.92 1 rg ${x} 177 72 22 re f Q\n` + text(x + 2, 182, "Period", 14)).join("") +
+      text(28, 55, "Expenses, funds and local sales", 12)
+    const band = "q 0.76 G 9 w 110 120 m 320 245 l S Q\n"
+    for (const stroke of ["", band]) {
+      const pdf = makePdf([{ w: 420, h: 390, content: content + stroke }])
+      const raw = await parse(pdf, { ocr: false, pageImages: "png" })
+      const reduced = await parse(pdf, { ocr: false, pageImages: "watermark-reduced" })
+      assert.ok(raw.success && raw.pageImages?.length === 1)
+      assert.ok(reduced.success && reduced.pageImages?.length === 1)
+      const a = raw.pageImages[0], b = reduced.pageImages[0]
+      if (!stroke) {
+        assert.ok(Buffer.from(a.data).equals(b.data))
+        continue
+      }
+      const before = await sharp(a.data).ensureAlpha().raw().toBuffer()
+      const after = await sharp(b.data).ensureAlpha().raw().toBuffer()
+      const offset = (x: number, y: number) => 4 * (Math.round((390 - y) * a.height / 390) * a.width + Math.round(x * a.width / 420))
+      const header = offset(86, 196), diagonal = offset(246, 201)
+      assert.ok(before[header] < 240 && after[header] === before[header])
+      assert.ok(before[diagonal] < 210 && after[diagonal] > 240)
+    }
   })
 
   it("삽화를 가로지르는 사선과 여러 그림으로 나뉜 스캔은 계속 보정한다", async () => {
@@ -112,9 +141,9 @@ describe("pageImages: watermark-reduced", () => {
     assert.ok(!Buffer.from(reduced).equals(plain))
     // PDF 좌하단 기준. 2쪽은 한 그림 안의 획, 3쪽은 그림을 벗어나는 획이다.
     const figure = { x1: 140, y1: 280, x2: 360, y2: 510 }
-    sink.protectFigures(2, [figure], side, side)
-    sink.protectFigures(3, [{ ...figure, x2: 270 }], side, side)
-    sink.protectFigures(4, [figure, { x1: 0, y1: 0, x2: side, y2: 280 }], side, side)
+    sink.protectFigures(2, sink.beginArtwork(side, side)!, [figure])
+    sink.protectFigures(3, sink.beginArtwork(side, side)!, [{ ...figure, x2: 270 }])
+    sink.protectFigures(4, sink.beginArtwork(side, side)!, [figure, { x1: 0, y1: 0, x2: side, y2: 280 }])
     // 회전·기울기 보정 후에는 같은 크기라도 PDF 원래 위치를 쓰지 않는다.
     assert.deepEqual((await sink.encode(2, { ...raster, transformed: true })).data, reduced)
     for (const p of [2, 3, 4, 1]) {
