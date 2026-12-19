@@ -35,6 +35,9 @@ export class WatermarkFilter {
     // 큰 쪽은 옅은 사선만 보정하므로 격자 중심부터 확인한다.
     if (large && !enoughTint(data, width, step, cols, n)) return data
     const minWhite = width * height * 0.62
+    if (target === "export" && !large && tooLittlePaper(data, width * height, minWhite)) {
+      return paperDiagonal(data, width, height, copy)
+    }
     const { tones, colors, solid, count, white, cast, paleTiles, tints } =
       sampleTiles(data, width, step, cols, n, minWhite, target === "export", large)
     if (white < minWhite && !cast) return target === "export" && !large ? paperDiagonal(data, width, height, copy) : data
@@ -374,6 +377,20 @@ function fourWhiteTiles(pixels: DataView, width: number, x: number, y: number, s
     if ((all >>> 24) !== 255 || Math.min(all & 255, (all >>> 8) & 255, (all >>> 16) & 255) < MIN_WHITE_CHANNEL) return false
   }
   return true
+}
+
+/** 흰색·옅은 종이는 세 채널 모두 음영 상한을 넘어야 한다. 첫 픽셀로 검사할 채널만
+ * 고르고 그 채널 하나에서 이미 여백이 모자란 경우에만 격자 집계를 생략한다. */
+function tooLittlePaper(data: Uint8Array, pixels: number, minWhite: number): boolean {
+  const low = Math.min(data[0], data[1], data[2])
+  if (low > MAX_SHADE) return false
+  const channel = data[0] === low ? 0 : data[1] === low ? 1 : 2
+  const limit = pixels - minWhite, end = Math.min(data.length, pixels * 4)
+  let shaded = 0
+  for (let p = channel; p < end; p += 4) {
+    if (data[p] <= MAX_SHADE && ++shaded > limit) return true
+  }
+  return false
 }
 
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */

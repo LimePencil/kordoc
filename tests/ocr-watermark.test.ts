@@ -304,6 +304,20 @@ describe("스캔 워터마크 전처리", () => {
     assert.ok(new WatermarkFilter().apply(clipped, side, side) === clipped)
   })
 
+  it("모서리나 가장자리가 어두워도 안쪽의 흰 여백이 충분하면 같은 사선을 보정한다", () => {
+    const data = sheet()
+    const clean = new WatermarkFilter().apply(data, side, side, "export")
+    assert.notEqual(clean, data)
+    for (let channel = 0; channel < 3; channel++) {
+      const framed = data.slice()
+      for (let y = 0; y < side; y++) for (const x of [0, side - 1]) framed[pos(x, y) + channel] = 160
+      const out = new WatermarkFilter().apply(framed, side, side, "export")
+      for (let y = 0; y < side; y++) {
+        assert.deepEqual(out.subarray(pos(1, y), pos(side - 1, y)), clean.subarray(pos(1, y), pos(side - 1, y)))
+      }
+    }
+  })
+
   it("원본과 어두운 획은 그대로 두고 회색·유색의 넓은 사선만 밝힌다", () => {
     for (const tint of [[196, 196, 196], [250, 155, 160], [160, 155, 250]]) {
       const data = sheet(tint)

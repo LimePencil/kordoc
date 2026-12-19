@@ -3,11 +3,11 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
   const step = Math.max(2, Math.round(Math.min(width, height) / 220), Math.ceil(Math.sqrt(width * height / 120_000)))
   const cols = Math.floor(width / step), rows = Math.floor(height / step), n = cols * rows
   const side = Math.min(cols, rows), mid = Math.floor(step / 2)
-  const offset = (i: number) => ((Math.floor(i / cols) * step + mid) * width + i % cols * step + mid) * 4
+  const offset = (x: number, y: number) => ((y * step + mid) * width + x * step + mid) * 4
   const hist = new Uint32Array(256), red = new Uint32Array(256), blue = new Uint32Array(256)
   let paper = 0
-  for (let i = 0; i < n; i++) {
-    const p = offset(i), g = data[p + 1]
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const p = offset(x, y), g = data[p + 1]
     if (data[p + 3] !== 255 || Math.min(data[p], g, data[p + 2]) < 192) continue
     red[g] += data[p]
     blue[g] += data[p + 2]
@@ -22,8 +22,8 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
   const colors = new Uint32Array(256)
   const tones = new Uint8Array(n)
   let peak = 0, color = 0, background = 0
-  for (let i = 0; i < n; i++) {
-    const p = offset(i), g = data[p + 1]
+  for (let y = 0, i = 0; y < rows; y++) for (let x = 0; x < cols; x++, i++) {
+    const p = offset(x, y), g = data[p + 1]
     const shaded = g >= paper * 0.62 && g <= paper * 0.88
     if (!neutral(p, g)) {
       if (shaded && data[p + 3] === 255 && data[p] <= r && data[p + 2] <= b) {
@@ -59,8 +59,8 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
     const db = (b - blue[peak] / colors[peak]) / (paper - peak)
     matches = (p, g) => data[p + 3] === 255 && !neutral(p, g) &&
       Math.abs(data[p] - r + dr * (paper - g)) <= 4 && Math.abs(data[p + 2] - b + db * (paper - g)) <= 4
-    for (let i = 0; i < n; i++) {
-      const p = offset(i), g = data[p + 1]
+    for (let y = 0, i = 0; y < rows; y++) for (let x = 0; x < cols; x++, i++) {
+      const p = offset(x, y), g = data[p + 1]
       if (Math.abs(g - peak) <= 5) tones[i] = matches(p, g) ? g : 0
     }
     findStrokes()
@@ -99,7 +99,7 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
       } else if (Math.abs(tones[i] - paper) <= 6) {
         if (v === 0) blank++
         gap++
-      } else if (data[offset(i) + 1] < peak / 2) ink = true
+      } else if (data[offset(x, y) + 1] < peak / 2) ink = true
     }
   }
   if (alongGaps < 5 || acrossGaps < side * 0.08 || crossings < 2) return data
@@ -108,20 +108,24 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
   const ink = (p: number) => data[p + 1] < peak - 12
   // 두 색이 경쟁한 경우 그림 가장자리의 비슷한 혼합색을 지우지 않도록 실제 획에 닿아야 한다.
   const mixed = hasGray && matches !== neutral
-  const core = (p: number) => Math.abs(data[p + 1] - peak) <= 5 && matches(p, data[p + 1])
-  let lastY = -1, lastRight = 0
+  // 단색 획에서 같은 혼합 비율을 픽셀마다 다시 계산하지 않는다.
+  const first = strokeCenters[0], sample = offset(first % cols, Math.floor(first / cols))
+  const sr = data[sample], sg = data[sample + 1], sb = data[sample + 2]
+  const same = (p: number) => data[p] === sr && data[p + 1] === sg && data[p + 2] === sb && data[p + 3] === 255
+  const core = (p: number) => same(p) || Math.abs(data[p + 1] - peak) <= 5 && matches(p, data[p + 1])
+  const bottom = new Uint32Array(width)
   for (const i of strokeCenters) {
     const cx = i % cols, cy = Math.floor(i / cols)
     if (Math.abs(dx * (cy - my) - dy * (cx - mx)) > side * 0.1) continue
     const x = cx * step + mid, y = cy * step + mid
-    // 중심을 행 순서로 모았으므로 같은 줄에서 겹친 띠는 한 번만 처리한다.
-    const left = Math.max(y === lastY ? lastRight + 1 : 1, x - radius)
-    lastY = y
-    lastRight = Math.min(width - 2, x + radius)
-    for (let j = Math.max(1, y - radius); j <= Math.min(height - 2, y + radius); j++) {
-      for (let k = left; k <= lastRight; k++) {
+    // 중심의 y가 줄지 않으므로 열마다 이미 검사한 마지막 행 아래에서 이어 간다.
+    const end = Math.min(height - 2, y + radius)
+    for (let k = Math.max(1, x - radius); k <= Math.min(width - 2, x + radius); k++) {
+      const start = Math.max(bottom[k] + 1, y - radius)
+      bottom[k] = end
+      for (let j = start; j <= end; j++) {
         const p = j * stride + k * 4, g = data[p + 1]
-        if (g < peak - 7 || g >= paper - 12 || !matches(p, g)) continue
+        if (g < peak - 7 || g >= paper - 12 || (!same(p) && !matches(p, g))) continue
         if (ink(p - 4) || ink(p + 4) || ink(p - stride) || ink(p + stride)) continue
         if (mixed && !core(p - 4) && !core(p + 4) && !core(p - stride) && !core(p + stride)) continue
         out[p] = r; out[p + 1] = paper; out[p + 2] = b
