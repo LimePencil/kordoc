@@ -374,6 +374,69 @@ describe("스캔 워터마크 전처리", () => {
     }
   })
 
+  it("보정 PNG에서 사선이 닿아도 괘선 없는 표 머리글의 채움을 남긴다", () => {
+    for (const fill of [[220, 220, 220], [198, 198, 230]]) {
+      const data = sheet([], 0)
+      for (let y = 45; y < 69; y++) for (let x = 90; x < 330; x++) {
+        data.set(x % 12 < 3 ? [32, 32, 32] : fill, pos(x, y))
+      }
+      // 표 바로 아래에서 시작하는 사선의 보정 범위가 머리글의 마지막 격자까지 닿는다.
+      for (let x = 120; x < 270; x++) for (let y = 338 - x; y < 350 - x; y++) {
+        data.set([180, 180, 180], pos(x, y))
+      }
+      const header = data.slice(pos(0, 45), pos(0, 69))
+      const out = new WatermarkFilter().apply(data, side, side, "export")
+      assert.ok(header.every((v, i) => v === out[pos(0, 45) + i]))
+      assert.equal(out[pos(200, 146)], 255)
+    }
+  })
+
+  it("사선이 표를 가로지를 때 채움과 농도가 다른 획은 표 안에서도 보정한다", () => {
+    const data = sheet([], 0)
+    for (let y = 45; y < 81; y++) for (let x = 90; x < 330; x++) {
+      data.set(x % 12 < 3 ? [32, 32, 32] : [220, 220, 220], pos(x, y))
+    }
+    for (let x = 120; x < 318; x++) for (let y = 338 - x; y < 350 - x; y++) {
+      if (data[pos(x, y)] > 32) data.set([165, 165, 165], pos(x, y))
+    }
+    const out = new WatermarkFilter().apply(data, side, side, "export")
+    assert.equal(out[pos(200, 58)], 220)
+    assert.equal(out[pos(288, 58)], 32)
+    assert.ok(out[pos(286, 58)] > 165)
+  })
+
+  it("옅은 차트 속의 긴 글자는 가는 선이 겹쳐도 표의 채움으로 보지 않는다", () => {
+    for (const vertical of [true, false]) {
+      const data = sheet([], 0)
+      for (let y = 207; y < 273; y++) for (let x = 177; x < 243; x++) {
+        data.set([210, 250, 255], pos(x, y))
+      }
+      // E 모양의 획 사이에는 글자보다 밝은 바탕과 어두운 선이 함께 보인다.
+      for (let x = 0; x < 24; x++) for (let y = 0; y < 60; y++) {
+        const stroke = x < 9 || y < 9 || y >= 51 || (y >= 24 && y < 33)
+        if (!stroke && (y < 42 || y >= 45)) continue
+        const p = pos(180 + (vertical ? x : y), 210 + (vertical ? y : x))
+        data.set(stroke ? [165, 245, 205] : [38, 38, 38], p)
+      }
+      const out = new WatermarkFilter().apply(data, side, side, "export")
+      assert.equal(out[pos(184, 214)], 255)
+      assert.equal(out[pos(180 + (vertical ? 18 : 43), 210 + (vertical ? 43 : 18))], 38)
+    }
+  })
+
+  it("그림 속에 작은 흰 점 하나가 있어도 주변 음영은 종이에 닿은 획으로 보지 않는다", () => {
+    const shade = [183, 195, 225]
+    const data = sheet(shade)
+    for (let y = 330; y < 560; y++) for (let x = 60; x < 320; x++) {
+      const stroke = x + y >= 630 && x + y < 642 && x >= 135 && x < 250
+      data.set(stroke ? shade : [91, 126, 143], pos(x, y))
+    }
+    data.set([255, 255, 255], pos(190, 436))
+    const out = new WatermarkFilter().apply(data, side, side, "export")
+    assert.ok(out[pos(200, 256)] > shade[0])
+    assert.ok(out.subarray(pos(0, 330)).every((v, i) => v === data[pos(0, 330) + i]))
+  })
+
   it("옅은 색으로 채운 차트 안의 사선은 짙은 그림 속 음영과 구별한다", () => {
     for (const bg of [[210, 250, 255], [255, 246, 210]]) {
       const data = sheet([], 0)

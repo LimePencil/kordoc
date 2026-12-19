@@ -73,6 +73,7 @@ export class WatermarkFilter {
     const seen = new Uint8Array(n), queue = new Int32Array(count)
     const histogram = new Uint32Array(256)
     let result: Uint8Array | undefined, keptShade = false
+    let fills: [x0: number, y0: number, x1: number, y1: number, tone: number][] | undefined
     for (let start = 0; start < n; start++) {
       const tone = tones[start]
       if (!tone || seen[start]) continue
@@ -161,7 +162,9 @@ export class WatermarkFilter {
         }
       }
       // 성분 면적의 네 배 안에서만 바탕을 검사해 겹치는 사선의 탐색량을 제한한다.
-      if ((target === "export" || colored) && w * h <= size * 4 && filledCell(data, width, step, left, top, w, h, tone)) {
+      if ((target === "export" || colored) && w * h <= size * 4 &&
+          filledCell(data, width, step, left, top, w, h, tone, target === "export")) {
+        if (target === "export") (fills ??= []).push([left * step, top * step, (right + 1) * step, (bottom + 1) * step, tone])
         keptShade = true
         continue
       }
@@ -199,14 +202,27 @@ export class WatermarkFilter {
         }
       }
     }
+    // 이웃 격자에서 번진 보정만 되돌린다. 채움과 농도가 다른 문구는 표 안에서도 보정한다.
+    if (result && fills) for (const [x0, y0, x1, y1, tone] of fills) {
+      for (let y = y0; y < y1; y++) {
+        let p = (y * width + x0) * 4
+        for (let x = x0; x < x1; x++, p += 4) {
+          if (Math.abs(Math.min(data[p], data[p + 1], data[p + 2]) - tone) > TONE_TOLERANCE) continue
+          result[p] = data[p]
+          result[p + 1] = data[p + 1]
+          result[p + 2] = data[p + 2]
+        }
+      }
+    }
     // 옅은 성분을 보존한 경우에도 이전에 검사하지 않던 짙은 사선을 새로 지우지 않는다.
     return result ?? (builtin || keptShade ? data : darkDiagonal(data, width, height, step, copy))
   }
 }
 
-/** 흰 쪽의 음영 경계에서 종이색 이웃이 하나라도 보이는지 확인한다. */
+/** 그림 속 음영의 경계에 밝은 종이가 닿는지 확인한다. */
 function touchesPaper(data: Uint8Array, width: number, step: number, cols: number,
   tones: Uint8Array, queue: Int32Array, size: number) {
+  const bright = (p: number) => data[p + 3] === 255 && Math.min(data[p], data[p + 1], data[p + 2]) >= 192
   const mid = Math.floor(step / 2)
   for (let k = 0; k < size; k++) {
     const i = queue[k]
@@ -220,37 +236,50 @@ function touchesPaper(data: Uint8Array, width: number, step: number, cols: numbe
         const p = ((Math.floor(j / cols) * step + mid) * width + j % cols * step + mid) * 4
         if (data[p + 3] !== 255) break
         const low = Math.min(data[p], data[p + 1], data[p + 2])
-        if (low > MAX_SHADE) return true
-        // 옅은 색 바탕은 한 채널이 흰색이고 성분보다 뚜렷하게 밝아야 한다.
-        if (low >= 192 && low > tones[i] + TONE_TOLERANCE && Math.max(data[p], data[p + 1], data[p + 2]) >= MIN_WHITE_CHANNEL) return true
+        if (low <= MAX_SHADE && (low < 192 || low <= tones[i] + TONE_TOLERANCE ||
+            Math.max(data[p], data[p + 1], data[p + 2]) < MIN_WHITE_CHANNEL)) continue
+        // 흰 점 하나 때문에 그림 속 음영을 문구로 보지 않도록 바로 옆 픽셀도 본다.
+        if (bright(p - 4) || bright(p + 4) || bright(p - width * 4) || bright(p + width * 4)) return true
       }
     }
   }
   return false
 }
 
-/** 글자로 채움이 끊긴 표 셀은 위아래의 짙은 가로선과 안쪽의 연속된 바탕으로 구별한다. */
-function filledCell(data: Uint8Array, width: number, step: number, left: number, top: number, w: number, h: number, tone: number) {
+/** 글자로 끊긴 셀은 안쪽에 빈틈이 없다. 보정 PNG에서는 괘선 없는 긴 띠의 채움도 지킨다. */
+function filledCell(data: Uint8Array, width: number, step: number, left: number, top: number,
+  w: number, h: number, tone: number, exporting: boolean) {
   const mid = Math.floor(step / 2)
   const x0 = left * step + mid, x1 = (left + w) * step - mid
   const y0 = top * step + mid, y1 = (top + h) * step - mid
-  const rowBelow = (y: number, limit: number, channel: typeof Math.max) => {
+  const ruleRow = (y: number) => {
     let p = (y * width + x0) * 4
     for (let x = x0; x < x1; x++, p += 4) {
-      if (data[p + 3] !== 255 || channel(data[p], data[p + 1], data[p + 2]) > limit) return false
+      if (data[p + 3] !== 255 || Math.max(data[p], data[p + 1], data[p + 2]) > tone - 24) return false
     }
     return true
   }
   const ruled = (y: number, dir: number) => {
     for (let i = 0; i < 2 * step; i++, y += dir) {
       if (y < 0 || y * width * 4 >= data.length) break
-      if (rowBelow(y, tone - 24, Math.max)) return true
+      if (ruleRow(y)) return true
     }
     return false
   }
-  if (!ruled(y0, -1) || !ruled(y1 - 1, 1)) return false
-  for (let y = y0; y < y1; y++) if (!rowBelow(y, MAX_SHADE, Math.min)) return false
-  return true
+  const borders = ruled(y0, -1) && ruled(y1 - 1, 1)
+  if (!borders && (!exporting || Math.max(w, h) < 2 * Math.min(w, h))) return false
+  // 괘선이 없으면 한 격자 분량의 진한 글자가 있어야 한다. 획 사이에 더 밝은 바탕이
+  // 보이는 긴 글자까지 표의 채움으로 오인하지 않도록 성분 농도와도 대조한다.
+  const limit = borders ? MAX_SHADE : Math.min(MAX_SHADE, tone + TONE_TOLERANCE)
+  let ink = 0
+  for (let y = y0; y < y1; y++) {
+    let p = (y * width + x0) * 4
+    for (let x = x0; x < x1; x++, p += 4) {
+      if (data[p + 3] !== 255 || Math.min(data[p], data[p + 1], data[p + 2]) > limit) return false
+      if (!borders && Math.max(data[p], data[p + 1], data[p + 2]) <= tone - 24) ink++
+    }
+  }
+  return borders || ink >= step * step
 }
 
 /** 중성 잉크 위에 같은 색을 덧씌운 경우 채널 차는 종이 위에서보다 크게 늘지 않는다.
