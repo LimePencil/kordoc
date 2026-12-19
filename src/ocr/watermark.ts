@@ -441,10 +441,15 @@ function tooLittlePaper(data: Uint8Array, pixels: number, minWhite: number): boo
   const channel = data[0] === low ? 0 : data[1] === low ? 1 : 2
   const limit = pixels - minWhite, end = Math.min(data.length, pixels * 4)
   let shaded = 0
-  for (let p = channel; p < end; p += 4) {
-    if (data[p] <= MAX_SHADE && ++shaded > limit) return true
+  // 채널 값이 상한 이하인 픽셀을 부호 비트로 센다. 네 픽셀마다 한 번만 한계와 비교한다.
+  let p = channel
+  for (; p + 12 < end; p += 16) {
+    shaded += ((data[p] - MAX_SHADE - 1) >>> 31) + ((data[p + 4] - MAX_SHADE - 1) >>> 31) +
+      ((data[p + 8] - MAX_SHADE - 1) >>> 31) + ((data[p + 12] - MAX_SHADE - 1) >>> 31)
+    if (shaded > limit) return true
   }
-  return false
+  for (; p < end; p += 4) if (data[p] <= MAX_SHADE) shaded++
+  return shaded > limit
 }
 
 /** 격자마다 흰 여백과 본문 잉크를 제외한 중간 밝기의 면적·균일도·채널 차를 잰다. */

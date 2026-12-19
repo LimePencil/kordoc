@@ -3,23 +3,31 @@ const MIN_PAPER_SHARE = 0.06
 type CopyPixels = (source: Uint8Array) => Uint8Array
 
 export function paperDiagonal(data: Uint8Array, width: number, height: number, copy: CopyPixels): Uint8Array {
+  if (data.byteLength < width * height * 4) return data
   const step = Math.max(2, Math.round(Math.min(width, height) / 220), Math.ceil(Math.sqrt(width * height / 120_000)))
   const cols = Math.floor(width / step), rows = Math.floor(height / step), mid = Math.floor(step / 2)
   const count = new Uint32Array(256), red = new Uint32Array(256), blue = new Uint32Array(256)
   const all = new Uint32Array(256), extraRed = new Uint32Array(256), extraBlue = new Uint32Array(256)
+  // 격자 중심의 RGBA만 모아 두 바탕색과 유색 획을 비교할 때 큰 원본을 다시 훑지 않는다.
+  // 표본은 최대 12만 개다. 알파가 255보다 작은 자리는 0으로 남긴다.
+  const source = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  const samples = new Int32Array(cols * rows)
+  const lowBits = (255 - MIN_PAPER) * 0x010101
   let plain = 0, cast = 0, extra = 0
   // 바탕 후보 두 가지의 최빈값을 한 번에 센다. 어두운 채널이 있어도 평균이 밝고 채널 차가 작아야 한다.
-  for (let y = 0; y < rows; y++) {
+  for (let y = 0, i = 0; y < rows; y++) {
     let p = ((y * step + mid) * width + mid) * 4
-    for (let x = 0; x < cols; x++, p += step * 4) {
-      if (data[p + 3] !== 255) continue
-      const r = data[p], g = data[p + 1], b = data[p + 2]
-      const low = Math.min(r, g, b)
-      if (low >= MIN_PAPER) {
+    for (let x = 0; x < cols; x++, p += step * 4, i++) {
+      const pixel = source.getInt32(p, true)
+      if ((pixel >>> 24) !== 255) continue
+      samples[i] = pixel
+      const r = pixel & 255, g = (pixel >>> 8) & 255, b = (pixel >>> 16) & 255
+      // R·G·B의 상위 두 비트가 모두 1이면 세 채널 모두 192 이상이다.
+      if ((pixel | lowBits) === -1) {
         red[g] += r; blue[g] += b
         if (++count[g] > count[plain]) plain = g
       } else {
-        if (r + g + b < 3 * MIN_PAPER || Math.max(r, g, b) - low > 255 - MIN_PAPER) continue
+        if (r + g + b < 3 * MIN_PAPER || Math.max(r, g, b) - Math.min(r, g, b) > 255 - MIN_PAPER) continue
         extra++; extraRed[g] += r; extraBlue[g] += b
       }
       if (++all[g] > all[cast]) cast = g
@@ -27,7 +35,7 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number, c
   }
   const min = rows * cols * MIN_PAPER_SHARE
   if (count[plain] >= min) {
-    const result = reduceOnPaper(data, width, height, step, copy, plain, Math.round(red[plain] / count[plain]),
+    const result = reduceOnPaper(samples, data, width, height, step, copy, plain, Math.round(red[plain] / count[plain]),
       Math.round(blue[plain] / count[plain]), false)
     if (result) return result
   }
@@ -35,45 +43,60 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number, c
   if (extra < min || all[cast] < min) return data
   const r = Math.round((red[cast] + extraRed[cast]) / all[cast])
   const b = Math.round((blue[cast] + extraBlue[cast]) / all[cast])
-  return reduceOnPaper(data, width, height, step, copy, cast, r, b, true) ?? data
+  return reduceOnPaper(samples, data, width, height, step, copy, cast, r, b, true) ?? data
+}
+
+/** 큰 픽셀 배열과 무관하게 연속된 표본에서 바탕과 획의 빈도를 센다. */
+function paperTones(samples: Int32Array, paper: number, r: number, b: number, tinted: boolean) {
+  const n = samples.length
+  const hist = new Uint32Array(256), red = new Uint32Array(256), blue = new Uint32Array(256)
+  const tolerance = (tinted ? 8 : 4) * paper
+  const colors = new Uint32Array(256)
+  const tones = new Uint8Array(n)
+  let peak = 0, color = 0, background = 0
+  const lower = Math.ceil(paper * 0.62), upper = Math.floor(paper * 0.88)
+  for (let i = 0; i < n; i++) {
+    const rgb = samples[i], sr = rgb & 255, g = (rgb >>> 8) & 255, sb = (rgb >>> 16) & 255
+    const redDiff = Math.abs(sr * paper - r * g), blueDiff = Math.abs(sb * paper - b * g)
+    // 두 오차가 모두 허용치 이하일 때만 부호 비트 둘이 1이 되어 mask가 -1이다.
+    const mask = ((redDiff - tolerance - 1) & (blueDiff - tolerance - 1)) >> 31
+    tones[i] = g & mask
+    // 이 중 바탕과의 차가 6 이하인 표본만 센다.
+    background += ((Math.abs(g - paper) - 7) & mask) >>> 31
+    if (g >= lower && g <= upper) {
+      if (mask) {
+        if (++hist[g] > hist[peak]) peak = g
+      } else if (sr <= r && sb <= b) {
+        red[g] += sr; blue[g] += sb
+        if (++colors[g] > colors[color]) color = g
+      }
+    }
+  }
+  return { tones, hist, colors, peak, color, background, red, blue, tolerance }
 }
 
 /** 바탕이 불확실할 때만 undefined를 반환한다. 문구의 근거가 모자라면 원본을 유지한다. */
-function reduceOnPaper(data: Uint8Array, width: number, height: number, step: number, copy: CopyPixels,
+function reduceOnPaper(samples: Int32Array, data: Uint8Array, width: number, height: number, step: number, copy: CopyPixels,
   paper: number, r: number, b: number, tinted: boolean): Uint8Array | undefined {
   const cols = Math.floor(width / step), rows = Math.floor(height / step), n = cols * rows
   const side = Math.min(cols, rows), mid = Math.floor(step / 2)
   const offset = (x: number, y: number) => ((y * step + mid) * width + x * step + mid) * 4
-  const hist = new Uint32Array(256), red = new Uint32Array(256), blue = new Uint32Array(256)
-  const tolerance = (tinted ? 8 : 4) * paper
+  const { tones, hist, colors, peak: gray, color, background, red, blue, tolerance } = paperTones(samples, paper, r, b, tinted)
+  let peak = gray
   const neutral = (p: number, g: number) => data[p + 3] === 255 &&
     Math.abs(data[p] * paper - r * g) <= tolerance && Math.abs(data[p + 2] * paper - b * g) <= tolerance
 
-  const colors = new Uint32Array(256)
-  const tones = new Uint8Array(n)
-  let peak = 0, color = 0, background = 0
-  for (let y = 0, i = 0; y < rows; y++) for (let x = 0; x < cols; x++, i++) {
-    const p = offset(x, y), g = data[p + 1]
-    const shaded = g >= paper * 0.62 && g <= paper * 0.88
-    if (!neutral(p, g)) {
-      if (shaded && data[p + 3] === 255 && data[p] <= r && data[p + 2] <= b) {
-        red[g] += data[p]; blue[g] += data[p + 2]
-        if (++colors[g] > colors[color]) color = g
-      }
-      continue
-    }
-    tones[i] = g
-    if (Math.abs(g - paper) <= 6) background++
-    if (shaded && ++hist[g] > hist[peak]) peak = g
-  }
   if (background < n * 0.3) return undefined
   const inStroke = (i: number) => Math.abs(tones[i] - peak) <= 5 ? 1 : 0
   const strokeCenters: number[] = []
   function findStrokes() {
     strokeCenters.length = 0
-    for (let y = 1; y < rows - 1; y++) for (let x = 1; x < cols - 1; x++) {
-      const i = y * cols + x
-      if (inStroke(i) && inStroke(i - 1) + inStroke(i + 1) + inStroke(i - cols) + inStroke(i + cols) >= 3) strokeCenters.push(i)
+    for (let i = cols + 1; i < n - cols - 1; i++) {
+      if (Math.abs(tones[i] - peak) > 5) continue
+      const x = i % cols
+      if (x > 0 && x < cols - 1 && inStroke(i - 1) + inStroke(i + 1) + inStroke(i - cols) + inStroke(i + cols) >= 3) {
+        strokeCenters.push(i)
+      }
     }
   }
 
@@ -89,9 +112,9 @@ function reduceOnPaper(data: Uint8Array, width: number, height: number, step: nu
     const db = (b - blue[peak] / colors[peak]) / (paper - peak)
     matches = (p, g) => data[p + 3] === 255 && !neutral(p, g) &&
       Math.abs(data[p] - r + dr * (paper - g)) <= 4 && Math.abs(data[p + 2] - b + db * (paper - g)) <= 4
-    for (let y = 0, i = 0; y < rows; y++) for (let x = 0; x < cols; x++, i++) {
-      const p = offset(x, y), g = data[p + 1]
-      if (Math.abs(g - peak) <= 5) tones[i] = matches(p, g) ? g : 0
+    for (let i = 0; i < n; i++) {
+      const g = (samples[i] >>> 8) & 255
+      if (Math.abs(g - peak) <= 5) tones[i] = matches(offset(i % cols, Math.floor(i / cols)), g) ? g : 0
     }
     findStrokes()
   }

@@ -349,16 +349,17 @@ describe("어두운 사선 워터마크", () => {
     }
   })
 
-  it("한 채널만 어두운 밝은 종이에서는 내보낼 그림의 굵은 문구 안쪽만 보정한다", () => {
-    function onPaper(shape: Parameters<typeof scan>[0], paper: number[]) {
-      const data = scan(shape)
-      const shade = paper.map(v => Math.round(v * 0.77))
-      for (let p = 0; p < data.length; p += 4) {
-        if (data[p] === 255) data.set(paper, p)
-        else if (data[p] === 127) data.set(shade, p)
-      }
-      return data
+  function onPaper(shape: Parameters<typeof scan>[0], paper: number[]) {
+    const data = scan(shape)
+    const shade = paper.map(v => Math.round(v * 0.77))
+    for (let p = 0; p < data.length; p += 4) {
+      if (data[p] === 255) data.set(paper, p)
+      else if (data[p] === 127) data.set(shade, p)
     }
+    return data
+  }
+
+  it("한 채널만 어두운 밝은 종이에서는 내보낼 그림의 굵은 문구 안쪽만 보정한다", () => {
     for (const paper of [[230, 210, 180], [180, 210, 230], [220, 180, 210]]) {
       const data = onPaper("letters", paper), clean = onPaper("plain", paper)
       const filter = new WatermarkFilter()
@@ -384,6 +385,24 @@ describe("어두운 사선 워터마크", () => {
       const data = onPaper("letters", paper)
       assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data)
     }
+  })
+
+  it("색지의 너비와 버퍼 시작점이 홀수여도 불투명한 사선만 보정한다", () => {
+    const w = side - 1, h = side - 3
+    const paper = [230, 210, 180]
+    const page = onPaper("letters", paper)
+    const buffer = new Uint8Array(w * h * 4 + 4).fill(37)
+    const pixels = buffer.subarray(1, -3)
+    for (let y = 0; y < h; y++) pixels.set(page.subarray(pos(0, y), pos(w, y)), y * w * 4)
+    const before = buffer.slice()
+    const reduce = (data: Uint8Array) => new WatermarkFilter().apply(data, w, h, "export")
+    const expected = reduce(pixels.slice())
+    assert.ok(expected.some((value, i) => value !== pixels[i]))
+    assert.ok(Buffer.from(expected).equals(reduce(pixels)))
+    assert.ok(Buffer.from(before).equals(buffer))
+    const shade = Math.round(paper[0] * 0.77)
+    for (let p = 0; p < pixels.length; p += 4) if (pixels[p] === shade) pixels[p + 3] = 254
+    assert.ok(reduce(pixels) === pixels)
   })
 
   it("색지의 가는 회색 선은 보존하면서 유색 사선 문구를 보정한다", () => {
