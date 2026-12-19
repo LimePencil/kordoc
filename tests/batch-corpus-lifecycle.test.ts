@@ -7,6 +7,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile 
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { batchWorkers } from "./helpers/batch-workers.js"
 import { ensureModelsIn } from "../src/pdf/formula/models.js"
 import { cleanupModelDownloadPartials, modelDownloadPartialPath } from "../src/pdf/formula/model-partials.js"
 
@@ -49,11 +50,7 @@ for (const signal of ["SIGINT", "SIGKILL"] as const) {
       const deadline = Date.now() + 12000
       let completed = 0
       while (Date.now() < deadline) {
-        try {
-          // 부모 PID 로 찾는다 — gVisor 의 /proc/<pid>/task/<pid>/children 은 이 자식들을 보여 주지 않았다(CI gvisor 잡)
-          pids = readdirSync("/proc").filter(name => /^\d+$/.test(name)).map(Number)
-            .filter(pid => { try { return Number(readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ")[1]) === child.pid && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("__convert-worker") } catch { return false } })
-        } catch { /* child starting or already exited */ }
+        pids = batchWorkers(child.pid!)
         completed = readdirSync(out).filter(name => name.endsWith(".md")).length
         if (completed > 0 && completed < files.length && pids.length === 2) break
         if (child.exitCode !== null || child.signalCode !== null) break

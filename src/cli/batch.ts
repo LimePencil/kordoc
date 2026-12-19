@@ -47,8 +47,17 @@ export async function convertParallel(files: string[], opts: OptionValues, jobs:
   let failed = false
   let stopping = false
   const stop = () => { stopping = true; for (const worker of workers) worker.kill() }
-  const onSigint = () => { stop(); process.exit(130) }
-  const onSigterm = () => { stop(); process.exit(143) }
+  const interrupt = (code: number) => {
+    if (stopping) return
+    // 부모가 먼저 끝나면 작업 프로세스의 종료 상태를 회수하지 못하는 컨테이너가 있다.
+    const closed = Array.from(workers, worker => new Promise<void>(resolve => worker.once("close", () => resolve())))
+    stop()
+    // 정지된 작업 프로세스는 SIGTERM을 처리하지 못한다.
+    setTimeout(() => { for (const worker of workers) worker.kill("SIGKILL") }, 1000).unref()
+    void Promise.all(closed).then(() => process.exit(code))
+  }
+  const onSigint = () => interrupt(130)
+  const onSigterm = () => interrupt(143)
   process.once("SIGINT", onSigint)
   process.once("SIGTERM", onSigterm)
   try {
@@ -96,6 +105,7 @@ export async function convertParallel(files: string[], opts: OptionValues, jobs:
           firstJob = false
         }
         worker.on("message", ({ ok, output, diagnostics }: Done) => {
+          if (stopping) return
           if (!ok) failed = true
           // Only the parent writes stdout, preserving each failure JSON as one unit.
           for (const text of output) process.stdout.write(text)
