@@ -320,6 +320,73 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
 
   const splitLabel = (stream: string) => stream.replace("(REVIEW) Tj", "(RE) Tj /Span BMC (VI) Tj EMC (EW) Tj")
 
+  it("본문보다 먼저 찍은 불투명한 옅은 사선은 긴 글줄 세 줄을 가르면 따로 읽는다", async () => {
+    const clean = await read(prose)
+    for (const label of [untagged("REVIEW", middle, 56, "0.84 g"),
+      untagged("REVIEW", "0.707 -0.707 0.707 0.707 225 465", 56, "0.94 0.88 0.78 rg")]) {
+      for (const mark of [label, splitLabel(label)]) {
+        const doc = await read(mark + prose)
+        assert.equal(doc.blocks[0].text, "REVIEW")
+        assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+        assert.equal(doc.pageQuality?.[0].textChars, clean.pageQuality![0].textChars + 6)
+      }
+    }
+  })
+
+  it("불투명한 사선이 나중에 그린 사각형에 완전히 가려지면 다시 꺼내지 않는다", async () => {
+    const cover = "q 1 g 0 0 612 792 re f Q\n"
+    const mark = untagged("REVIEW", middle, 56, "0.88 0.91 0.82 rg")
+    const doc = await read(mark + cover + prose)
+    assert.deepEqual(doc.blocks, (await read(cover + prose)).blocks)
+    assert.ok(!doc.markdown.includes("REVIEW"))
+  })
+
+  it("옅은 바탕 문구의 공백을 따로 그려도 낱말과 본문을 그대로 읽는다", async () => {
+    const mark = untagged("IN REVIEW", middle, 52, "0.84 g")
+    const whole = await read(mark + prose)
+    assert.equal(whole.blocks[0].text, "IN REVIEW")
+    for (const parts of ["(IN) Tj /Span BMC ( ) Tj EMC (REVIEW) Tj", "(IN ) Tj /Span BMC (REVIEW) Tj EMC"]) {
+      const split = await read(mark.replace("(IN REVIEW) Tj", parts) + prose)
+      assert.deepEqual(split.blocks, whole.blocks)
+      assert.deepEqual(split.pageQuality, whole.pageQuality)
+    }
+  })
+
+  it("문구와 본문 사이에 그린 사각형과 그림은 문구를 덮을 때만 분리를 막는다", async () => {
+    const mark = untagged("REVIEW", middle, 56, "0.84 g")
+    const image = "BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI"
+    for (const drawing of ["q 1 g 180 365 220 120 re f Q\n", `q 220 0 0 120 180 365 cm ${image} Q\n`]) {
+      const space = "BT /F1 10 Tf 25 540 Td ( ) Tj ET\n"
+      for (const stream of [mark + drawing, space + mark + drawing, mark + space + drawing]) {
+        const pale = await read(stream + prose)
+        const title = await read(stream.replace("0.84 g", "0 g") + prose)
+        assert.deepEqual(pale.blocks, title.blocks, stream)
+      }
+    }
+    const clean = await read(prose)
+    for (const header of ["q 0.7 g 0 730 612 50 re f Q\n", `q 612 0 0 50 0 730 cm ${image} Q\n`]) {
+      const above = await read(mark + header + prose)
+      assert.equal(above.blocks[0].text, "REVIEW")
+      assert.deepEqual(above.blocks.slice(1), clean.blocks)
+    }
+  })
+
+  it("옅은 대각선이라도 본문 뒤에 그린 제목·짧은 본문·숫자 줄·링크·흰 글자는 그대로 둔다", async () => {
+    const mark = untagged("REVIEW", middle, 56, "0.84 g")
+    const numbers = [430, 395, 360].map(y =>
+      `BT /F1 10 Tf 50 ${y} Td (0123456789 0123456789 0123456789 0123456789 0123456789 0123456789) Tj ET\n`).join("")
+    const dark = mark.replace("0.84 g", "0 g")
+    const twoLines = line(360) + line(395)
+    for (const [stream, plain] of [[prose + mark, prose + dark], [mark + twoLines, dark + twoLines],
+      [mark + numbers, dark + numbers], [mark.replace("0.84 g", "1 g") + prose, dark + prose],
+      [mark.replace("0.84 g", "0.4 0.9 1 rg") + prose, dark + prose],
+      [mark.replace("0.84 g", "0.99 g /Dark gs") + prose, dark + prose]]) {
+      assert.deepEqual((await read(stream, form)).blocks, (await read(plain, form)).blocks)
+    }
+    const linked = (label: string) => parsePdfDocument(buildSyntheticPdf(label + prose, "", "", linkedPage(url, "220 325 390 505")), { ocr: false })
+    assert.deepEqual((await linked(mark)).blocks, (await linked(dark)).blocks)
+  })
+
   it("같은 줄을 여러 조각으로 찍어도 사선 문구와 본문을 한 덩이로 찍었을 때처럼 읽는다", async () => {
     for (const label of [medium, untagged("REVIEW", "0.966 0.259 -0.259 0.966 195 355", 56)]) {
       for (const stream of [prose + label, label + prose]) {

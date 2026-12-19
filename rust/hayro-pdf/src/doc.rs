@@ -533,9 +533,12 @@ impl<'a> Device<'a> for Events<'_, 'a> {
         // GLYPH[13]은 보통 0, 보이지 않으면 1이다. 채우기만 하는 사선 글(0 Tr)은 알파에 따라 구분한다.
         let visibility = if m == RUN_INVISIBLE { 1.0 }
         else if fill_only && plan.first().is_some_and(|p| p.pj[1] != 0.0 && p.pj[0] != 0.0) {
-            match paint_rgba(&props.paint)[3] as u8 {
+            let [r, g, b, alpha] = paint_rgba(&props.paint);
+            match alpha as u8 {
                 1..=85 => 2.0,
                 86..=128 => 3.0,
+                // 흰 종이에 25% 이하로 검정을 덧칠한 것만큼 밝은 불투명 글자. 순백·패턴은 제외한다.
+                255 if (192.0..255.0).contains(&r.min(g).min(b)) => 4.0,
                 _ => 0.0,
             }
         } else { 0.0 };

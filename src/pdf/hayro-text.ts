@@ -5,6 +5,7 @@
  */
 
 import { normalizeUnicode } from "./ops.js"
+import { transformedRect } from "./image-regions.js"
 import { bidi } from "./bidi.js"
 import type { HayroDoc } from "./hayro.js"
 import type { PdfTextItem } from "./text-line.js"
@@ -284,10 +285,36 @@ function loneScanLabel(mark: PdfTextItem & LabelRange, items: PdfTextItem[], vie
   return true
 }
 
+/** 사선 뒤에 그린 표지 그림·배경이 글자를 가릴 수 있다. 본문을 그리기 전까지만 본다. */
+function coveredUnderlay(mark: PdfTextItem, ev: ArrayLike<number>, start: number, end: number): boolean {
+  const [a, b] = mark.transform
+  const label = transformedRect(mark.transform, 0, 0, mark.width / Math.hypot(a, b), 1)
+  for (let i = start; i < end; i += eventLength(ev, i)) {
+    const type = ev[i]
+    if (type === EV.PATH || type === EV.IMAGE) {
+      // 사각형이 아닌 경로는 보수적으로 분리를 보류한다. 그림은 원 화소 좌표에 행렬을 적용한다.
+      const image = type === EV.IMAGE
+      const j = i + (image ? 3 : 7)
+      const ctm = [ev[j], ev[j + 1], ev[j + 2], ev[j + 3], ev[j + 4], ev[j + 5]]
+      let box
+      if (image) box = transformedRect(ctm, 0, 0, ev[i + 1], ev[i + 2])
+      else if (ev[i + 13] === -1) box = transformedRect(ctm, ev[i + 14], ev[i + 15], ev[i + 16], ev[i + 17])
+      else if (ev[i + 13] === 5 && ev[i + 14] === 5) {
+        // re 한 개가 M L L L Z로 풀린 경우 (hayro-ops의 pathArgs).
+        const x = ev[i + 15], y = ev[i + 16]
+        box = transformedRect(ctm, x, y, ev[i + 18] - x, ev[i + 22] - y)
+      } else return true
+      if (box.x1 <= label.x2 && box.x2 >= label.x1 && box.y1 <= label.y2 && box.y2 >= label.y1) return true
+    }
+  }
+  return false
+}
+
 /** 긴 본문 세 줄과 사선의 교차. 글자를 따로 그린 줄은 낱말 간격 이내의 조각만 잇는다. */
-function crossesProse(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null) {
+function crossesProse(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null, underlay = false) {
   const [a, b, c, d, x, y] = turn ? turnedTransform(mark.transform, turn) : mark.transform
   const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
+  if (underlay && Math.hypot(x + endX - view[0] - view[2], y + endY - view[1] - view[3]) > 2 * mark.height) return false
   const lo = Math.min(y, endY), hi = Math.max(y, endY)
   if (Math.min(x, endX) + Math.min(0, c) < view[0] || Math.max(x, endX) + Math.max(0, c) > view[2] ||
       lo + Math.min(0, d) < view[1] || hi + Math.max(0, d) > view[3]) return false
@@ -311,8 +338,8 @@ function crossesProse(mark: PdfTextItem, items: PdfTextItem[], view: number[], t
     height = it.height
     lineHeight = Math.max(lineHeight, height)
     // 큰 문구보다 폭이 좁은 단도 본문 글꼴로 12em 이상이고 한 글자 이상 겹치면 센다.
-    const narrow = right - left < 2 * mark.height
-    if (narrow) {
+    const requireText = underlay || right - left < 2 * mark.height
+    if (requireText) {
       letters ||= /\p{L}/u.test(it.str)
       if (!letters || right - left < 12 * lineHeight) continue
     }
@@ -324,7 +351,7 @@ function crossesProse(mark: PdfTextItem, items: PdfTextItem[], view: number[], t
     const cut = x + (v - y) * a / b, shift = c - d * a / b
     const from = cut + t0 * shift, to = cut + t1 * shift
     const overlap = Math.min(right, Math.max(from, to)) - Math.max(left, Math.min(from, to))
-    if (overlap >= (narrow ? lineHeight : 0)) {
+    if (overlap >= (requireText ? lineHeight : 0)) {
       hits.add(key)
       low = Math.min(low, key); high = Math.max(high, key)
     }
@@ -410,6 +437,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   let item: Item | null = null
   let visibility = 0, frontLabel = false, firstFaint = -1, lastFaint = -1, faintCount = 0
   let firstMedium = -1, lastMedium = -1, mediumCount = 0
+  let lastUnderlay = -1, underlayCount = 0, underlayStart = 0, bodyStart = 0
   let stamps: Set<PdfTextItem> | undefined
   let tci = freshTci()
   const last = [" ", " "]; let lastPos = 0
@@ -426,6 +454,11 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
       if (!mediumCount) firstMedium = items.length
       lastMedium = items.length
       mediumCount++
+    }
+    // 공백 조각은 세지 않는다. 맨 앞부터 여기까지 다른 글이 섞였는지는 diagonalLabel에서 확인한다.
+    if (visibility === 4 && !markDepth && it.str.trim()) {
+      lastUnderlay = items.length
+      underlayCount++
     }
     if (visibility === 2 && it.str.trim()) {
       if (!faintCount) firstFaint = items.length
@@ -574,6 +607,9 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
       if (!item) {
         item = { str: [], t, fontName: font ?? "", tight: 0 }
         visibility = ev[i + 13]!
+        // 공백·쪽 밖 글리프 때문에 가림 검사가 일찍 끝나지 않게 실제 글 조각의 시작점을 쓴다.
+        if (!items.length) underlayStart = i
+        else if (underlayCount > 0 && !bodyStart && visibility !== 4) bodyStart = i
         // FONT_KEY가 쪽 안의 자원 이름을 글꼴 객체 열쇠로 바꾼 경우에만 다른 쪽과 대조한다.
         if (visibility === 2) frontLabel = !!font && !!res && font !== `hy_${res}`
         tci.fontName = item.fontName; tci.width = tci.totalWidth = 0; tci.height = Math.hypot(t[2]!, t[3]!); tci.scale = scale(); tci.fs = fs
@@ -591,6 +627,13 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   if (stamps) for (const it of stamps) {
     const t = turn ? turnedTransform(it.transform, turn) : it.transform
     if (t[1] !== 0 && !it.watermark) it.watermark = true
+  }
+  if (underlayCount > 0 && bodyStart && !faintCount && !mediumCount) {
+    const mark = diagonalLabel(items, 0, lastUnderlay, underlayCount)
+    const upright = turn ? [0, 0, turn.width, turn.height] : view
+    if (mark && !mark.nearAxis && crossesProse(mark, items, upright, turn, true) && !coveredUnderlay(mark, ev, underlayStart, bodyStart)) {
+      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfUnlinked: mark }
+    }
   }
   const mark = faintCount ? diagonalLabel(items, firstFaint, lastFaint, faintCount)
     : mediumCount ? diagonalLabel(items, firstMedium, lastMedium, mediumCount) : undefined
