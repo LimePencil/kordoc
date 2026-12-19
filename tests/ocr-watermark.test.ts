@@ -399,10 +399,12 @@ describe("스캔 워터마크 전처리", () => {
     for (let x = 120; x < 318; x++) for (let y = 338 - x; y < 350 - x; y++) {
       if (data[pos(x, y)] > 32) data.set([165, 165, 165], pos(x, y))
     }
+    // 획 가장자리에 채움과 비슷하지만 같은 농도는 아닌 픽셀이 있다.
+    data.set([210, 210, 210], pos(286, 58))
     const out = new WatermarkFilter().apply(data, side, side, "export")
     assert.equal(out[pos(200, 58)], 220)
     assert.equal(out[pos(288, 58)], 32)
-    assert.ok(out[pos(286, 58)] > 165)
+    assert.ok(out[pos(286, 58)] > 210)
   })
 
   it("옅은 차트 속의 긴 글자는 가는 선이 겹쳐도 표의 채움으로 보지 않는다", () => {

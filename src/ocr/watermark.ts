@@ -3,6 +3,7 @@ import { paperDiagonal } from "./watermark-paper.js"
 
 const PALE_TONE = 225
 const TONE_TOLERANCE = 14
+const SOLID_SPREAD = 5
 const MAX_SHADE = 237
 const MIN_WHITE_CHANNEL = 245
 const MIN_TINT_SHARE = 0.01
@@ -207,7 +208,7 @@ export class WatermarkFilter {
       for (let y = y0; y < y1; y++) {
         let p = (y * width + x0) * 4
         for (let x = x0; x < x1; x++, p += 4) {
-          if (Math.abs(Math.min(data[p], data[p + 1], data[p + 2]) - tone) > TONE_TOLERANCE) continue
+          if (Math.abs(Math.min(data[p], data[p + 1], data[p + 2]) - tone) > SOLID_SPREAD) continue
           result[p] = data[p]
           result[p + 1] = data[p + 1]
           result[p + 2] = data[p + 2]
@@ -500,7 +501,7 @@ function sampleTiles(data: Uint8Array, width: number, step: number, cols: number
           const hi = Math.max(data[p], data[p + 1], data[p + 2])
           if (hi >= 245) tints[hi === data[p] ? 0 : hi === data[p + 1] ? 1 : 2]++
         }
-        if (hits === step * step && high - low <= 5) solid[i] = 1
+        if (hits === step * step && high - low <= SOLID_SPREAD) solid[i] = 1
         count++
       }
     }
