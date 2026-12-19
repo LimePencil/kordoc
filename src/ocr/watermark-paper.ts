@@ -37,11 +37,23 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
     if (shaded && ++hist[g] > hist[peak]) peak = g
   }
   if (background < n * 0.3) return data
+  const inStroke = (i: number) => Math.abs(tones[i] - peak) <= 5 ? 1 : 0
+  const strokeCenters: number[] = []
+  function findStrokes() {
+    strokeCenters.length = 0
+    for (let y = 1; y < rows - 1; y++) for (let x = 1; x < cols - 1; x++) {
+      const i = y * cols + x
+      if (inStroke(i) && inStroke(i - 1) + inStroke(i + 1) + inStroke(i - cols) + inStroke(i + cols) >= 3) strokeCenters.push(i)
+    }
+  }
+
   let matches = neutral
-  // 회색 획이 없으면 가장 흔한 유색 음영과 바탕색 사이의 혼합색만 후보로 삼는다.
-  // 가장자리의 반투명 픽셀도 같은 비율로 세 채널이 변해야 한다.
-  if (hist[peak] < n * 0.001) {
-    if (colors[color] < n * 0.001) return data
+  const hasGray = hist[peak] >= n * 0.001
+  if (hasGray) findStrokes()
+  // 가는 회색 괘선·글자 가장자리는 같은 농도가 많아도 굵은 획이 되지 않는다.
+  // 회색 획이 모자라고 유색 음영이 더 뚜렷할 때만 바탕과의 혼합 비율을 확인한다.
+  if (strokeCenters.length < n * 0.0015) {
+    if (colors[color] < n * 0.001 || colors[color] <= hist[peak]) return data
     peak = color
     const dr = (r - red[peak] / colors[peak]) / (paper - peak)
     const db = (b - blue[peak] / colors[peak]) / (paper - peak)
@@ -51,19 +63,16 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
       const p = offset(i), g = data[p + 1]
       if (Math.abs(g - peak) <= 5) tones[i] = matches(p, g) ? g : 0
     }
+    findStrokes()
   }
 
-  const inStroke = (i: number) => Math.abs(tones[i] - peak) <= 5 ? 1 : 0
-  const strokeCenters: number[] = []
-  let sx = 0, sy = 0, xx = 0, yy = 0, xy = 0
-  for (let y = 1; y < rows - 1; y++) for (let x = 1; x < cols - 1; x++) {
-    const i = y * cols + x
-    if (!inStroke(i) || inStroke(i - 1) + inStroke(i + 1) + inStroke(i - cols) + inStroke(i + cols) < 3) continue
-    strokeCenters.push(i)
-    sx += x; sy += y; xx += x * x; yy += y * y; xy += x * y
-  }
   const count = strokeCenters.length
   if (count < n * 0.0015 || count > n * 0.05) return data
+  let sx = 0, sy = 0, xx = 0, yy = 0, xy = 0
+  for (const i of strokeCenters) {
+    const x = i % cols, y = Math.floor(i / cols)
+    sx += x; sy += y; xx += x * x; yy += y * y; xy += x * y
+  }
   const mx = sx / count, my = sy / count
   const vx = xx / count - mx * mx, vy = yy / count - my * my, cov = xy / count - mx * my
   if (Math.min(vx, vy) < (side * 0.07) ** 2 || cov * cov < 0.6 * vx * vy) return data
@@ -97,15 +106,24 @@ export function paperDiagonal(data: Uint8Array, width: number, height: number,
 
   const out = copy(data), radius = step * 2, stride = width * 4
   const ink = (p: number) => data[p + 1] < peak - 12
+  // 두 색이 경쟁한 경우 그림 가장자리의 비슷한 혼합색을 지우지 않도록 실제 획에 닿아야 한다.
+  const mixed = hasGray && matches !== neutral
+  const core = (p: number) => Math.abs(data[p + 1] - peak) <= 5 && matches(p, data[p + 1])
+  let lastY = -1, lastRight = 0
   for (const i of strokeCenters) {
     const cx = i % cols, cy = Math.floor(i / cols)
     if (Math.abs(dx * (cy - my) - dy * (cx - mx)) > side * 0.1) continue
     const x = cx * step + mid, y = cy * step + mid
+    // 중심을 행 순서로 모았으므로 같은 줄에서 겹친 띠는 한 번만 처리한다.
+    const left = Math.max(y === lastY ? lastRight + 1 : 1, x - radius)
+    lastY = y
+    lastRight = Math.min(width - 2, x + radius)
     for (let j = Math.max(1, y - radius); j <= Math.min(height - 2, y + radius); j++) {
-      for (let k = Math.max(1, x - radius); k <= Math.min(width - 2, x + radius); k++) {
+      for (let k = left; k <= lastRight; k++) {
         const p = j * stride + k * 4, g = data[p + 1]
         if (g < peak - 7 || g >= paper - 12 || !matches(p, g)) continue
         if (ink(p - 4) || ink(p + 4) || ink(p - stride) || ink(p + stride)) continue
+        if (mixed && !core(p - 4) && !core(p + 4) && !core(p - stride) && !core(p + stride)) continue
         out[p] = r; out[p + 1] = paper; out[p + 2] = b
       }
     }

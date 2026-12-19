@@ -230,6 +230,31 @@ describe("어두운 사선 워터마크", () => {
     }
   })
 
+  it("색지의 가는 회색 선은 보존하면서 유색 사선 문구를 보정한다", () => {
+    const paper = [240, 226, 212], shade = [164, 174, 207]
+    const filter = new WatermarkFilter()
+    for (const dir of [1, -1]) {
+      const data = scan("letters", dir)
+      for (let p = 0; p < data.length; p += 4) {
+        if (data[p] === 255) data.set(paper, p)
+        else if (data[p] === 127) data.set(shade, p)
+      }
+      const clean = filter.apply(data, side, side, "export")
+      assert.notEqual(clean, data)
+      const ruled = data.slice()
+      // 바탕과 같은 비율로 어두운 선이 종종 있어도 글자 획만큼 굵지는 않다.
+      for (let y = 24; y < 27; y++) for (let x = 50; x < 550; x++) ruled.set([180, 170, 159], pos(x, y))
+      const out = filter.apply(ruled, side, side, "export")
+      assert.deepEqual(out.subarray(0, pos(0, 40)), ruled.subarray(0, pos(0, 40)))
+      assert.ok(out.subarray(pos(0, 40)).every((v, i) => v === clean[pos(0, 40) + i]))
+      // 글자 안쪽에서 그림 경계에 비슷한 혼합색이 한 점만 있어도 획과 떨어져 있으면 보존한다.
+      for (let y = 299; y <= 301; y++) for (let x = 299; x <= 301; x++) ruled.set(paper, pos(x, y))
+      ruled.set([202, 200, 210], pos(300, 300))
+      const edge = filter.apply(ruled, side, side, "export")
+      assert.equal(edge[pos(300, 300)], 202)
+    }
+  })
+
   it("본문 없이 괘선만 겹친 문구와 단선·평행선·빗금은 보존한다", () => {
     for (const data of [
       scan("letters", 1, "none"), scan("letters", 1, "rules"),
