@@ -295,16 +295,27 @@ function crossesProse(mark: PdfTextItem, items: PdfTextItem[], view: number[], t
   const hits = new Set<number>()
   let low = Infinity, high = -Infinity
   let left = 0, right = 0, baseline = -Infinity, height = 0
+  let lineHeight = 0, letters = false
   for (const it of items) {
     if (it.watermark || !it.height || it.height * 3 > mark.height || !it.str.trim()) continue
     const [, tilt, , , u, v] = turn ? turnedTransform(it.transform, turn) : it.transform
     if (tilt || it.width <= 0) continue
     const key = Math.round(v), gap = u - right, em = Math.min(height, it.height)
-    if (key !== baseline || gap < -em * NOT_A_SPACE || gap > em * IN_FLOW_MAX) left = u
+    if (key !== baseline || gap < -em * NOT_A_SPACE || gap > em * IN_FLOW_MAX) {
+      left = u
+      lineHeight = 0
+      letters = false
+    }
     right = u + it.width
     baseline = key
     height = it.height
-    if (right - left < 2 * mark.height) continue
+    lineHeight = Math.max(lineHeight, height)
+    // 큰 문구보다 폭이 좁은 단도 본문 글꼴로 12em 이상이고 한 글자 이상 겹치면 센다.
+    const narrow = right - left < 2 * mark.height
+    if (narrow) {
+      letters ||= /\p{L}/u.test(it.str)
+      if (!letters || right - left < 12 * lineHeight) continue
+    }
     // 본문 높이 v에서 사선의 기준선부터 윗변까지 잘라 남는 구간을 구한다.
     // t는 글자 높이 방향의 비율이다. 글자 행렬의 부호가 바뀌면 양 끝도 뒤집힌다.
     if (v < lo + Math.min(0, d) || v > hi + Math.max(0, d)) continue
@@ -312,7 +323,8 @@ function crossesProse(mark: PdfTextItem, items: PdfTextItem[], view: number[], t
     const t1 = d ? Math.min(1, (v - (d > 0 ? lo : hi)) / d) : 1
     const cut = x + (v - y) * a / b, shift = c - d * a / b
     const from = cut + t0 * shift, to = cut + t1 * shift
-    if (left <= Math.max(from, to) && right >= Math.min(from, to)) {
+    const overlap = Math.min(right, Math.max(from, to)) - Math.max(left, Math.min(from, to))
+    if (overlap >= (narrow ? lineHeight : 0)) {
       hits.add(key)
       low = Math.min(low, key); high = Math.max(high, key)
     }

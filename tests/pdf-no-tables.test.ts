@@ -346,6 +346,27 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
+  it("큰 사선이 좁은 단의 긴 본문 세 줄을 가르면 본문 글자 크기로 폭을 잰다", async () => {
+    const rows = (text: string, at = (_y: number) => 103) =>
+      [510, 545, 580].map(y => `BT /F1 9 Tf ${at(y)} ${y} Td ${text} ET\n`).join("")
+    const mark = untagged("REVIEW", "0.707 0.707 -0.707 0.707 120 460", 90, "/Medium gs")
+    for (const text of [rows("(Each item has a separate code.) Tj"),
+      rows("(Each item) Tj /Span BMC ( has a separate) Tj EMC ( code.) Tj")]) {
+      const clean = await read(text)
+      for (const label of [mark, splitLabel(mark)]) {
+        const doc = await read(text + label, form)
+        assert.equal(doc.blocks[0].text, "REVIEW")
+        assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+      }
+    }
+    // 긴 일련번호나 끝만 살짝 닿은 글줄은 긴 본문으로 세지 않는다.
+    for (const text of [rows("(012345678901234567890123456) Tj"),
+      rows("(Each item has a separate code.) Tj", y => y - 342)]) {
+      const opaque = await read(text + mark.replace("/Medium gs", "0 g"), form)
+      assert.deepEqual((await read(text + mark, form)).blocks, opaque.blocks)
+    }
+  })
+
   it("한 곳에 몰린 줄이나 짧은 눈금, 두 줄에만 걸친 사선 문구는 쪽 중심 밖에서 분리하지 않는다", async () => {
     const mark = untagged("REVIEW", "0.707 0.707 -0.707 0.707 155 480", 56, "/Medium gs")
     for (const text of [
@@ -375,6 +396,21 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     for (const rect of ["320 455 390 508", "293 326 470 338"]) {
       const stream = prose + splitLabel(medium)
       assert.deepEqual((await parse(stream, rect)).blocks, (await parse(stream.replace("/Medium gs", "0 g"), rect)).blocks)
+    }
+  })
+
+  it("사선을 둘러싼 사각형의 빈 모서리에 있는 본문 링크는 문구와 겹치지 않는다", async () => {
+    const text = "BT /F1 12 Tf 100 470 Td (Read the original report) Tj ET\n" + prose
+    for (const rect of ["98 468 240 485", "240 485 98 468"]) {
+      const parse = (label: string) =>
+        parsePdfDocument(buildSyntheticPdf(text + label, form, "", linkedPage(url, rect)), { ocr: false })
+      const clean = await parse("")
+      assert.ok(clean.markdown.includes(`[Read the original report](${url})`))
+      for (const label of [medium, splitLabel(medium)]) {
+        const doc = await parse(label)
+        assert.equal(doc.blocks[0].text, "REVIEW")
+        assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+      }
     }
   })
 
