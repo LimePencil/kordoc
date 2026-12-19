@@ -7,7 +7,8 @@
  * 결과 모양(문단 정보·subList 수집·왕복 채널)과 셀 병합·span 가드는 section-results.ts 에 둔다.
  */
 
-import { collectImageRefs, DELETABLE_OBJECT_TAGS, extractImageRef, findDescendant, findTopLevelTbls, inIndependentDeletionStory, markDeletedObjects, orphanDeleteBegins, userShapeComment } from "./section-shape.js"
+import { cleanImageAlt, stripNonText } from "../shared/image-alt.js"
+import { collectImageRefs, DELETABLE_OBJECT_TAGS, extractImageRef, findDescendant, findTopLevelTbls, inIndependentDeletionStory, markDeletedObjects, orphanDeleteBegins, skippedShapeWarning, userShapeComment } from "./section-shape.js"
 import { KordocError, escapeLinkLabel, sanitizeHref, stripDtd } from "../utils.js"
 import { escapeLiteralTags, wrapScript, tidyScriptTags } from "../script-tags.js"
 import { captionedText, convertTableToText, escapeLiteralDollar, MAX_COLS, MAX_ROWS } from "../table/builder.js"
@@ -15,6 +16,7 @@ import type { IRBlock, IRCell, IRSpan, IRTable, InlineStyle, MemoNote, ParseWarn
 import { hwpEquationToLatex } from "../hwp5/equation.js"
 import { mathSpan } from "../math-span.js"
 import {
+  atCtrlPage,
   clampSpan,
   createSectionShared,
   createXmlParser,
@@ -25,40 +27,57 @@ import {
   type TableState,
   type WalkCtx,
   warnDepthCut,
-  claimObject,
 } from "./parser-shared.js"
-import { findKordocMarkedCell, hasPageAutoNum, hasObjectDescendant, isInlineTbl, formButtonText, PH_OPEN, PH_CLOSE, clickHereGuide, extractHyperlinkHref, isInDeletedRange, runHasOnlyText, withPrefixSpan, stripPlaceholderMarks } from "./section-nodes.js"
+import { findKordocMarkedCell, hasPageAutoNum, hasObjectDescendant, isInlineTbl, formButtonText, PH_OPEN, PH_CLOSE, clickHereGuide, extractHyperlinkHref, isInDeletedRange, runHasOnlyText, withPrefixSpan, stripPlaceholderMarks, memoOf } from "./section-nodes.js"
 import type { HwpxStyleMap } from "./styles.js"
 import { resolveParaHeading } from "./para-heading.js"
 import { takeTocLeaders, TOC_ENTRY_BLOCKS, TOC_LEADER } from "../toc-entry.js"
 import { completeTable } from "./table-build.js"
 import { detectHwpxSectionPages } from "./page-boundary.js"
+import { tablePageMeta } from "./table-page-meta.js"
 import { noteAttrsOf, noteAutoNumOf, noteRefMark, readSectionNoteFormats } from "./notes.js"
 import { extractRunSpans, gongmunDepthFromIndent, KORDOC_PARA_QUOTE, spanModeOf } from "./run-spans.js"
 import { composeText } from "../shared/pua.js"
 import { mergeBlocksIntoCell, spansMatchText, type KordocTableChannel, type ParagraphInfo, type SubListContent } from "./section-results.js"
+import { hwpxSwitchBranch } from "./chart-switch.js"
+import { chartObjectBlocks } from "./chart-objects.js"
 
 // ─── 섹션 XML 파싱 ──────────────────────────────────
 
+export function readSectionXml(xml: string, warnings?: ParseWarning[]): Document {
+  return createXmlParser(warnings).parseFromString(stripDtd(xml), "text/xml")
+}
+
 export function parseSectionXml(xml: string, styleMap?: HwpxStyleMap, warnings?: ParseWarning[], sectionNum?: number, shared?: SectionShared): IRBlock[] {
-  const parser = createXmlParser(warnings)
-  const doc = parser.parseFromString(stripDtd(xml), "text/xml")
+  return parseSectionDocument(readSectionXml(xml, warnings), xml.includes("deleteBegin"), styleMap, warnings, sectionNum, shared)
+}
+
+export function parseSectionDocument(doc: Document, hasDeleteBegins: boolean, styleMap?: HwpxStyleMap, warnings?: ParseWarning[], sectionNum?: number, shared?: SectionShared, inspectChartSource?: (doc: Document, ctx: WalkCtx) => void): IRBlock[] {
   if (!doc.documentElement) return []
 
   const ctx: WalkCtx = { styleMap, warnings, sectionNum, shared: shared ?? createSectionShared() }
   // 변경추적 삭제 구간은 섹션 경계를 넘지 않음 — 비정상 파일에서 본문 전체 소실 방지
   ctx.shared.track.deleteDepth = 0
   // 삭제 시작 표지가 없는 구역은 짝을 찾지 않는다 (트리 전체를 네 번 훑었다: 55만 요소 구역에서 0.07초)
-  ctx.shared.track.orphanBegins = xml.includes("deleteBegin") ? orphanDeleteBegins(doc.documentElement as unknown as Element) : new WeakSet()
+  ctx.shared.track.orphanBegins = hasDeleteBegins ? orphanDeleteBegins(doc.documentElement as unknown as Element) : new WeakSet()
 
   // 실제 페이지 프리패스 (#66) — 조판 캐시로 top-level 문단별 페이지 배정.
-  // 신뢰 불가(usable=false) 섹션이 하나라도 있으면 호출자(parser.ts)가 섹션 근사로 되돌린다.
-  const detect = detectHwpxSectionPages(doc.documentElement as unknown as Element)
+  // 신뢰 불가(usable=false) 섹션이 하나라도 있으면 호출자(parser.ts)가 섹션 근사로 되돌린다. reflowPages 면 캐시로 못 센 구역을 다시 짠 사본에서 센다.
+  const detect = detectHwpxSectionPages(doc.documentElement as unknown as Element, id => { const pt = styleMap?.charProperties.get(id)?.fontSize; return pt ? Math.round(pt * 100) : undefined }, ctx.shared.chartCases || !!inspectChartSource, ctx.shared.reflowPages)
   const ps = ctx.shared.pageState
   if (!detect.usable) ps.allUsable = false
   ctx.paraPage = detect.paraPage
+  ctx.splitChartPages = detect.splitChartPages
+  ctx.rowPages = detect.rowPages
+  ctx.rowEnds = detect.rowEnds
+  ctx.cellPages = detect.cellPages
+  ctx.ctrlPages = detect.ctrlPages
   ctx.pageBase = ps.base
   ctx.page = ps.base + 1
+  if (detect.uncertainFrom != null) ps.uncertainFrom ??= ps.base + detect.uncertainFrom + 1
+  if (detect.cacheGapFrom != null) ps.cacheGapFrom ??= ps.base + detect.cacheGapFrom + 1
+  if (detect.unsizedFrom != null) ps.unsizedFrom ??= ps.base + detect.unsizedFrom + 1
+  if (detect.reflowed) ps.reflowFrom ??= ps.base + 1
   ps.base += detect.pages
 
   // secPr outlineShapeIDRef — 개요 문단의 자동번호 정의 참조
@@ -75,6 +94,7 @@ export function parseSectionXml(xml: string, styleMap?: HwpxStyleMap, warnings?:
 
   const blocks: IRBlock[] = []
   walkSection(doc.documentElement as unknown as Node, blocks, null, [], ctx)
+  inspectChartSource?.(doc, ctx)
   return blocks
 }
 
@@ -113,9 +133,11 @@ function walkSection(
           }
         }
         if (tableCtx) tableStack.push(tableCtx)
-        const newTable: TableState = { rows: [], currentRow: [], cell: null, sourceId: el.getAttribute("id") ?? undefined }
-        inIndependentDeletionStory(ctx.shared.track, () => walkSection(el, blocks, newTable, tableStack, ctx, depth + 1))
-        tableCtx = completeTable(newTable, tableStack, blocks, ctx)
+        tableCtx = atCtrlPage(el, ctx, () => {
+          const newTable: TableState = { rows: [], currentRow: [], cell: null, sourceId: el.getAttribute("id") ?? undefined, ...tablePageMeta(el, tableCtx, ctx) }
+          inIndependentDeletionStory(ctx.shared.track, () => walkSection(el, blocks, newTable, tableStack, ctx, depth + 1))
+          return completeTable(newTable, tableStack, blocks, ctx)
+        })
         break
       }
 
@@ -152,6 +174,7 @@ function walkSection(
           if (el.getAttribute("header") === "1" || el.getAttribute("header") === "true") tableCtx.cell.isHeader = true
           const edges = ctx.styleMap?.borderEdges.get(el.getAttribute("borderFillIDRef") ?? "")
           if (edges) tableCtx.cell.edges = edges
+          if (ctx.cellPages?.has(el)) tableCtx.cell.paraPages = ctx.cellPages.get(el)!.map(e => ({ ...e, page: ctx.pageBase! + e.page + 1 }))
           walkSection(el, blocks, tableCtx, tableStack, ctx, depth + 1)
           if (tableCtx.cell) {
             tableCtx.currentRow.push(tableCtx.cell)
@@ -400,18 +423,27 @@ function walkSection(
  * 도형 캡션은 문단으로 보존한다. 둘 다 없으면 SKIPPED_IMAGE 경고.
  */
 function handleShape(el: Element, sink: IRBlock[], ctx: WalkCtx): void {
+  // 글자처럼 놓은 그림·도형이 든 줄이 뒤 쪽이면 그 쪽에 (프리패스 ctrlPages)
+  atCtrlPage(el, ctx, () => shapeBlocks(el, sink, ctx))
+}
+
+function shapeBlocks(el: Element, sink: IRBlock[], ctx: WalkCtx): void {
   // 캡션은 삭제 개체만 미리 표시하고, 번호·주석 처리는 원래 글상자→캡션 순서로 수행한다.
   const capEl = findChildByLocalName(el, "caption")
-  if (capEl) markDeletedObjects(capEl, ctx.shared.track.deletedObjects, ctx.shared.track.deletedImageRefs, ctx.shared.track.orphanBegins)
+  if (capEl) markDeletedObjects(capEl, ctx.shared.track.deletedObjects, ctx.shared.track.deletedImageRefs, ctx.shared.track.orphanBegins, ctx.shared.chartCases ? hwpxSwitchBranch : undefined)
   const imgRef = extractImageRef(el, 0, ctx.shared.track.deletedObjects)
   const drawTextChild = findDescendant(el, "drawText", 0, ctx.shared.track.deletedObjects)
 
   if (imgRef) {
     const block: IRBlock = { type: "image", text: imgRef, pageNumber: ctx.page }
-    // 사용자 입력 그림 설명(alt) — builder가 image alt 출력을 지원할 때까지 IR에 보존,
-    // 이미지 추출 실패 시 대체 문단의 각주로 표시된다
+    // 사용자 입력 그림 설명: 이미지 추출 실패 시 대체 문단의 각주로 표시된다(footnoteText). 날 NUL 은 마크다운 이스케이프 가림 표지와
+    // 겹쳐 "undefined" 가 나오니 제어 문자·짝 잃은 서러게이트만 뺀다(stripNonText, 자동 설명 거르기는 imageAlt 몫)
     const alt = userShapeComment(el)
-    if (alt) block.footnoteText = alt
+    const note = alt && stripNonText(alt)
+    if (note) block.footnoteText = note
+    // imageAlt 면 PPTX·DOCX 와 같은 그림 설명 줄(*그림: 설명*)로: 경로·파일 이름·프로그램이 매긴 이름은 cleanImageAlt 가 뺀다
+    const shown = ctx.shared.imageAlt ? cleanImageAlt(alt) : null
+    if (shown) block.alt = shown
     sink.push(block)
   }
   if (drawTextChild) {
@@ -427,7 +459,7 @@ function handleShape(el: Element, sink: IRBlock[], ctx: WalkCtx): void {
   const emptyFrame = !imgRef && [...el.getElementsByTagName("*")].some(c => (c.localName ?? c.tagName.replace(/^[^:]+:/, "")) === "img" && c.getAttribute("binaryItemIDRef") === "")
   if (!imgRef && !drawTextChild && !emptyFrame && ctx.warnings && ctx.sectionNum) {
     const localTag = (el.tagName || el.localName || "").replace(/^[^:]+:/, "")
-    ctx.warnings.push({ page: ctx.page, message: `스킵된 요소: ${localTag}`, code: "SKIPPED_IMAGE" })
+    skippedShapeWarning(ctx.warnings, ctx.page, localTag)
   }
 }
 
@@ -580,13 +612,14 @@ function buildSubListTable(el: Element, ctx: WalkCtx, depth: number): { text: st
  * 문서 순서를 보존한다 (#49/#50, extractParagraphInfo의 \x1E 마커와 1:1 대응)
  */
 function walkParagraphChildren(
-  node: Node, blocks: IRBlock[],
+  node: Element, blocks: IRBlock[],
   tableCtx: TableState | null, tableStack: TableState[],
   ctx: WalkCtx, depth: number = 0, onTbl?: (inline: boolean) => void
 ): TableState | null {
   if (depth > MAX_XML_DEPTH) { warnDepthCut(node, ctx); return tableCtx }
   const children = node.childNodes
   if (!children) return tableCtx
+  const chartPages = ctx.splitChartPages?.get(node)
   const walkChildren = (parent: Node, d: number, inShape = false) => {
     if (d > MAX_XML_DEPTH) return warnDepthCut(parent, ctx)
     const kids = parent.childNodes
@@ -621,11 +654,13 @@ function walkParagraphChildren(
         // 테이블은 walkSection으로 위임. inline 플래그로 완료 시 부모 셀 텍스트를
         // 같은 줄(공백)로 이을지 결정한다 (#52 후속 — 글자취급 표는 앞뒤 텍스트와 한 줄)
         if (tableCtx) tableStack.push(tableCtx)
-        const newTable: TableState = { rows: [], currentRow: [], cell: null, inline: isInlineTbl(el), sourceId: el.getAttribute("id") ?? undefined }
-        // 지운 표는 deletedObjects 가 걸렀다 — 살아 있는 표는 문단 글 뒤에 걸으므로, 표 뒤에서 시작해 다음 문단으로 이어지는 삭제
-        // 구간의 깊이가 칸 글·캡션까지 비웠다. 칸은 독립 이야기다 (도형 글상자·캡션과 같은 규칙, inIndependentDeletionStory)
-        inIndependentDeletionStory(ctx.shared.track, () => walkSection(el, blocks, newTable, tableStack, ctx, d + 1))
-        tableCtx = completeTable(newTable, tableStack, blocks, ctx)
+        tableCtx = atCtrlPage(el, ctx, () => {
+          const newTable: TableState = { rows: [], currentRow: [], cell: null, inline: isInlineTbl(el), sourceId: el.getAttribute("id") ?? undefined, ...tablePageMeta(el, tableCtx, ctx) }
+          // 지운 표는 deletedObjects 가 걸렀다. 살아 있는 표는 문단 글 뒤에 걸으므로, 표 뒤에서 시작해 다음 문단으로 이어지는 삭제
+          // 구간의 깊이가 칸 글·캡션까지 비웠다. 칸은 독립 이야기다 (도형 글상자·캡션과 같은 규칙, inIndependentDeletionStory)
+          inIndependentDeletionStory(ctx.shared.track, () => walkSection(el, blocks, newTable, tableStack, ctx, d + 1))
+          return completeTable(newTable, tableStack, blocks, ctx)
+        })
       } else if (localTag === "caption" && !inShape) {
         // ctrl 래핑 표 캡션 — 도형(rect 등) 자체 캡션은 기존 텍스트 추출 경로에 맡긴다.
         // 셀 안이면 표 caption이 아니라 개체 캡션이므로 셀 텍스트로 귀속 (오귀속 방지)
@@ -657,22 +692,11 @@ function walkParagraphChildren(
         } else {
           extractDrawTextBlocks(el, blocks, ctx)
         }
-      } else if (localTag === "switch" || localTag === "ole") {
-        // 차트(hp:switch > hp:case > hp:chart)·OLE 개체(hp:ole — 엑셀 개체, 차트 갈래가 없는 차트) — 미리 읽어 둔 표를 그 자리에
-        // (셀 안이면 칸 블록으로). 종전에는 둘 다 건너뛰어 차트 값·엑셀 표가 통째로 빠졌다. switch 는 한컴처럼 갈래 하나만 본다
-        const branch = localTag === "ole" ? el : findChildByLocalName(el, "case") ?? findChildByLocalName(el, "default")
-        const objs = !branch ? [] : localTag === "ole" ? [el] : [...branch.getElementsByTagName("*")].filter(c => /^(chart|ole)$/.test(c.localName ?? c.tagName.replace(/^[^:]+:/, "")))
-        // 같은 개체를 요소 여럿이 가리키면 표를 처음 자리에만 낸다 (claimObject)
-        const sink = objs.flatMap(c => {
-          const chart = (c.localName ?? c.tagName.replace(/^[^:]+:/, "")) === "chart"
-          const ref = c.getAttribute(chart ? "chartIDRef" : "binaryItemIDRef") ?? ""
-          const found = ctx.shared.objectBlocks?.(chart, ref)
-          return found?.length && claimObject(ctx, chart ? "차트" : "OLE 개체", ref, c) ? found : []
-        }).map(b => ({ ...b, pageNumber: ctx.page }))
-        if (sink.length) {
-          if (tableCtx?.cell) mergeBlocksIntoCell(tableCtx.cell, sink)
-          else blocks.push(...sink)
-        }
+      } else if (localTag === "switch" || localTag === "ole" || localTag === "chart") {
+        // 차트·OLE 개체(엑셀 개체): 미리 읽어 둔 표를 그 자리에 (셀 안이면 칸 블록으로, chart-objects.ts)
+        const found = chartObjectBlocks(el, d, ctx, chartPages)
+        if (tableCtx?.cell) mergeBlocksIntoCell(tableCtx.cell, found)
+        else for (const block of found) blocks.push(block)
       } else if (localTag === "r" || localTag === "run" || localTag === "ctrl") {
         // <hp:run>, <hp:ctrl> 내부에 테이블/캡션이 포함될 수 있음 — 재귀
         walkChildren(el, d + 1, inShape)
@@ -680,7 +704,7 @@ function walkParagraphChildren(
         || localTag === "line" || localTag === "arc" || localTag === "curve"
         || localTag === "connectLine" || localTag === "container") {
         // 도형 요소 내부에 테이블/이미지/글상자가 포함될 수 있음 — 재귀 (도형 자체 캡션은 제외)
-        walkChildren(el, d + 1, true)
+        atCtrlPage(el, ctx, () => walkChildren(el, d + 1, true))
       }
     }
   }
@@ -733,32 +757,6 @@ function extractDrawTextStory(drawTextNode: Node, blocks: IRBlock[], ctx: WalkCt
   }
 }
 
-/** fieldBegin 이 메모(type MEMO)면 작성자·시각·번호와 메모 글(안쪽 subList 문단) — 붙은 글·문단은 fieldEnd 에서 (#180) */
-function memoOf(fieldBegin: Element, ctx: WalkCtx): Pick<MemoNote, "text" | "author" | "createdAt" | "number"> | undefined {
-  if ((fieldBegin.getAttribute("type") || "").toUpperCase() !== "MEMO") return undefined
-  const params: Record<string, string> = {}
-  const kids = findChildByLocalName(fieldBegin, "parameters")?.childNodes
-  for (let i = 0; i < (kids?.length ?? 0); i++) {
-    const ch = kids![i] as Element
-    if (ch.nodeType === 1 && ch.getAttribute("name")) params[ch.getAttribute("name")!] = (ch.textContent || "").trim()
-  }
-  // 메모 글 — subList 문단마다 글만 (문단 머리 번호를 풀지 않는다: 본문 번호 카운터를 건드리지 않게)
-  const lines: string[] = []
-  const kids2 = findChildByLocalName(fieldBegin, "subList")?.childNodes
-  for (let i = 0; i < (kids2?.length ?? 0); i++) {
-    const p = kids2![i] as Element
-    if (p.nodeType !== 1 || (p.tagName || p.localName || "").replace(/^[^:]+:/, "") !== "p") continue
-    const t = extractParagraphInfo(p, ctx.styleMap, ctx).text
-    if (t) lines.push(t.replace(/\\([$<])/g, "$1"))
-  }
-  const num = Number(params.Number)
-  const memo: Pick<MemoNote, "text" | "author" | "createdAt" | "number"> = { text: lines.join("\n") }
-  if (params.Author) memo.author = params.Author
-  if (params.CreateDateTime) memo.createdAt = params.CreateDateTime
-  if (params.Number !== undefined && Number.isFinite(num)) memo.number = num
-  return memo
-}
-
 function extractParagraphInfo(para: Element, styleMap?: HwpxStyleMap, ctx?: WalkCtx): ParagraphInfo {
   let text = ""
   let href: string | undefined
@@ -783,7 +781,7 @@ function extractParagraphInfo(para: Element, styleMap?: HwpxStyleMap, ctx?: Walk
       if (!href) href = url
     } else if (ctx && (el.getAttribute("type") || "").toUpperCase() === "MEMO") {
       // 메모 — 같은 문단을 두 번 읽어도 한 번만 (#180)
-      const memo = ctx.shared.memos.seen.has(el) ? undefined : memoOf(el, ctx)
+      const memo = ctx.shared.memos.seen.has(el) ? undefined : memoOf(el, p => extractParagraphInfo(p, ctx.styleMap, ctx).text)
       ctx.shared.memos.seen.add(el)
       openFields.push(memo ? { id, memo, start: text.length } : { id })
     } else {
@@ -1001,7 +999,9 @@ function extractParagraphInfo(para: Element, styleMap?: HwpxStyleMap, ctx?: Walk
         // 대체 표현 묶음 — 한컴은 지원하는 hp:case 하나만 그린다(차트, 없으면 hp:default 의 OLE).
         // 둘 다 순회하면 같은 캡션이 두 번 나온다 (1790387 [그림 5] 이중 방출)
         case "switch": {
-          const branch = findChildByLocalName(child, "case") ?? findChildByLocalName(child, "default")
+          const branch = ctx?.shared.chartCases
+            ? hwpxSwitchBranch(child)
+            : findChildByLocalName(child, "case") ?? findChildByLocalName(child, "default")
           if (branch) walk(branch, depth + 1)
           break
         }

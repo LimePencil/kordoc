@@ -19,8 +19,8 @@ import { extractImageRegions, extractLines } from "./line-detector.js"
 import { mergeOcrImageRegions, type ImageRegion } from "./ocr-region-merge.js"
 import { HayroLimitError, guardedCopy } from "./hayro.js"
 import { MAX_NESTING, MAX_CONTENT_BYTES } from "./input-guard.js"
-import { hayroTextPage, hayroFontInfo, MAX_GLYPH_TEXT } from "./hayro-text.js"
-import { hayroOps, hayroFontData } from "./hayro-ops.js"
+import { hayroTextPage, hayroFontInfo, joinWatermarkRuns, MAX_GLYPH_TEXT } from "./hayro-text.js"
+import { hayroOps, hayroFontData, type OpList } from "./hayro-ops.js"
 import { pdfInfo, pdfLinkAnnotations } from "./hayro-meta.js"
 import { OPS } from "./ops.js"
 import { createPdfImageState, extractPageImages, flushPdfImages, injectPageImageBlocks, moveImagesInFlow } from "./image-extract.js"
@@ -54,12 +54,12 @@ import { removeSideTabs } from "./side-tabs.js"
 import { superscriptNoteMarks, inlineFootnotes, footnoteSeparators, type PageNotes } from "./footnotes.js"
 import { demoteNonHeadingRoles } from "./heading-demote.js"
 import { computeMedianFontSizeFromFreq, detectHeadings, mergeStackedHeadingLines, detectTypographyHeadings, detectDocumentStyleHeadings, detectSiblingStyleHeadings, detectRepeatedPageLabels, detectPageLeadHeadings, refineDocumentStyleHeadings, detectMarkerHeadings, detectTableCaptions, detectKoreanListBlocks, removeHeaderFooterBlocks, runningLinePatterns, stripAbsorbedRunningLines } from "./block-detect.js"
-import { uprightTurn, turnItems, turnRect } from "./page-rotation.js"
+import { turnItems, turnRect } from "./page-rotation.js"
 import { fieldsWithoutAppearance } from "./form-values.js"
 import { dropPageNumberLines } from "./page-number-lines.js"
 import { collectPdfOutline } from "./outline.js"
-import { sanitizeBlockControlChars, cleanPdfText, splitSingleCellTables, joinLatinCellWraps } from "./text-clean.js"
-import { applyLinkAnnotations, mergeLinkRuns } from "./links.js"
+import { sanitizeBlockControlChars, cleanPdfText, splitSingleCellTables, joinLatinCellWraps, DASHED_PAGE_NUMBER } from "./text-clean.js"
+import { applyLinkAnnotations, linkTouchesLabel, mergeLinkRuns } from "./links.js"
 import { applyFormulaOcr } from "./formula-ocr.js"
 import { handwritingFallbackModels, ocrModelsCached, resolveOcrModels } from "../ocr/models.js"
 import { validateOcrOptions } from "../ocr/options.js"
@@ -84,6 +84,20 @@ export function ocrImageRegions(regions: Map<number, ImageRegion[]>, large: Set<
   return out
 }
 
+/** 잘라 읽을 그림 목록에는 회전한 쪽과 원점이 옮겨진 쪽이 없다. 원 좌표에서 클립 뒤의 그림을 확인한다. */
+function hasFullPageImage(ops: OpList, view: number[]): boolean {
+  return extractImageRegions(ops.fnArray, ops.argsArray, true).some(r =>
+    r.x1 <= view[0] + 1 && r.y1 <= view[1] + 1 && r.x2 >= view[2] - 1 && r.y2 >= view[3] - 1)
+}
+
+function watermarkText(items: NormItem[]): string {
+  return escapeLiteralTags(escapeLiteralDollar(items.map(it => it.text).join(" ").trim()))
+}
+
+function startsWithMark(first: IRBlock | undefined, page: number, text: string): first is IRBlock & { text: string } {
+  return first?.type === "paragraph" && first.pageNumber === page && first.text?.split(/[\r\n]/, 1)[0] === text
+}
+
 export { mergeCrossPageTables }
 export { cleanPdfText }
 export { detectTableCaptions, detectKoreanListBlocks, removeHeaderFooterBlocks }
@@ -93,6 +107,8 @@ const MAX_PAGES = 5000
 const MAX_TOTAL_TEXT = 100 * 1024 * 1024 // 100MB
 /** 이 시간(ms)마다 쪽 사이에서 이벤트 루프에 차례를 넘긴다 */
 const YIELD_EVERY_MS = 50
+/** 이보다 쪽당 평균 글자 수가 적으면 문서에 텍스트층이 없다고 본다. */
+const MIN_TEXT_PER_PAGE = 10
 
 /** 블록 글의 공백(스페이스·탭·줄바꿈) 뺀 글자 수, 표는 칸 글까지. 쪽 품질(computePageQuality)의 textChars 와 같은 셈 */
 function nonSpaceChars(blocks: IRBlock[]): number {
@@ -121,8 +137,10 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     (options?.ocrRec !== "auto" || await ocrModelsCached(handwritingFallbackModels(resolveOcrModels(options))))
   const ocrBuffer: ArrayBuffer | null = options?.ocr || autoOcr ? buffer : null
   const doc = await loadPdf(buffer)
+  let docClosed = false
   let guarded: ArrayBuffer | undefined
-  const pdfiumBuffer = (): ArrayBuffer => guarded ??= guardedCopy(buffer, doc.inputGuard.edits)
+  let guardEdits = doc.inputGuard.edits
+  const pdfiumBuffer = (): ArrayBuffer => guarded ??= guardedCopy(buffer, guardEdits)
   // 그림 화소는 hayro 가 디코딩한다 — 그림을 읽는 판정 모듈(글머리 그림·화살표·그림 추출)은 쪽 객체의 objs 로 받는다.
   // 그림 바이트를 뽑지 않으면 큰 그림은 디코딩하지 않고 지문(imageDigest)으로 중복만 가린다
   const prefetchImages = options?.images !== false
@@ -237,15 +255,20 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // A selected page alone cannot establish the existing three-page repetition rule.
     // Read only nearby text margins; context never enters output, OCR, counts or progress.
     const headerContext: IRBlock[] = []
+    // OCR 대조와 품질 판정에는 화면에 찍힌 글만, 출력에는 링크를 붙인 글을 쓴다.
+    const labels = new Map<number, { text: string; linked?: string; scan?: boolean }>()
+    const diagonals = effectivePageCount > 1 ? new Map<number, string>() : undefined
+    const markedTextPages = new Set<number>()
+    let markCharsForDetection = 0
     if (pageFilter && options?.removeHeaderFooter !== false && pageFilter.size < effectivePageCount) {
       for (const number of selectionContextPages(pageFilter, effectivePageCount)) {
         try {
-          const content = hayroTextPage(doc, number)
-          let view = doc.pageView(number - 1)
-          const turn = uprightTurn(content.items, ((doc.pageRotate(number - 1) % 360) + 360) % 360, view)
-          if (turn) { turnItems(content.items, turn); view = [0, 0, turn.width, turn.height] }
+          const content = hayroTextPage(doc, number, pageFilter.has(number + 1) ? diagonals : undefined)
+          const { turn } = content
+          const view = turn ? [0, 0, turn.width, turn.height] : content.view
+          if (turn) turnItems(content.items, turn)
           pageHeights.set(number, view[3]! - view[1]!)
-          pushAll(headerContext, marginContextBlocks(content.items, number, view))
+          pushAll(headerContext, marginContextBlocks(content.items.filter(it => !it.watermark), number, view))
         } catch { /* unavailable context leaves selected content intact */ }
       }
     }
@@ -264,7 +287,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       // 수십 초) 통째로 막아 같은 프로세스의 다른 요청·헬스체크가 응답하지 못한다
       if (Date.now() - lastYield >= YIELD_EVERY_MS) { await yieldToEventLoop(); lastYield = Date.now() }
       try {
-        const page = hayroTextPage(doc, i)
+        const page = hayroTextPage(doc, i, diagonals)
         if (page.cut) warnings.push({ page: i, message: `페이지 ${i} 해석이 일 상한(연산자·폼 그리기·계획 크기)에 닿아 뒷부분을 읽지 않았습니다`, code: "PARTIAL_PARSE" })
         if (page.unread) unreadPages.push(i)
         if (page.emptyContent) emptyPages.push(i)
@@ -273,11 +296,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         if (page.decodeLimits) bombPages.add(i)
         if (page.decodeLimits) warnings.push({ page: i, message: `페이지 ${i}: 스트림 ${page.decodeLimits}개가 풀면 ${MAX_CONTENT_BYTES / 1048576}MB 를 넘어 읽지 않았습니다 (압축 폭탄 의심)`, code: "PARTIAL_PARSE" })
         if (page.clippedGlyphTexts) warnings.push({ page: i, message: `페이지 ${i}: 글리프 ${page.clippedGlyphTexts}개의 유니코드 매김(ToUnicode)이 ${MAX_GLYPH_TEXT}자를 넘어 앞 ${MAX_GLYPH_TEXT}자만 읽었습니다`, code: "PARTIAL_PARSE" })
-        const rotate = doc.pageRotate(i - 1)
-        // Text and paths use unrotated user coordinates, including the CropBox origin.
-        const view = doc.pageView(i - 1) as [number, number, number, number]
         // /Rotate 쪽은 글과 선을 보이는 방향으로 세운다: 글리프 흐름을 맞대는 복원 단계가 끝난 뒤 조각을 옮기고, 연산자 목록은 앞에 행렬을 더한다
-        const turn = uprightTurn(page.items, ((rotate % 360) + 360) % 360, view)
+        const { view, rotate, turn } = page
         const [viewX1, viewY1, viewX2, viewY2] = turn ? [0, 0, turn.width, turn.height] : view
         const pageW = viewX2 - viewX1, pageH = viewY2 - viewY1
         pageHeights.set(i, pageH)
@@ -285,6 +305,19 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const rawItems = page.items
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
+        let checkedLinks: ReturnType<typeof pdfLinkAnnotations> | undefined
+        if (page.labelIfUnlinked !== undefined) {
+          try {
+            checkedLinks = pdfLinkAnnotations(doc, i - 1)
+            if (!linkTouchesLabel(page.labelIfUnlinked, rawItems, checkedLinks, turn)) {
+              for (let j = page.labelIfUnlinked.first; j <= page.labelIfUnlinked.last; j++) rawItems[j].watermark = "inferred"
+            }
+          } catch { checkedLinks = [] }
+        }
+        const fullScan = page.scanLabel && hasFullPageImage(rawOps, view)
+        if (fullScan && page.scanLabel) {
+          for (let j = page.scanLabel.first; j <= page.scanLabel.last; j++) rawItems[j].watermark = true
+        }
         const differencesOf = (loadedName: string) => (fontObj(loadedName) as { differences?: ArrayLike<string | undefined> } | null | undefined)?.differences
         // 가림 판정은 복원 전 원시 글리프 흐름으로 맞춘다. 집합은 복원 후에도 같은 아이템을 가리킨다.
         const occluded = occludedTextItems(rawItems, rawOps.fnArray, rawOps.argsArray)
@@ -309,10 +342,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 칸·단 사이처럼 넓은 틈은 공백 조각만 빼고 틈은 둔다
         // 글자 틈은 양쪽이 한 글자이거나 안에서도 벌어진 조각일 때, 0.45em 아래, 세로 괘선이 지나지 않는 자리만이다: 칸 여백 6px 아래인 보통 웹 표는 칸
         // 사이 틈이 1em 안이라 "건설과12,345,678", "111,111,110110,000,250" 으로 붙었다(맥 크롬 인쇄, Apple SD Gothic Neo)
+        let rawExtractedLines: ReturnType<typeof extractLines> | undefined
         if (controlSpaces) {
           const kept: PdfTextItem[] = []
           const letterSpaced = (it: PdfTextItem) => !!it.gaps || [...it.str.trim()].length === 1
-          const rules = extractLines(rawOps.fnArray, rawOps.argsArray).verticals
+          rawExtractedLines = extractLines(rawOps.fnArray, rawOps.argsArray)
+          const rules = rawExtractedLines.verticals
           for (let k = 0; k < rawItems.length; k++) {
             const it = rawItems[k] as PdfTextItem & { synthetic?: boolean }
             if (!(it.synthetic && typeof it.str === "string" && !it.str.trim())) { kept.push(it); continue }
@@ -334,7 +369,39 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 공백으로 적힌 글머리 점 — 글리프 흐름을 맞대는 위 단계들이 끝난 뒤에 덧붙인다
         pushAll(rawItems, spaceMappedDots(rawOps.fnArray, rawOps.argsArray, n => fontObj(n) as { data?: Uint8Array } | null | undefined))
         if (turn) turnItems(rawItems, turn)
-        const items = normalizeItems(occluded.size ? rawItems.filter(it => !occluded.has(it)) : rawItems)
+        // 가림·글리프 복원은 그리기 명령과 같은 순서로 끝낸 뒤 분리한다. 워터마크의 공백도 본문의 간격 힌트가 되지 않게 한다.
+        let body = occluded.size ? rawItems.filter(it => !occluded.has(it)) : rawItems
+        let hiddenCount = occluded.size
+        let markItems: NormItem[] | undefined
+        let inferred: NormItem[] | undefined
+        let pageText = ""
+        if (body.some(it => it.watermark)) {
+          const marked = body.filter(it => it.watermark)
+          const visibleMarks = (raw: PdfTextItem[]) => filterHiddenText(normalizeItems(raw), pageW, pageH, viewX1, viewY1)
+          // 쪽 밖의 조각을 먼저 합치면 숨긴 글이 되살아나거나 보이던 글이 사라진다.
+          const count = marked.length
+          const original = visibleMarks(marked)
+          // 붙인 사선의 중심점은 원래 글자가 없던 그림에 걸칠 수 있다. 그림·벡터 검사에는 조각별 좌표를 쓴다.
+          const implicit = marked.filter(it => it.watermark === "inferred")
+          if (implicit.length) inferred = implicit.length === count ? original.visible : visibleMarks(implicit).visible
+          if (count > 1 && !original.hiddenCount) joinWatermarkRuns(marked)
+          const { visible, hiddenCount: hiddenMarks } = marked.length === count ? original : visibleMarks(marked)
+          hiddenCount += hiddenMarks
+          const label = watermarkText(visible)
+          if (label) {
+            labels.set(i, { text: label })
+            markItems = visible
+            totalTextBytes += label.length * 2
+          }
+          // 품질에는 태그 문구를 빼고 이어 읽은 글만 센다.
+          if (inferred) {
+            if (implicit.length === count) pageText = label
+            else if (marked.length === count) pageText = watermarkText(inferred)
+            else pageText = watermarkText(visibleMarks(marked.filter(it => it.watermark === "inferred")).visible)
+          }
+          body = body.filter(it => !it.watermark)
+        }
+        const items = normalizeItems(body)
         if (!preciseGaps) for (const it of items) { delete it.fx; delete it.fw }
 
         // hidden text 필터링 + 경고 수집
@@ -344,7 +411,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 탭 채움 리더(가운뎃점)는 글이 아니다 — 목차 줄이 "제목 ···· 3" 로 남던 것. 글꼴 크기 빈도(제목 판정의 본문 크기)는 빼기 전
         // 아이템으로 센다 — 목차 긴 문서에서 리더 점 수천 개가 빠지면 중앙값이 흔들려 제목 판정이 통째로 바뀐다(강원 정보화 계획 402 → 233)
         const visible = dropTabLeaderDots(joined)
-        const hiddenCount = filtered.hiddenCount + occluded.size
+        hiddenCount += filtered.hiddenCount
         if (hiddenCount > 0) {
           warnings.push({ page: i, message: `${hiddenCount}개 숨겨진 텍스트 요소 필터링됨`, code: "HIDDEN_TEXT_FILTERED" })
         }
@@ -357,16 +424,29 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         mergeEnclosedDigits(visible)
 
         // 링크 어노테이션(/Annots /URI) → [text](url) 래핑 — 실패해도 텍스트 파싱 진행
+        const mark = labels.get(i)
         try {
-          const links = pdfLinkAnnotations(doc, i - 1)
-          applyLinkAnnotations(visible, turn ? links.map(l => l.rect ? { ...l, rect: turnRect(l.rect, turn) } : l) : links)
+          const links = checkedLinks ?? pdfLinkAnnotations(doc, i - 1)
+          const annotations = turn ? links.map(l => l.rect ? { ...l, rect: turnRect(l.rect, turn) } : l) : links
+          applyLinkAnnotations(visible, annotations)
+          if (mark && markItems && annotations.length) {
+            // 추론한 문구는 뒤의 그림 영역·벡터 글자 검사에도 쓰므로 원본을 바꾸지 않는다.
+            const runs = markItems.map(item => ({ ...item }))
+            applyLinkAnnotations(runs, annotations)
+            const linked = watermarkText(runs)
+            if (linked !== mark.text) {
+              mark.linked = linked
+              totalTextBytes += (linked.length - mark.text.length) * 2
+            }
+          }
         } catch { /* 어노테이션 파싱 실패 무시 */ }
 
         // Downstream table/header/page-break geometry assumes an origin of (0,0).
         // Translate both text and graphics, after annotations have matched user coordinates.
         // Filtering alone would retain text but misclassify a repeated body as a header.
+        const layer = inferred ? visible.concat(inferred) : visible
         const shifted = viewX1 !== 0 || viewY1 !== 0
-        if (shifted) for (const item of visible) { item.x -= viewX1; item.y -= viewY1 }
+        if (shifted) for (const item of layer) { item.x -= viewX1; item.y -= viewY1 }
         const opList = shifted || turn ? {
           fnArray: [OPS.transform, ...rawOps.fnArray],
           argsArray: [turn ? turn.matrix : [1, 0, 0, 1, -viewX1, -viewY1], ...rawOps.argsArray],
@@ -402,11 +482,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         wrapEquationRuns(visible, face => faceNames.get(face))
 
         // 이미지 영역 감지 — 텍스트 없는 큰 이미지는 무음 정보손실이므로 가시화 (ODL 아이디어)
+        // 쪽 블록 추출도 이 목록을 다시 쓴다
         const pageArea = pageW * pageH
-        if (pageArea > 0) {
-          const imageRegions = extractImageRegions(opList.fnArray, opList.argsArray)
+        const pageImageRegions = pageArea > 0 ? extractImageRegions(opList.fnArray, opList.argsArray) : undefined
+        if (pageImageRegions) {
           let uncovered = 0
-          for (const r of imageRegions) {
+          for (const r of pageImageRegions) {
             const area = (r.x2 - r.x1) * (r.y2 - r.y1)
             // 쪽 면적 2% 넘는 그림은 OCR 영역 후보(로고 글 "LAW LIBRARY", ODL 085), 5% 넘는 것만 "읽지 못한 그림" 경고 — 1% 로 내리면
             // 아이콘이 잡음 글("0 0")로 들어와 제목 구조가 흐트러진다(ODL 200 실측)
@@ -418,7 +499,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
             if (area < pageArea * 0.02 && !headerLogo && !textStrip) continue // 작은 장식 이미지 무시
             const large = area >= pageArea * 0.05
             if (large) pagesWithLargeImage.add(i)
-            const hasText = visible.some(it => {
+            const hasText = layer.some(it => {
               const cx = it.x + it.w / 2
               const cy = it.y + (it.h || it.fontSize) / 2
               return cx >= r.x1 && cx <= r.x2 && cy >= r.y1 && cy <= r.y2
@@ -436,14 +517,20 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           if (uncovered > 0) skippedImagePages.set(i, uncovered)
         }
 
-        // 본문 글 밖 여백에 세로로 돌려 찍은 글(arXiv 도장)은 가로 줄 흐름에 섞이면 옆 본문 줄에 붙는다 — 따로 떼어 쪽 첫 문단으로
         const marks = superscriptNoteMarks(visible)
-        if (marks.length) noteMarks.set(i, { marks, seps: footnoteSeparators(extractLines(opList.fnArray, opList.argsArray).horizontals, pageW, pageH) })
+        // 쪽 선은 한 번만 뽑는다. 옮기거나 돌리지 않은 쪽은 opList 가 rawOps 라 위 합성 공백 정리에서 뽑은 선을 그대로 쓴다.
+        // 선을 읽기만 하는 각주 구분선·합성 공백 판정이 쪽 블록 추출(선을 거르고 잇는다)보다 먼저 쓴다
+        let preExtractedLines = !shifted && !turn ? rawExtractedLines : undefined
+        if (marks.length) {
+          preExtractedLines ??= extractLines(opList.fnArray, opList.argsArray)
+          noteMarks.set(i, { marks, seps: footnoteSeparators(preExtractedLines.horizontals, pageW, pageH) })
+        }
+        // 본문 글 밖 여백에 세로로 돌려 찍은 글(arXiv 도장)은 가로 줄 흐름에 섞이면 옆 본문 줄에 붙는다 — 따로 떼어 쪽 첫 문단으로
         const stamp = marginStamp(visible)
         const flow = stamp.length ? visible.filter(it => !stamp.includes(it)) : visible
         // 가로 쪽 두 쪽 모아찍기는 왼쪽 쪽 → 오른쪽 쪽
         const rightArrows = options?.tables !== false ? await detectRightArrowRegions(imagePage, opList.fnArray, opList.argsArray, imageArrowDirections) : []
-        const pageBlocks = orderTwoUpPage(extractPageBlocksWithLines(flow, i, opList, pageW, pageH, undefined, options?.tables !== false, carry, wrapLexicon, rightArrows), pageW, pageH)
+        const pageBlocks = orderTwoUpPage(extractPageBlocksWithLines(flow, i, opList, pageW, pageH, undefined, options?.tables !== false, carry, wrapLexicon, rightArrows, pageImageRegions, preExtractedLines), pageW, pageH)
         if (stamp.length) pageBlocks.unshift({ type: "paragraph", text: [...stamp].sort((a, b) => a.y - b.y).map(it => it.text).join(" "), pageNumber: i })
         for (const b of pageBlocks) blocks.push(b)
 
@@ -456,7 +543,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         } catch { /* 이미지 추출 실패가 텍스트 파싱을 막지 않도록 */ }
 
         // 이미지 기반 PDF 감지 + 크기 제한용 문자 수 집계 + 페이지 품질 신호
-        let pageText = ""
+        if (pageText) totalChars += pageText.replace(/\s/g, "").length
         for (const b of pageBlocks) {
           let t = b.text || ""
           // 표 블록은 text 없이 table만 가지므로 셀 텍스트도 집계 — 괘선 양식(표-전용)
@@ -471,9 +558,20 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           pageText += pageText ? "\n" + t : t
         }
         // 텍스트층 밖 곡선 글자 — 글자를 채운 경로로 그린 쪽은 텍스트층 신호만으론 멀쩡해 보인다 (vector-glyphs.ts)
-        const vector = scanVectorGlyphs(opList.fnArray, opList.argsArray, visible)
+        const vector = scanVectorGlyphs(opList.fnArray, opList.argsArray, layer)
         const quality = computePageQuality(i, pageText, vector.glyphs)
         pageQuality.push(quality)
+        // 긴 표시 문구가 이웃한 스캔의 OCR을 막지 않도록 이 쪽에 모자란 글자 수까지만 센다.
+        if (mark?.text && !inferred && !pageImageRegions?.length && !vector.glyphs && (!quality.textChars || textLayerUsable(quality))) {
+          const shortfall = Math.max(0, MIN_TEXT_PER_PAGE - quality.textChars)
+          if (!shortfall || mark.text.replace(/\s/g, "").length >= shortfall) {
+            markCharsForDetection += shortfall
+            markedTextPages.add(i)
+          }
+        }
+        // 표시 문구 외에 글이 있으면 같은 제목일 수 있으므로 OCR 첫 줄과 합치지 않는다.
+        if (mark && options?.ocrWatermark && typeof options.ocr === "function" && !layer.length && pagesWithLargeImage.has(i) &&
+            (fullScan ?? hasFullPageImage(rawOps, view))) mark.scan = true
         // 회전·원점 이동 쪽은 OCR 래스터 좌표가 사용자 공간과 어긋나 종전대로(래스터 괘선) 둔다
         if (options?.ocr && quality.ocrReason === "vector_text" && rotate % 360 === 0 && viewX1 === 0 && viewY1 === 0) {
           vectorPageOps.set(i, ocrVectorOps(opList, vector.paths))
@@ -493,20 +591,27 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       }
     }
 
+    // 쪽 루프 뒤에는 hayro 문서를 쓰지 않는다(OCR·쪽 그림·수식은 pdfiumBuffer 사본). 뒤 단계 전에 닫아 엔진 메모리를 먼저 돌려준다.
+    // 뒤에서 볼 값만 미리 읽어 둔다
+    const contentBombs = doc.inputGuard.contentBombs
+    const openDecodeLimits = doc.openDecodeLimits
+    guardEdits = doc.inputGuard.edits
+    doc.close()
+    docClosed = true
+
     // 압축 폭탄으로 풀지 않은 내용 스트림: 내용이 빈 쪽이 그 쪽이다(빈 쪽이 없으면 문서 단위로)
-    if (doc.inputGuard.contentBombs) {
+    if (contentBombs) {
       const bomb = `풀면 ${MAX_CONTENT_BYTES / 1048576}MB 를 넘어 읽지 않았습니다 (압축 폭탄 의심)`
       if (emptyPages.length) for (const p of emptyPages) { bombPages.add(p); warnings.push({ page: p, message: `페이지 ${p} 내용 스트림이 ${bomb}`, code: "PARTIAL_PARSE" }) }
-      else warnings.push({ message: `내용 스트림 ${doc.inputGuard.contentBombs}개가 ${bomb}`, code: "PARTIAL_PARSE" })
+      else warnings.push({ message: `내용 스트림 ${contentBombs}개가 ${bomb}`, code: "PARTIAL_PARSE" })
     }
     /** pdfium(OCR·쪽 그림·수식)에 맡기지 않는 쪽: 압축 폭탄 의심 쪽, 문서를 여는 동안 걸렸으면 모든 쪽 */
-    const bombSuspect = (p: number) => doc.openDecodeLimits > 0 || bombPages.has(p)
+    const bombSuspect = (p: number) => openDecodeLimits > 0 || bombPages.has(p)
     const parsedPageCount = parsedPages || (pageFilter ? pageFilter.size : effectivePageCount)
-    // 문서 단위 이미지 기반 판정 (평균 10자/페이지 미만 = 텍스트층 부재)
-    const isImageBased = pageFilter?.size !== 0 && totalChars / Math.max(parsedPageCount, 1) < 10
+    const isImageBased = pageFilter?.size !== 0 && (totalChars + markCharsForDetection) / Math.max(parsedPageCount, 1) < MIN_TEXT_PER_PAGE
 
     // ── OCR 실행 (옵션) — 페이지 단위 선정·병합 ──
-    // 대상: "force"=전 페이지 / 문서가 이미지 기반=전 페이지 /
+    // 대상: "force"=전 페이지 / 문서가 이미지 기반=표시 문구와 본문을 이미 읽은 쪽을 뺀 전 페이지 /
     //       그 외=품질 신호가 OCR 을 권하는 페이지만 (깨진 텍스트층 포함 — F1,
     //       혼합 문서의 스캔 페이지 포함 — F2). 정상 페이지 파싱 결과는 유지 (F3).
     const ocrDone = new Set<number>()
@@ -527,7 +632,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       const inScope = (p: number) => !pageFilter || pageFilter.has(p)
       const targets = new Set<number>()
       if (options?.ocr === "force" || isImageBased) {
-        for (let i = 1; i <= effectivePageCount; i++) if (inScope(i)) targets.add(i)
+        for (let i = 1; i <= effectivePageCount; i++) {
+          if (inScope(i) && (options?.ocr === "force" || !markedTextPages.has(i))) targets.add(i)
+        }
       } else {
         for (const pq of pageQuality) {
           if (!pq.needsOcr) continue
@@ -565,8 +672,19 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
               const needsOcr = pq?.needsOcr
               if (options?.ocr === "force" || isImageBased || needsOcr) {
                 // 텍스트층 글자가 멀쩡히 있는 쪽(글자가 적어 low_text 나 이미지 기반 문서로 잡혔다)은 OCR 이 더 많이 읽었을 때만 바꾼다.
-                // 종전엔 1쪽 "Hello" PDF 가 기본 parse 에서 OCR 이 읽은 "H" 로 바뀌었다
-                if (options?.ocr !== "force" && pq && textLayerUsable(pq) && nonSpaceChars(obs) <= pq.textChars) { textKept.add(p); continue }
+                // OCR 첫 줄에 그대로 되풀이된 표시 문구는 본문 글자 수에서 뺀다. 표시 문구만 읽은 쪽은 실패다.
+                const mark = labels.get(p)
+                const repeatedChars = mark && startsWithMark(obs[0], p, mark.text) ? mark.text.replace(/[ \t\n\r]/g, "").length : 0
+                const usable = options?.ocr !== "force" && pq && textLayerUsable(pq)
+                if (repeatedChars || usable) {
+                  const read = nonSpaceChars(obs) - repeatedChars
+                  if (repeatedChars && !read) {
+                    warnings.push({ page: p, message: `페이지 ${p} OCR 결과가 워터마크 문구뿐입니다`, code: "OCR_FAILED" })
+                    continue
+                  }
+                  if (usable && read <= pq.textChars) { textKept.add(p); continue }
+                }
+                if (!obs.length) continue
                 replacePages.add(p)
                 ocrDone.add(p)
                 continue
@@ -586,7 +704,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
               pushAll(blocks, merged)
             }
             for (const pq of pageQuality) if (ocrDone.has(pq.page)) pq.ocrApplied = true
-            warnings.push({
+            if (ocrDone.size) warnings.push({
               message: `${ocrDone.size}개 페이지에 OCR 적용 (${mode === "builtin" ? "내장 PP-OCRv5" : "사용자 프로바이더"})`,
               code: "OCR_APPLIED",
             })
@@ -623,7 +741,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // 그림도 글자 경로도 없고, 내용 스트림이 있는데 그린 것이 없는 쪽(엔진이 잘못된 연산자에서 해석을 멈춘 쪽 등)이나 압축 폭탄으로 건너뛴
     // 내용 스트림뿐이면 OCR 로도 읽을 것이 없다: "OCR 이 필요합니다" 대신 읽지 못한 내용으로 알린다
     const nothingToOcr = pagesWithLargeImage.size === 0 && uncoveredImageRegions.size === 0 && !pageQuality.some(q => q.ocrReason === "vector_text")
-    if (isImageBased && ocrDone.size === 0 && textKept.size === 0 && nothingToOcr && (doc.inputGuard.contentBombs > 0 || unreadPages.length > 0 || offPagePages.length > 0)) {
+    if (isImageBased && ocrDone.size === 0 && textKept.size === 0 && nothingToOcr && (contentBombs > 0 || unreadPages.length > 0 || offPagePages.length > 0)) {
       const list = (p: number[]) => `${p.slice(0, 10).join(", ")}${p.length > 10 ? " …" : ""}`
       const where = unreadPages.length ? `내용 스트림이 있는데 글·그림을 하나도 얻지 못한 쪽 ${list(unreadPages)}`
         : offPagePages.length ? `글자를 모두 쪽 밖에 찍은 쪽 ${list(offPagePages)}` : "압축 폭탄으로 건너뛴 내용 스트림"
@@ -680,9 +798,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     if (options?.removeHeaderFooter !== false && (parsedPageCount >= 3 || headerContext.length)) {
       const removed = removeHeaderFooterBlocks(blocks, pageHeights, warnings, noteMarks, false, headerContext)
       const running = runningLinePatterns(removed.map(ri => blocks[ri]), pageHeights)
-      // 필터링된 블록 제거 (뒤에서부터 삭제)
-      for (let ri = removed.length - 1; ri >= 0; ri--) {
-        blocks.splice(removed[ri], 1)
+      // 필터링된 블록 제거. removed 는 오름차순·중복 없음이라 한 번 훑어 앞으로 당긴다
+      if (removed.length > 0) {
+        const drop = new Set(removed)
+        let w = 0
+        for (let r = 0; r < blocks.length; r++) if (!drop.has(r)) blocks[w++] = blocks[r]
+        blocks.length = w
       }
       // 쪽 높이 문단·쪽 끝까지 내려온 표에 흡수된 같은 머리·바닥글
       const stripped = stripAbsorbedRunningLines(blocks, pageHeights, running)
@@ -699,7 +820,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // 괘선 상자 머리말·꼬리말(표 블록) — 쪽 넘김 표 병합 뒤라야 상자가 갈라 두던 이웃 쪽 표를 잇지 않는다 (block-detect.ts)
     if (options?.removeHeaderFooter !== false && parsedPageCount >= 3) {
       const boxes = removeHeaderFooterBlocks(blocks, pageHeights, warnings, noteMarks, true)
-      for (let ri = boxes.length - 1; ri >= 0; ri--) blocks.splice(boxes[ri], 1)
+      if (boxes.length > 0) {
+        const drop = new Set(boxes)
+        let w = 0
+        for (let r = 0; r < blocks.length; r++) if (!drop.has(r)) blocks[w++] = blocks[r]
+        blocks.length = w
+      }
     }
     // 칸 클립 없는 PDF 의 보도자료 연락처 표 4열 → HWPX 서식 6열 (contact-table.ts)
     splitContactTables(blocks)
@@ -752,6 +878,27 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // 한국어 리스트 감지 — 공문서 계층 라벨(1.→가.→1)→가)→①) 시퀀스 검증
     detectKoreanListBlocks(blocks)
 
+    // 표·문단·쪽 사이를 모두 이은 뒤에만 쪽별 독립 문단을 넣는다. 표시 문구가 유일한 쪽도 보존한다.
+    const watermarks = new Map<number, IRBlock>()
+    if (labels.size) {
+      const body = blocks.slice()
+      blocks.length = 0
+      let at = 0
+      for (const [pageNumber, mark] of labels) {
+        while (at < body.length && (body[at].pageNumber ?? 0) < pageNumber) blocks.push(body[at++])
+        const first = body[at]
+        if (mark.scan && ocrDone.has(pageNumber) && !first?.bbox && startsWithMark(first, pageNumber, mark.text)) {
+          if (mark.linked) first.text = mark.linked + first.text.slice(mark.text.length)
+          watermarks.set(pageNumber, first)
+        } else {
+          const block: IRBlock = { type: "paragraph", text: mark.linked ?? mark.text, pageNumber }
+          watermarks.set(pageNumber, block)
+          blocks.push(block)
+        }
+      }
+      while (at < body.length) blocks.push(body[at++])
+    }
+
     // 메트릭 수집 끝났으니 블록 텍스트의 C0/C1 제어문자(NUL 등) 정리
     sanitizeBlockControlChars(blocks)
     // 1×1 상자는 원문 기하에서 얻은 문단·중첩표 순서로 편다. keep 모드의 원 구조는 반환 blocks 에 남긴다.
@@ -769,7 +916,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     outBlocks = relocateEndnotes(outBlocks)
     // 쪽번호는 쪽 위·아래 가장자리 띠에서 쪽과 함께 느는 숫자 문단뿐이다. 본문 한가운데 홀로 선 숫자(차트 축 눈금 "0"·"500", 장 번호 "2")는 글이다
     // removeHeaderFooter: false 면 쪽번호도 글로 남긴다(머리글·바닥글과 같은 쪽 가장자리 띠)
-    if (options?.removeHeaderFooter !== false) outBlocks = dropPageNumberLines(outBlocks, pageHeights, pageCount)
+    if (options?.removeHeaderFooter !== false) outBlocks = dropPageNumberLines(outBlocks, pageHeights, pageCount, watermarks)
     joinLatinCellWraps(outBlocks)
     // 보이지 않는 틀 표 풀기 (v4.17.0, table/layout-frames) — 표 잇기(쪽 넘김·칸 이어짐)가 끝나 칸마다 보이는 변(cell-edges)이 제자리에
     // 있고 쪽번호 거르기(bbox 없는 문단을 버린다)도 지난 뒤. 새로 짠 표에는 PDF 표 곁정보(table-meta)가 없지만 여기서부터는 그 곁정보를
@@ -803,15 +950,38 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     }
 
     // blocksToMarkdown로 통일 — 헤딩 마크다운 반영 (HWP5/HWPX와 일관성)
-    const finishMarkdown = (bs: IRBlock[]): string => mergeLinkRuns(cleanPdfText(blocksToMarkdown(bs, { tableFormat: options?.tableFormat }), { keepLoneNumbers: true, keepPageNumbers: options?.removeHeaderFooter === false }))
+    // 줄표로 감싼 숫자 워터마크가 있는 곳에서만 렌더를 나눈다. 글이 같은 쪽번호와 구분하려면 블록이 필요하다.
+    const numbered = new Set<IRBlock>()
+    if (options?.removeHeaderFooter !== false) {
+      for (const mark of watermarks.values()) {
+        const first = mark.text?.split(/[\r\n]/, 1)[0] ?? ""
+        if (/^[-–—]$/.test(first) || first.search(DASHED_PAGE_NUMBER) === 0) numbered.add(mark)
+      }
+    }
+    const render = (bs: IRBlock[]) => mergeLinkRuns(cleanPdfText(blocksToMarkdown(bs, { tableFormat: options?.tableFormat }), {
+      keepLoneNumbers: true, keepPageNumbers: options?.removeHeaderFooter === false, keepFirstPageNumber: numbered.has(bs[0]),
+    }))
     // gfm 표 id 는 반환 blocks(IR) 순서로 먼저 — 마크다운용 outBlocks 는 같은 표 객체를 공유하므로 청크·쪽 렌더와 id 가 맞는다
     if (options?.tableFormat === "gfm") assignTableIds(blocks)
-    let markdown = finishMarkdown(outBlocks)
+    const parts: string[] = []
+    let start = 0
+    if (numbered.size) for (let i = 1; i < outBlocks.length; i++) {
+      if (!numbered.has(outBlocks[i])) continue
+      parts.push(render(outBlocks.slice(start, i)))
+      start = i
+    }
+    const markdown = start ? [...parts, render(outBlocks.slice(start))].filter(Boolean).join("\n\n") : render(outBlocks)
     const outline = collectPdfOutline(outBlocks)
 
     return {
       markdown,
-      pages: blocksToPages(splitPageTables(splitPageBreakWraps(outBlocks)), finishMarkdown),
+      pages: blocksToPages(splitPageTables(splitPageBreakWraps(outBlocks)), bs => {
+        // 이은 표·문단을 쪽별로 나누며 앞으로 온 조각보다 워터마크를 먼저 둔다.
+        const mark = watermarks.get(bs[0].pageNumber ?? 0)
+        const i = mark ? bs.indexOf(mark) : -1
+        if (i > 0) bs.unshift(bs.splice(i, 1)[0])
+        return render(bs)
+      }),
       blocks,
       metadata,
       outline: outline.length > 0 ? outline : undefined,
@@ -824,7 +994,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       ...(pageImages ? { pageImages } : {}),
     }
   } finally {
-    doc.close()
+    if (!docClosed) doc.close()
   }
 }
 

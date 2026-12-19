@@ -16,11 +16,14 @@ import { blocksToMarkdown, escapeLiteralDollar, MAX_TABLE_CELLS, newTableCellBud
 import { escapeLiteralTags } from "../script-tags.js"
 import { MAX_SHEET_COLS, MAX_SHEET_TEXT, MAX_SHEETS, sheetCapWarning, sheetToBlocks, type SheetMerge, type SheetTextBudget } from "./sheet-blocks.js"
 import { readZipEntry } from "../hwpx/parser-shared.js"
-import { sheetChartBlocks, sheetPartReads, sheetShapeTexts } from "./sheet-charts.js"
+import { sheetChartBlocks, sheetDrawingItems, sheetPartReads } from "./sheet-charts.js"
+import { XlsxImages } from "./sheet-pictures.js"
 import { sheetComments } from "./sheet-comments.js"
 import { applySheetLinks } from "./sheet-links.js"
 import { decodeXstring } from "./xstring.js"
 import { locateMemoBlocks } from "../memo-notes.js"
+import { percentDecimals, percentText, type PercentDigits } from "./percent-format.js"
+export { percentDecimals, percentText, type PercentDigits }
 
 // ─── 상수 ────────────────────────────────────────────
 
@@ -419,38 +422,6 @@ function parseStyleDateXfs(xml: string, warnings?: ParseWarning[], digitXfs?: Ma
   return dateXfs
 }
 
-/** 백분율 서식의 소수 자리: max 까지 반올림하고, min 을 넘는 끝 0 은 뺀다("0.##%" 은 0~2) */
-export interface PercentDigits { min: number; max: number }
-
-/** 백분율 서식의 소수 자리 (내장 9 "0%"·10 "0.00%", 따옴표·역슬래시 밖에 % 가 든 사용자 서식). 아니면 null (ECMA-376 §18.8.30) */
-function percentDecimals(fmtId: number, custom: Map<number, string>): PercentDigits | null {
-  if (fmtId === 9) return { min: 0, max: 0 }
-  if (fmtId === 10) return { min: 2, max: 2 }
-  const code = custom.get(fmtId)
-  if (!code) return null
-  // 첫 구역(양수)만, 따옴표 글·역슬래시 글자는 빼고 본다
-  const first = code.split(";")[0].replace(/"[^"]*"|\\./g, "")
-  if (!first.includes("%") || /[yYmMdDhHsS]/.test(first)) return null
-  const digits = (/\.([0#?]+)/.exec(first)?.[1] ?? "").slice(0, 30) // 엑셀 소수 자리 상한 30
-  return { min: digits.lastIndexOf("0") + 1, max: digits.length }
-}
-
-/**
- * 백분율 칸 값: 엑셀 화면처럼 100 을 곱해 % 를 붙인다(0.25 → "25%"). 숫자가 아니면 null.
- * 엑셀은 15자리 십진 값을 반올림한다. 이진 값을 곱해 toFixed 하면 0.285 가 28.499… 라 "28%"(화면 29%)가 됐다: 0.00% 서식의 끝자리 5 는 절반 가까이 틀렸다
- */
-export function percentText(raw: string, { min, max }: PercentDigits): string | null {
-  const n = Number(raw.trim())
-  if (!raw.trim() || !Number.isFinite(n)) return null
-  const [mantissa, exp] = Math.abs(n).toExponential(14).split("e")
-  const digits = BigInt(mantissa.replace(".", "")), shift = Number(exp) - 14 + 2 + max
-  const scaled = shift >= 0 ? digits * 10n ** BigInt(shift) : (digits + 5n * 10n ** BigInt(-shift - 1)) / 10n ** BigInt(-shift)
-  const text = scaled.toString().padStart(max + 1, "0"), point = text.length - max
-  let end = text.length
-  while (end > point + min && text[end - 1] === "0") end--
-  return `${n < 0 ? "-" : ""}${text.slice(0, point)}${end > point ? "." + text.slice(point, end) : ""}%`
-}
-
 // ─── 시트 목록 파싱 ─────────────────────────────────────
 
 interface SheetInfo {
@@ -612,9 +583,11 @@ function parseWorksheet(
         }
 
         // 계산한 적 없는 수식만 수식으로 보인다. t="str" 의 빈 값은 =IF(B3="","",…) 가 낸 빈칸이다(종전엔 빈칸 자리에 수식 글이 나갔다).
+        // t 없는 <v></v> 는 값을 저장하지 않는 프로그램이 쓴 꼴이라 수식, t="str" 이어도 <v> 가 아예 없으면 결과가 없어 수식이다.
         // 공유 수식은 둘째 칸부터 <f/> 에 글이 없다("=" 하나만 나갔다)
-        const formula = !value && type !== "str" && fElements.length > 0 ? getTextContent(fElements[0]) : ""
-        if (formula) value = `=${cellText(formula)}`
+        const computedEmpty = type === "str" && vElements.length > 0
+        const formula = !value && !computedEmpty && fElements.length > 0 ? getTextContent(fElements[0]) : ""
+        if (formula.trim()) value = `=${cellText(formula)}`
 
         // 행은 희소(Map), 행 안도 희소 — 열 끝(XFD)까지 받으니 앞 빈 칸을 채우면 먼 칸 하나가 1만 6천 칸을 깐다
         let row = rows.get(pos.row)
@@ -718,6 +691,8 @@ export async function parseXlsxDocument(
   if (capWarning) warnings.push(capWarning)
   const textBudget: SheetTextBudget = { left: MAX_SHEET_TEXT }
   const partReads = sheetPartReads()
+  // 그림: QR(qrCodes)은 images: false 여도 그림을 읽는다(바이트는 parse() 가 뗀다, DOCX·ODT 와 같다)
+  const pictures = new XlsxImages(zip, warnings, options?.images !== false || !!options?.qrCodes)
   // 읽은 시트 파트 → 처음 읽은 시트 이름. 시트 여럿이 같은 파트를 가리키면(관계 Target 이 같다) 같은 표를 시트 수만큼 다시 만들었다(658KB 별칭 30개 31초·1.9GB)
   const readParts = new Map<string, string>()
   for (let i = 0; i < processedSheets; i++) {
@@ -775,8 +750,13 @@ export async function parseXlsxDocument(
           warnings.push({ page: i + 1, message: `시트 "${sheet.name}": 차트 ${cells.refused - refused}개는 표 격자가 글 있는 칸의 ${SPARSE_GRID_RATIO}배를 넘거나 통합 문서 표 칸 예산(${MAX_TABLE_CELLS})을 넘어 표 대신 글을 문단으로 냈습니다`, code: "TRUNCATED_TABLE" })
         }
       }
-      // 도형·글상자 글: 시트 표 뒤 문단으로(칸 밖에 띄운 글도 문서 내용이다). 시트 표와 같은 글자 예산에 든다
-      for (const text of await sheetShapeTexts(zip, sheetPath, partReads, textBudget)) blocks.push({ type: "paragraph", text, pageNumber: i + 1 })
+      // 도형·글상자 글과 그림: 시트 표 뒤에 그리기 파트에 놓인 차례대로(칸 밖에 띄운 글도 문서 내용이다). 도형 글은 시트 표와 같은 글자 예산에 든다
+      // 그림은 xlsxImages 를 켰을 때만(본문 칸 밖 자료, 끄면 출력 불변)
+      for (const item of await sheetDrawingItems(zip, sheetPath, partReads, textBudget, options?.xlsxImages === true, !!options?.imageAlt)) {
+        if (item.kind === "text") { blocks.push({ type: "paragraph", text: item.text, pageNumber: i + 1 }); continue }
+        const filename = await pictures.name(item.part, i + 1)
+        if (filename) blocks.push({ type: "image", text: filename, pageNumber: i + 1, ...(item.alt ? { alt: item.alt } : {}) })
+      }
       // 칸 메모 — 본문 표에는 섞지 않고 결과 memos 로(HWP·HWPX 메모와 같다)
       for (const m of await sheetComments(zip, sheetPath, rows, partReads)) memos.push(m) // 칸 메모 수십만 개도 펼침 인자 스택 넘침 없이
       if (partReads.repeats > repeats) {
@@ -828,5 +808,9 @@ export async function parseXlsxDocument(
   const markdown = blocksToMarkdown(blocks, { tableFormat: options?.tableFormat })
   const located = memos.length ? locateMemoBlocks(blocks, memos, warnings) : []
 
-  return { markdown, blocks, metadata, warnings: warnings.length > 0 ? warnings : undefined, ...(located.length ? { memos: located } : {}) }
+  return {
+    markdown, blocks, metadata, warnings: warnings.length > 0 ? warnings : undefined,
+    ...(pictures.images.length ? { images: pictures.images } : {}),
+    ...(located.length ? { memos: located } : {}),
+  }
 }

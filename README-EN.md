@@ -20,7 +20,7 @@ kordoc lets AI read and write Korean government documents. It converts HWP 3.x/5
 
 <sub>Actual output for one statute annex given as HWP, HWPX, PDF and a scanned image. All four read the merged cells (`rowspan`, `colspan`) into the same table structure. OCR turns on automatically for images.</sub>
 
-- 📊 **0.965 overall on the public PDF benchmark**: opendataloader-bench, 200 documents, higher than the 12 parsers on the public leaderboard (as recorded on 2026-09-29; measured on 4.24.50). [Measurement details](docs/benchmarks-en.md#pdf--markdown--opendataloader-bench)
+- 📊 **0.965 overall on the public PDF benchmark**: opendataloader-bench, 200 documents, higher than the 12 parsers on the public leaderboard (as recorded on 2026-09-29; measured on 4.24.50). [Measurement details](docs/benchmarks/opendataloader-bench-en.md#pdf--markdown--opendataloader-bench)
 - 🇰🇷 **100% Korean document table structure match**: all **10,344 visible tables** from 2,424 original HWPX documents. [Validation](#validation)
 - 🧩 **Published in the Claude plugin directory**: **1,700+ installs** (as of 2026-11-14). Also listed on the official MCP Registry.
 
@@ -111,7 +111,7 @@ await writeFile("report.hwpx", Buffer.from(hwpx))
 
 ## Features
 
-- **Read**: Markdown, IR, page text, RAG chunks, local OCR (handwriting included), QR code values in images (`--qr-codes`), one image format for all images (`--image-format png|webp`), chart data as tables and SmartArt as lists (`--charts`, HWP, HWPX, DOCX, PPTX, XLSX)
+- **Read**: Markdown, IR, page text, RAG chunks, local OCR (handwriting included), QR code values in images (`--qr-codes`), one image format for all images (`--image-format png|webp`), chart data as tables and SmartArt as lists (`--charts`, HWP, HWPX, DOCX, PPTX, XLSX, ODT), chart drawings as PNG or WebP (`--chart-images`, HWP, HWPX, needs `@rhwp/core` and `sharp`)
 - **Compare and edit**: Block/cell diffs, format-preserving HWPX/HWP patches, new content in a sample's format
 - **Create**: Markdown → HWPX or HWP (HWP needs `npm install @rhwp/core`, then `-o doc.hwp`), government-document presets, department templates (`--template`) and the look of a report PDF (`--layout`), TOC page numbers, tables, equations and charts
 - **Convert**: HWP 5.x → HWPX keeping its formatting (fonts, paragraph shapes, tables, pictures, shapes, equations, headers, footnotes, charts; distribution-protected and track-changes documents included). PDF, DOCX and others become HWPX from what was read with `-o document.hwpx`

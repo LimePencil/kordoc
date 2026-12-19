@@ -2,7 +2,7 @@
 
 import { tidyScriptTags } from "../script-tags.js"
 import {
-  createParaTextState, appendParaText, LITERAL_DOLLAR_MARK, LITERAL_LT_MARK, resolveLiteralLt, TAG_PARA_HEADER, TAG_PARA_TEXT, TAG_CHAR_SHAPE, TAG_PARA_RANGE_TAG, RANGE_TRACK_DELETE,
+  createParaTextState, appendParaText, appendTrackDeleteRanges, LITERAL_DOLLAR_MARK, LITERAL_LT_MARK, resolveLiteralLt, TAG_PARA_HEADER, TAG_PARA_TEXT, TAG_CHAR_SHAPE, TAG_PARA_RANGE_TAG,
   TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_TABLE, TAG_SHAPE_COMPONENT, TAG_SHAPE_COMPONENT_CONTAINER,
   TAG_SHAPE_COMPONENT_PICTURE, TAG_SHAPE_COMPONENT_OLE, TAG_FOOTNOTE_SHAPE, TAG_EQEDIT, type HwpRecord, type HwpDocInfo, type IndexedControlResolver,
 } from "./record.js"
@@ -20,16 +20,20 @@ import { takeTocLeaders } from "../toc-entry.js"
 import { composeText } from "../shared/pua.js"
 import { formButtonLabel, formProps } from "../shared/form-object.js"
 import { collectImageBlocks } from "./images.js"
-import { MAX_NEST_DEPTH, createHwp5DocState, type Hwp5DocState, type Hwp5Ctx, type ParsedCtrl } from "./body-state.js"
+import { MAX_NEST_DEPTH, createHwp5DocState, type Hwp5DocState, type Hwp5Ctx, type Hwp5PageMap, type ParsedCtrl } from "./body-state.js"
 import {
   CTRL_TBL, CTRL_GSO, CTRL_PIC, CTRL_EQED, CTRL_HEAD, CTRL_FOOT, CTRL_FN, CTRL_EN, CTRL_ATNO, CTRL_NWNO, CTRL_PGNP, CTRL_PGHD,
   CTRL_IDXM, CTRL_BOKM, CTRL_TCPS, CTRL_TDUT, CTRL_TCMT, CTRL_SECD, CTRL_COLD, CTRL_FORM, CTRL_OLE, NO_SPAN_CTRLS, TEXT_CTRLS,
   isFieldCtrlId, normalizeCtrlId, fillMemoTexts, wcharAt, applyFieldEffect, isClickHereGuideText,
 } from "./body-ctrl.js"
 import {
-  extractEquationFromSlice, nestedText, A4_HEIGHT, keepUnlessPageSpanning, tableRowCap, tableZones, arrangeCells, pictureToImageBlock,
+  extractEquationFromSlice, nestedText, A4_HEIGHT, keepUnlessPageSpanning, tableRowCap, tableZones, arrangeCells, pictureToImageBlock, objectDescription,
   type Hwp5Cell,
 } from "./body-objects.js"
+import { userCommentText } from "../hwpx/section-shape.js"
+import { cleanImageAlt } from "../shared/image-alt.js"
+import { markRepeatHeader, markRowPages } from "../hwp-table-page.js"
+import { CELL_PARA_PAGES } from "../table/layout-frames.js"
 import { scriptLookup, deletedLookup, emphasisLookup, emphasisSpans, resolveCharStyle } from "./body-style.js"
 
 // 나눈 모듈의 이름을 이 파일에서도 그대로 내보낸다(바깥 import 줄 유지)
@@ -53,7 +57,7 @@ export function parseSection(
   warnings: ParseWarning[],
   sectionNum: number,
   doc?: Hwp5DocState,
-  pageMap?: { base: number; pageAtPara: number[] },
+  pageMap?: Hwp5PageMap,
   tableIds?: Map<number, string>,
 ): IRBlock[] {
   const ctx: Hwp5Ctx = {
@@ -132,11 +136,7 @@ function parseParagraph(records: HwpRecord[], start: number, end: number, ctx: H
         charShapeRuns.push([rec.data.readUInt32LE(offset), rec.data.readUInt32LE(offset + 4)])
       }
     } else if (rec.tagId === TAG_PARA_RANGE_TAG && rec.level === baseLevel + 1 && ctx.doc.trackChanges) {
-      // 구조: [시작(u32) + 끝(u32) + 종류·데이터(u32)] * N
-      for (let offset = 0; offset + 11 < rec.data.length; offset += 12) {
-        const from = rec.data.readUInt32LE(offset), to = rec.data.readUInt32LE(offset + 4)
-        if (rec.data.readUInt32LE(offset + 8) >>> 24 === RANGE_TRACK_DELETE && to > from) deleted.push([from, to])
-      }
+      appendTrackDeleteRanges(rec.data, deleted)
     }
     i++
   }
@@ -341,14 +341,23 @@ function applyCtrlEffect(ctrl: ParsedCtrl, records: HwpRecord[], ctx: Hwp5Ctx): 
   switch (ctrl.id) {
     case CTRL_TBL: {
       // 표를 세우지 않은 표(칸 예산)는 칸 글 문단이 표 자리에 온다
+      // 글자처럼 놓은 표가 든 줄이 뒤 쪽이면 표와 그 안 블록을 그 쪽에 (프리패스 ctrlPages: 본문·칸 안 중첩 표 모두)
+      const cp = ctx.pageMap?.ctrlPages?.get(ctrl.childStart - 1)
+      const paraPage = ctx.page
+      if (cp !== undefined) ctx.page = ctx.pageMap!.base + cp + 1
       const out = parseTableControl(ctrl, records, ctx)
       if (Array.isArray(out)) { if (out.length) ctrl.afterBlocks = out }
       else if (out) ctrl.afterBlocks = [{ type: "table", table: out, pageNumber: ctx.page }]
+      ctx.page = paraPage
       return
     }
     case CTRL_GSO: {
+      const cp = ctx.pageMap?.ctrlPages?.get(ctrl.childStart - 1)
+      const paraPage = ctx.page
+      if (cp !== undefined) ctx.page = ctx.pageMap!.base + cp + 1
       const blocks = parseGsoControl(ctrl, records, ctx)
       if (blocks.length > 0) ctrl.afterBlocks = blocks
+      ctx.page = paraPage
       return
     }
     case CTRL_EQED: {
@@ -611,7 +620,7 @@ function parseTableControl(ctrl: ParsedCtrl, records: HwpRecord[], ctx: Hwp5Ctx)
   }
 
   // 셀: TABLE 레코드 이후의 LIST_HEADER
-  const cells: Hwp5Cell[] = []
+  const cells: Hwp5Cell[] = [], listAt: number[] = []
   let i = tableIdx + 1
   while (i < childEnd) {
     const rec = records[i]
@@ -625,6 +634,7 @@ function parseTableControl(ctrl: ParsedCtrl, records: HwpRecord[], ctx: Hwp5Ctx)
         j++
       }
       cells.push(parseCell(records, i, j, ctx))
+      listAt.push(i)
       i = j
       continue
     }
@@ -656,6 +666,13 @@ function parseTableControl(ctrl: ParsedCtrl, records: HwpRecord[], ctx: Hwp5Ctx)
     if (caption && captionBelow) table.captionBelow = true
     if (sourceId) table.sourceId = sourceId
     keepUnlessPageSpanning(table, cells)
+    markTableRowPages(table, childStart - 1, ctx, records[tableIdx].data)
+    // 칸 문단이 여러 쪽에 놓인 칸: 문단마다 쪽 (틀 표 풀기가 칸 글을 문단으로 꺼낼 때, #373)
+    const pm = ctx.pageMap
+    if (pm?.cellPages?.size) cells.forEach((c, n) => {
+      const marks = pm.cellPages!.get(listAt[n]), target = marks && table.cells[c.rowAddr ?? 0]?.[c.colAddr ?? 0]
+      if (target) CELL_PARA_PAGES.set(target, marks!.map(m => ({ ...m, page: pm.base + m.page + 1 })))
+    })
     return table
   }
 
@@ -669,7 +686,29 @@ function parseTableControl(ctrl: ParsedCtrl, records: HwpRecord[], ctx: Hwp5Ctx)
   if (caption && captionBelow && table.rows > 0) table.captionBelow = true
   if (sourceId && table.rows > 0) table.sourceId = sourceId
   keepUnlessPageSpanning(table, cells)
+  markTableRowPages(table, childStart - 1, ctx, records[tableIdx].data)
+  const pm = ctx.pageMap
+  if (pm?.cellPages?.size && table.rows > 0) {
+    const idxOf = new Map(cells.map((c, n) => [c, listAt[n]]))
+    for (let r = 0; r < cellRows.length; r++) for (let c = 0; c < cellRows[r].length; c++) {
+      const lh = idxOf.get(cellRows[r][c])
+      const marks = lh !== undefined ? pm.cellPages!.get(lh) : undefined
+      const target = marks && table.cells[r]?.[c]
+      if (target) CELL_PARA_PAGES.set(target, marks!.map(m => ({ ...m, page: pm.base + m.page + 1 })))
+    }
+  }
   return table.rows > 0 ? table : null
+}
+
+/** 행 사이에서 쪽을 넘는 본문 표면 칸에 행 쪽 표시 (#369). 프리패스는 본문(깊이 0) 표만 셌다.
+ *  TABLE 속성 bit 2(머리 행 반복)가 서면 머리 칸을 기억해 쪽별 사영이 이어진 쪽 조각 앞에 다시 붙인다 */
+function markTableRowPages(table: IRTable, ctrlIdx: number, ctx: Hwp5Ctx, tableAttr: Buffer): void {
+  const rp = ctx.pageMap?.rowPages?.get(ctrlIdx)
+  // 칸 안 중첩 표는 프리패스가 행 쪽을 센 표(캐시가 담지 않은 중첩 표로 칸을 키운 표, #373)만
+  if (ctx.depth !== 0 && !rp) return
+  const toPage = (p: number): number => ctx.pageMap!.base + p + 1
+  if (rp) markRowPages(table, rp.map(toPage), ctx.pageMap?.rowEnds?.get(ctrlIdx)?.map(toPage))
+  if (tableAttr.length >= 4 && (tableAttr.readUInt32LE(0) & 0x04) !== 0) markRepeatHeader(table)
 }
 
 /**
@@ -779,6 +818,10 @@ function parseGsoControl(ctrl: ParsedCtrl, records: HwpRecord[], ctx: Hwp5Ctx): 
   for (let i = scanStart; i < picEnd; i++) {
     if (records[i].tagId === TAG_SHAPE_COMPONENT_PICTURE) {
       const img = pictureToImageBlock(records[i].data, ctx)
+      if (img && picture && ctx.doc.imageAlt) {
+        const alt = cleanImageAlt(userCommentText(objectDescription(ctrl.data)))
+        if (alt) img.alt = alt
+      }
       if (img) blocks.push(img)
     } else if (records[i].tagId === TAG_SHAPE_COMPONENT_OLE && ctx.doc.oleBlocks && records[i].data.length >= 14) {
       // OLE 개체: 속성(4)·범위(4+4) 뒤 BinData id(u16 @12). 차트는 OOXML 차트 스트림, 엑셀 개체는 시트를 표로 (HWPX 와 같은 표)
@@ -795,7 +838,8 @@ function parseGsoControl(ctrl: ParsedCtrl, records: HwpRecord[], ctx: Hwp5Ctx): 
         }
         continue
       }
-      for (const b of ctx.doc.oleBlocks(storageId)) blocks.push({ ...b, pageNumber: ctx.page })
+      const pageNumber = ctx.pageMap?.oleControlPages?.get(childStart - 1) ?? ctx.page
+      for (const b of ctx.doc.oleBlocks(storageId)) blocks.push({ ...b, pageNumber })
     }
   }
 

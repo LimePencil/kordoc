@@ -38,11 +38,12 @@ const ocrOptions = [
   new Option("--no-ocr").hideHelp(),
   new Option("--ocr-force").hideHelp(),
   new Option("--formula-ocr", "PDF 수식 OCR 활성화 (MFD+MFR ONNX, 첫 사용 시 모델 ~155MB 자동 다운로드)"),
+  new Option("--ocr-watermark", "스캔 OCR 입력에서 연한 워터마크 완화 (실험적)"),
   new Option("--ocr-lines", "내장 OCR 이 읽은 줄(래스터 px 상자·신뢰도)을 --format json 결과 ocrLines 로"),
   new Option("--ocr-lines-all", "--ocr-lines 에 저신뢰로 버린 줄도 dropped 표시로 함께"),
   new Option("--ocr-line-candidates <n>", "--ocr-lines 의 줄마다 인식 모델의 상위 읽기 후보 n 개(1~5)를 candidates 로"),
   new Option("--ocr-chars [n]", "--ocr-lines 의 줄마다 글자별 신뢰도·상자를 chars 로 (n: 글자마다 대안 1~5 개를 함께)"),
-  new Option("--page-images <format>", "OCR 경로가 읽은 페이지를 --format json 결과 pageImages 로: png | webp (무손실, optional dependency sharp 필요)"),
+  new Option("--page-images <format>", "--format json 결과 pageImages 에 쪽 그림을 담는다 (OCR 을 꺼도 가능). png | webp (무손실, sharp 필요) | watermark-reduced (워터마크를 완화한 PNG)"),
   new Option("--ocr-det <model>", "OCR 글줄 검출 모델: mobile (기본) | server (~88MB 첫 사용 시 다운로드) | medium (PP-OCRv6 ~62MB, 기울임·흐림·스캔 입력용) | 로컬 ONNX 경로 (--ocr-det-sha256 필수)"),
   new Option("--ocr-det-sha256 <hex>", "--ocr-det 로컬 파일의 SHA-256 — 다르면 로드 거부"),
   new Option("--ocr-det-long-side <px>", "OCR 글줄 검출 입력 긴 변 (32~4096, 기본 960) — 키우면 작은 글자를 더 잡고 느려진다"),
@@ -70,7 +71,7 @@ program
   .option("--keep-empty-cols", "표 오른쪽 끝 빈 열(서식 입력란) 보존 (#47, 기본 off: 후행 빈 열 트림)")
   .option("--keep-empty-paragraphs", "빈 문단 보존 — 본문은 빈 paragraph 블록, 표 셀은 빈 줄로 (#57, 기본 off: 빈 문단 제거)")
   .option("--include-field-placeholders", "미기입 누름틀 안내문도 출력 — 빈 서식의 칸 용도 보존 (#92, 기본 off: 인쇄되지 않는 안내문 제외)")
-  .option("--memos", "메모(한글 메모 넣기)를 문서 끝 '메모' 절로: 작성자·시각·붙은 글·메모 글 (#180, HWPX·HWP5·DOCX·XLSX·ODT·PPTX). --format json 결과에는 memos 목록이 늘 들어간다")
+  .option("--memos", "메모(한글 메모 넣기)를 문서 끝 '메모' 절로: 작성자·시각·붙은 글·메모 글 (#180, HWPX·HWP5·DOCX·XLSX·ODT·PPTX·PPT). --format json 결과에는 memos 목록이 늘 들어간다")
   .option("--inline-images", "이미지를 base64 data URI 로 마크다운에 인라인 (BMP→PNG 압축, HWP5 전용 — 인라인된 경우만 파일 미저장, 그 외 포맷은 저장 유지)")
   .option("--image-refs", "--format json 에서 이미지 바이트를 인라인하지 않고 파일 참조(images/<문서 이름>/<파일명>)만 남김 (#65 — 이미지가 수백 장인 문서의 직렬화 한계 회피, -o/-d 와 함께 사용)")
   // 환경 변수로도 받는다: 명령줄 인자는 변환하는 동안 같은 PC 의 다른 프로그램이 프로세스 목록에서 볼 수 있다
@@ -78,6 +79,8 @@ program
   .option("--html-tables", "모든 표를 HTML 로 — 파이프 표도 HTML 표로, 태그마다 한 줄씩 들여써 냄")
   .option("--html-cell-links", "HTML 표 셀의 [텍스트](URL)·URL 을 <a href> 로 (뷰어에서 클릭, 기본 꺼짐)")
   .option("--table-format <format>", "표 출력 형식: gfm — 모든 표를 HTML 없이 GFM 파이프 표로, 셀 안 표는 부모 뒤 독립 표 + 관계 표지(<!-- <table … /> -->) (RAG 색인용, --html-tables 와 함께 못 씀)")
+  .option("--row-pages", "표 행마다 원본 쪽 범위(start·end·근거)를 --format json 의 표 rowPages, chunks 의 표 요약에 (#373, PDF·조판 쪽 HWP·HWPX, 기본 꺼짐)")
+  .option("--reflow-pages", "조판 캐시가 없어 쪽을 세지 못한 HWP·HWPX 구역을 렌더러로 줄을 다시 짜서 쪽을 센다 (pageMode reflow, 다시 짠 쪽부터 PAGE_BOUNDARY_APPROXIMATE 경고, 기본 꺼짐: 섹션 근사)")
   .option("--keep-layout-tables", "테두리가 안 보이는 틀 표도 원본 표 구조 그대로 (기본: 보이는 대로 — 틀은 글, 칸으로 조립한 분수는 수식). patch 로 되돌릴 편집본은 이 옵션으로 뽑는다")
   .option("--script-tags", "위·아래첨자를 <sup>·<sub> 로 표기 — PDF 는 기본 끔(논문·수식 PDF 에 권장), HWPX·HWP·DOCX 는 기본 켬")
   .option("--no-script-tags", "첨자 표기 끄기 — 모든 형식에서 평문(\"104 m2\")")
@@ -88,11 +91,13 @@ program
   .option("--drop-blank-images", "거의 한 색인 그림(빈 판·단색 띠·옅은 그러데이션)을 뺀다")
   .option("--max-images <count>", "PDF 문서당 그림 추출 개수 상한 (기본 200)")
   .option("--max-image-bytes <bytes>", "PDF 문서당 추출 그림 누적 바이트 상한 (기본 134217728 = 128MB)")
-  .option("--charts", "차트 값은 표로, SmartArt 는 목록으로 (HWP·HWPX·DOCX·PPTX·XLSX), HWP·HWPX 안 엑셀 개체도 표로")
+  .option("--charts", "차트 값은 표로, SmartArt 는 목록으로 (HWP·HWPX·DOCX·PPTX·XLSX·ODT), HWP·HWPX·PPT 안 엑셀 개체도 표로")
+  .option("--chart-images", "HWP5·HWPX 차트를 그림으로 추출 (optional dependency @rhwp/core 및 sharp 필요)")
   .option("--qr-codes", "그림 속 QR 코드 값을 그림 블록 qr 과 그림 자리 다음 줄에 (optional dependency zxing-wasm 필요)")
-  .option("--image-alt", "그림 설명(대체 텍스트)을 그림 블록 alt 와 그림 자리 다음 줄 \"*그림: 설명*\" 으로 (자동 생성·경로·파일 이름·숫자만인 설명은 뺌, PPTX·DOCX·PPT)")
+  .option("--image-alt", "그림 설명(대체 텍스트)을 그림 블록 alt 와 그림 자리 다음 줄 \"*그림: 설명*\" 으로 (자동 생성·경로·파일 이름·숫자만인 설명은 뺌, PPTX·DOCX·PPT·ODT·HWPX·HWP, XLSX·XLS 는 --xlsx-images 와 함께)")
   .option("--xlsx-percent", "엑셀 백분율 서식 칸을 화면처럼 \"25%\" 로 (기본은 칸의 원래 값 0.25)")
-  .option("--pptx-order <order>", "PPTX 도형 읽는 순서: xml (기본, 저장 순서) | position (화면 위 자리로 위→아래·왼→오른쪽, 제목 먼저)")
+  .option("--xlsx-images", "엑셀(XLSX·XLS) 시트 그림을 시트 표 뒤 그림 블록과 그림 파일로 (기본은 내지 않음)")
+  .option("--pptx-order <order>", "PPTX·PPT 도형 읽는 순서: xml (기본, 저장 순서) | position (화면 위 자리로 위→아래·왼→오른쪽, 제목 먼저)")
   .option("--silent", "진행 메시지 숨기기")
   .action(async (files: string[], opts) => {
     const validFormats = ["markdown", "json", "chunks"]

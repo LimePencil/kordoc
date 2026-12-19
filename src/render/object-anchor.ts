@@ -11,12 +11,23 @@ interface AnchorContext {
 }
 
 /**
+ * 문단 기준 개체의 세로 오프셋. 위로 올린 오프셋(부호 없는 32비트로 저장된 음수)은 쪽 영역 안으로 제한한 개체(flowWithText 1·생략)만
+ * 문단 위에서 멈춘다(꼬리말 글상자 −12126 이 꼬리말 위 121pt 로 뜨던 것). 제한을 끈 개체(flowWithText 0)는 오프셋대로 문단 위로 올라간다
+ * (#389 글 앞 로고 −2967 이 제목을 덮던 것. 한컴 PDF: 글 앞 글상자 −1346 이 문단 위 13.5pt, 위아래 표 −18 아래 글이 0.18pt 위. 칸 안에서도
+ * 제한을 끈 개체는 칸을 벗어난다)
+ */
+export function paraVertOffset(pos: Element | null): number {
+  const vo = num(pos, "vertOffset")
+  return pos?.getAttribute("flowWithText") === "0" ? vo : Math.max(0, vo)
+}
+
+/**
  * 같은 문단의 위아래 배치 개체 둘 이상은 문단 영역 위부터 겹치지 않고 차례로 쌓인다 — 개체마다 문단 위에서 잰 자리(바깥 위 여백 포함)와 바닥.
  * 문서 순서(앵커 글자 순)로, 가로로 겹치는 앞 개체 아래로만 쌓는다(옆에 나란한 개체는 제 오프셋 자리). 겹침 허용(allowOverlap=1) 개체는 쌓지 않는다.
  * 칸 안(cell)에선 위로 올린 오프셋이 문단 위에서 멈춘다. 쌓을 개체가 둘 미만이면 빈 목록
  */
-export function stackedFloatTops(m: ParaModel, memo: ExtentMemo, cell = false): { tops: Map<Element, number>; bottoms: number[] } {
-  const tops = new Map<Element, number>(), bottoms: number[] = []
+export function stackedFloatTops(m: ParaModel, memo: ExtentMemo, cell = false): { tops: Map<Element, number>; bottoms: number[]; objs: ParaObj[] } {
+  const tops = new Map<Element, number>(), bottoms: number[] = [], objs: ParaObj[] = []
   const placed: { x0: number; x1: number; bottom: number }[] = []
   const stackable = m.objs.filter(q => !q.inline && (q.el.getAttribute("textWrap") ?? "TOP_AND_BOTTOM") === "TOP_AND_BOTTOM" && (findChildByLocalName(q.el, "pos")?.getAttribute("vertRelTo") ?? "PARA") === "PARA" && findChildByLocalName(q.el, "pos")?.getAttribute("allowOverlap") !== "1")
   for (const q of stackable.length >= 2 ? stackable.sort((a, b) => a.index - b.index) : []) {
@@ -26,9 +37,57 @@ export function stackedFloatTops(m: ParaModel, memo: ExtentMemo, cell = false): 
     const top = Math.max(below, cell ? Math.max(0, raw) : raw)
     tops.set(q.el, top + num(omQ, "top"))
     const bottom = top + num(omQ, "top") + (q.tag === "tbl" ? Math.max(q.height, measureTableHeight(q.el, memo)) : q.height) + num(omQ, "bottom")
-    placed.push({ x0, x1, bottom }); bottoms.push(bottom)
+    placed.push({ x0, x1, bottom }); bottoms.push(bottom); objs.push(q)
   }
-  return { tops, bottoms }
+  return { tops, bottoms, objs }
+}
+
+/**
+ * 본문 문단의 쌓인 위아래 배치 개체(stackedFloatTops)를 쪽에 흘린 자리. 개체마다 앵커 쪽에서 센 쪽 차이·본문 로컬 위(바깥 위 여백 뒤)·표가 거기서 넘는 쪽(span).
+ * paraTop = 앞 줄 끝으로 잰 문단 위, floor = 같은 쪽 앞 문단 위아래 배치 표 바닥(모르면 0), lineV = 첫 줄 자리, bodyH = 본문 높이. span(el, y) 은 표가 본문 로컬 y 에서 시작할 때 넘는 쪽 수와 끝(본문 로컬).
+ * floorAhead = 앞 문단 위아래 배치 표가 앵커 쪽 뒤 쪽에서 끝났을 때 그 쪽 차이와 바닥.
+ * - 문단 위: 앞 문단의 떠 있는 표가 제 줄 끝보다 아래로 뻗었으면 문단 위는 그 표 아래다. 한컴은 줄을 앵커 쪽에 든 쌓인 개체 아래에 저장하니
+ *   줄 − 앞에서 k 개 쌓은 높이가 앞 표 바닥(floor, 앞 줄 끝보다 아래일 때)과 맞고, k 번째 다음 개체가 그 아래 남은 자리에 안 들면(또는 다 쌓았으면)
+ *   그 자리가 문단 위다(#399 제안요청서 한컴 저장본: PER-004 표 제자리 줄 31015 아래 문단의 표 셋 중 PER-005 만 앵커 쪽, 줄 72305 = 표 바닥 52062
+ *   + PER-005 20243. 앞 줄 끝 33267 에서 쌓아 PER-004 위에 겹쳐 그렸다). k = 0 이면 첫 개체부터 남은 자리에 안 들어 줄만 앵커 쪽 바닥에 남은 것이다
+ *   (한컴 PDF: 연구 노트 끝 문단 줄 76450 = 앞 문단 표 바닥, 표 셋 모두 2쪽 맨 위부터). 맞는 k 가 없으면 앞 줄 끝(한컴 PDF: 외교부 인사 보도자료 끝
+ *   문단의 표 둘은 앞 줄 끝부터, 줄 67819 = 둘 바닥. 맞는지 보지 않고 앞 표 하나만 앵커 쪽으로 보면 둘째 표를 다음 쪽으로 넘긴다), 다만 앞 표 바닥 위로는 쌓지 않는다
+ * - 앞 개체 아래 남은 자리에 안 드는 뒤 표는 다음 쪽 맨 위(바깥 위 여백 뒤, coAnchoredFollower 와 같다), 그 뒤 개체는 그 쪽에서 그 표 아래로 이어 쌓는다.
+ *   쪽을 넘는 표 뒤 개체는 표가 끝난 쪽에서 표 아래로(같은 판: PER-006 은 다음 쪽 맨 위, PER-007 은 그 아래, 뒤 빈 문단 줄 58658 = 두 표 바닥.
+ *   종전엔 두 표를 다음 쪽 맨 위에 겹쳐 그렸다). rhwp 쪽 나눔(MIT)도 같은 문단의 표를 흐름 높이에 차례로 쌓아 쪽을 넘긴다
+ * 쌓을 개체가 둘 미만이면 빈 목록
+ */
+export function flowStackedFloats(m: ParaModel, memo: ExtentMemo, paraTop: number, floor: number, lineV: number, bodyH: number,
+  span: (el: Element, y: number) => { pages: number; endY: number }, floorAhead?: { pages: number; y: number }): Map<Element, { page: number; y: number; pages: number; endY: number }> {
+  const out = new Map<Element, { page: number; y: number; pages: number; endY: number }>()
+  const { tops, bottoms, objs } = stackedFloatTops(m, memo)
+  if (objs.length < 2) return out
+  const whole = (k: number): number => bottoms[k] - (tops.get(objs[k].el)! - num(findChildByLocalName(objs[k].el, "outMargin"), "top"))
+  let top0 = paraTop
+  /** 줄과 맞춘 앵커 쪽 개체 수(0 이면 첫 개체도 다음 쪽) */
+  let onPage = -1
+  const target = Math.max(paraTop, floor)
+  for (let k = objs.length; k >= 0; k--) {
+    const cand = lineV - (k > 0 ? bottoms[k - 1] : 0)
+    if (Math.abs(cand - target) > 100) continue
+    if (k === objs.length || lineV + whole(k) > bodyH) { top0 = Math.max(paraTop, cand); onPage = k; break }
+  }
+  // 줄과 맞지 않아도 앞 표 바닥 위로는 쌓지 않는다(겹침 금지 개체는 앞 개체와 겹치지 않는다). 거기서 첫 개체가 안 들면 다음 쪽
+  if (onPage < 0 && floor > paraTop + 100) { top0 = floor; onPage = 0 }
+  /** 쌓은 자리(문단 위 기준)에서 지금 쪽 본문 위까지 */
+  let page = 0, shift = -top0
+  // 앞 문단의 위아래 배치 표가 앵커 쪽 뒤 쪽에서 끝났으면 그 바닥부터 쌓는다. 흐름은 앞 개체 위로 되돌아가지 않는다(rhwp 쪽 나눔도 흐름 높이에 차례로 쌓는다.
+  // 앞 문단 쌓인 표가 다음 쪽으로 넘어간 뒤 쪽 바닥 아래 78050 에 줄을 둔 저장본: 그 문단 표 셋을 앞 표 셋과 같은 쪽에 겹쳐 그렸다)
+  if (floorAhead && floorAhead.pages > 0) { page = floorAhead.pages; shift = -floorAhead.y; onPage = 0 }
+  objs.forEach((q, k) => {
+    const omT = num(findChildByLocalName(q.el, "outMargin"), "top"), omB = num(findChildByLocalName(q.el, "outMargin"), "bottom")
+    let y = tops.get(q.el)! - shift
+    if ((k > 0 || (onPage === 0 && whole(0) <= bodyH)) && q.tag === "tbl" && bottoms[k] - shift > bodyH && y - omT > 0) { page++; shift = tops.get(q.el)! - omT; y = omT }
+    const sp = q.tag === "tbl" ? span(q.el, y) : { pages: 0, endY: y + q.height }
+    out.set(q.el, { page, y, pages: sp.pages, endY: sp.endY })
+    if (sp.pages > 0) { page += sp.pages; shift = bottoms[k] - (sp.endY + omB) }
+  })
+  return out
 }
 
 /**
@@ -40,7 +99,7 @@ export function linePushedBy(o: ParaObj, lineV: number, paraTop: number | undefi
   const om = findChildByLocalName(o.el, "outMargin")
   // 문단 기준 아래 오프셋도 개체 몫이다(한컴 저장본: vertOffset 750 표에 밀린 빈 문단 줄 33738 = 앞 문단 끝 29540 + 750 + 바깥 여백 + 표 2882)
   const pos = findChildByLocalName(o.el, "pos")
-  const raw = num(pos, "vertOffset"), vo = (pos?.getAttribute("vertRelTo") ?? "PARA") === "PARA" ? Math.max(0, raw >= 2 ** 31 ? raw - 2 ** 32 : raw) : 0
+  const vo = (pos?.getAttribute("vertRelTo") ?? "PARA") === "PARA" ? paraVertOffset(pos) : 0
   // 그림의 위·아래 캡션도 개체 몫이다(한컴 저장본: 아래 캡션 그림에 밀린 쪽 첫 줄 39136 = 바깥 위 852 + 그림 35580 + 바깥 아래 852 + 캡션 줄 1000 + 간격 852).
   // 표는 더하지 않는다: 캡션 달린 표에 더하면 제자리 줄 표를 밀린 줄로 보아 82pt 위로 올렸다(한컴 PDF 는 종전 자리)
   const cap = o.tag === "pic" ? captionExtra(o.el) : 0
@@ -57,8 +116,8 @@ export function anchorObject(o: ParaObj, ox: number, oy: number, baseV: number, 
   const w = o.width, h = o.tag === "tbl" ? Math.max(o.height, measureTableHeight(o.el, ctx.extentMemo)) : o.height
   if (!pos) return { x: ox, y: oy + baseV }
   const voRaw = num(pos, "vertOffset"), voS = voRaw >= 2 ** 31 ? voRaw - 2 ** 32 : voRaw
-  // 문단 기준 개체를 위로 올린 오프셋(부호 없는 32비트 저장 −12126)은 문단 위에서 멈춘다 — reflow 와 같은 규칙(꼬리말 글상자가 121pt 위로 뜨던 것)
-  const vo = (pos.getAttribute("vertRelTo") ?? "PARA") === "PARA" ? Math.max(0, voS) : voS
+  // 문단 기준 개체를 위로 올린 오프셋은 쪽 영역 안으로 제한한 개체만 문단 위에서 멈춘다(paraVertOffset)
+  const vo = (pos.getAttribute("vertRelTo") ?? "PARA") === "PARA" ? paraVertOffset(pos) : voS
   const ho = num(pos, "horzOffset")
   const vrel = pos.getAttribute("vertRelTo") ?? "PARA"
   const hrel = pos.getAttribute("horzRelTo") ?? "PARA"
@@ -133,10 +192,11 @@ export function squareStackTops(m: ParaModel, memo: ExtentMemo): Map<Element, nu
   if (sq.length < 2) return out
   const placed: { x0: number; x1: number; bottom: number }[] = []
   for (const q of sq) {
-    const pos = findChildByLocalName(q.el, "pos"), om = findChildByLocalName(q.el, "outMargin"), raw = num(pos, "vertOffset")
+    const pos = findChildByLocalName(q.el, "pos"), om = findChildByLocalName(q.el, "outMargin")
     const x0 = num(pos, "horzOffset"), x1 = x0 + num(om, "left") + q.width + num(om, "right")
-    const own = Math.max(0, raw >= 2 ** 31 ? raw - 2 ** 32 : raw)
-    const below = maxOf(placed.filter(r => r.x0 < x1 && x0 < r.x1).map(r => r.bottom), 0)
+    // 앞 개체에 밀린 것만 담는다. 위로 올린 제 오프셋(쪽 영역 제한을 끈 개체)은 앞 개체가 없으면 그대로
+    const own = paraVertOffset(pos)
+    const below = maxOf(placed.filter(r => r.x0 < x1 && x0 < r.x1).map(r => r.bottom))
     const top = Math.max(below, own)
     if (below > own) out.set(q.el, top)
     placed.push({ x0, x1, bottom: top + num(om, "top") + (q.tag === "tbl" ? Math.max(q.height, measureTableHeight(q.el, memo)) : q.height) + num(om, "bottom") })

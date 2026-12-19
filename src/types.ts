@@ -161,6 +161,11 @@ export interface IRTable {
   sourceRows?: number[]
   /** XLSX·XLS 시트 표에서만: 표 열 j 가 원본 시트의 몇 번째 열인가(0부터, 길이 = cols). `sourceRows` 참고 */
   sourceCols?: number[]
+  /**
+   * `ParseOptions.rowPages` 를 켰을 때만: 표 행 i(`cells[i]`)가 놓인 원본 쪽 범위 (#373, 길이 = rows). 문서 `blocks` 의 표 블록에 달고,
+   * 칸 안 중첩 표에는 달지 않는다. 블록 `pageNumber` 는 그대로 표가 시작하는 쪽이다. PDF 와 조판 쪽(`metadata.pageMode: "layout"`)으로 읽은 HWP·HWPX
+   */
+  rowPages?: RowPageRange[]
   /** `tableFormat: "gfm"` 관계 표지의 표 id(`t1`, `t2` …) — 문서 블록 트리 전위 순회 순번. 그 옵션으로 렌더할 때만 채워진다(원본 id 아님) */
   markdownId?: string
   /** 렌더 인프라가 준 페이지 로컬 pt 조각(다중 페이지 표는 여럿) — extractTables 가 채운다 */
@@ -175,6 +180,23 @@ export interface IRTable {
    * 표가 있을 때만 채워지며, caption은 하위 호환용 평탄화 문자열로 계속 제공된다.
    */
   captionBlocks?: IRBlock[]
+}
+
+/**
+ * 표 논리 행 하나가 놓인 원본 쪽 범위 (#373). 쪽 번호는 1부터, 양 끝을 넣는다. 행 글이 쪽 경계에서 갈려 다음 쪽으로 넘어갔으면 start < end.
+ * 쪽 넘김 잇기가 뺀 되풀이 머리 행은 표 행이 아니라 범위에도 없다(머리 행은 처음 나온 쪽의 행 하나다)
+ */
+export interface RowPageRange {
+  start: number
+  end: number
+  /**
+   * 근거
+   * - `"measured"`: PDF 에서 그 행 조각이 그려진 쪽을 잇기가 확인했다
+   * - `"layout"`: HWP·HWPX 조판 정보(저장 칸 높이·줄 자리)로 행을 쪽에 흘려 센 쪽
+   * - `"inferred"`: 직접 근거가 없어 표 시작 쪽이나 윗행 쪽으로 미뤘다. 잇기가 행 자리를 맞추지 못한 표, 칸이 모두 위 칸 세로 병합에 덮인 행,
+   *   용지보다 높은데 행 쪽을 세지 못한 HWP·HWPX 표(PAGE_BOUNDARY_APPROXIMATE 경고 쪽부터) 등
+   */
+  source: "measured" | "layout" | "inferred"
 }
 
 export interface IRCell {
@@ -216,14 +238,19 @@ export interface DocumentMetadata {
   createdAt?: string
   /** 수정일시 (ISO 8601) */
   modifiedAt?: string
-  /** 페이지/섹션 수 — pageMode="layout"이면 실제 페이지 수, "section"이면 섹션 수 */
+  /** 페이지/섹션 수: pageMode="layout"이면 조판 정보로 센 페이지 수, "reflow"면 다시 짠 줄을 더해 센 페이지 수, "section"이면 섹션 수 */
   pageCount?: number
   /**
    * 페이지 경계 신뢰도 (#66) — "layout": 조판 정보 기반 실제 페이지
    * (한컴 저장본 HWP/HWPX·PDF·COM, PPTX 슬라이드, Word 조판 표지로 센 쪽 수가 app.xml Pages 와 같은 DOCX), "section": 섹션 단위 근사
    * (조판 캐시 없는 생성 파일). HWP/HWPX/PDF·PPTX·DOCX에서만 설정된다.
+   * HWP/HWPX는 행 사이에서 쪽을 넘는 표를 행 높이로 흘려 쪽을 센다(#369). 행 높이 근거가 없는 용지보다 높은 표가 있으면
+   * "layout"에서도 PAGE_BOUNDARY_APPROXIMATE 경고를 내고, 경고의 page부터 쪽 번호와 전체 pageCount가 부정확할 수 있다.
+   * 조판 캐시가 본문 표 높이를 담지 않은 구간은 표 행 높이로 다시 흘려 쪽을 센다. 그 구간에 행 높이를 잴 수 없는 표가 있으면 같은 경고를 그 쪽부터 낸다(#373)
+   * "reflow": `reflowPages` 를 켠 HWP/HWPX 에서 조판 캐시로 쪽을 못 센 구역의 줄을 kordoc 렌더러로 다시 짜서 센 실제 페이지 추정
+   * (나머지 구역은 "layout" 과 같이 조판 캐시로 센다). 다시 짠 첫 구역의 첫 쪽부터 PAGE_BOUNDARY_APPROXIMATE 경고를 낸다
    */
-  pageMode?: "layout" | "section"
+  pageMode?: "layout" | "section" | "reflow"
   /** 문서 포맷 버전 (예: HWP "5.1.0.1") */
   version?: string
   /** 설명 */
@@ -257,6 +284,10 @@ export interface ParseOptions {
    *  - 함수: 사용자 제공 OcrProvider (Claude Vision·Tesseract 등) — 판정은 `true`와 동일. OCR 할 쪽은 쪽 전체를, 텍스트층이 멀쩡한 쪽의
    *    글 없는 그림은 그림 영역마다 잘라 PNG 로 넘기고 결과를 그 그림 자리(표 칸 안 그림이면 그 칸 안)에 넣는다. */
   ocr?: boolean | "force" | OcrProvider
+  /** 실험적 스캔 전처리(기본 끔). 전체 쪽 OCR 입력의 워터마크를 약하게 한다.
+   *  내장 OCR은 보정한 쪽의 글머리 기호를 원본에서 확인하고 ocrLines의 같은 행을 왼쪽부터 정렬한다.
+   *  원본 이미지·표 괘선과 일반 쪽 그림은 유지한다. 외부 OCR은 본문에 겹친 짙은 회색 사선도 검사하고, 보정한 경우 PNG를 받는다. */
+  ocrWatermark?: boolean
   /** 내장 OCR 이 인식한 줄을 결과 `ocrLines` 로 낸다 (PDF·이미지 입력, 기본 끔 — 끄면 산출 불변).
    *  `true`: 블록을 만드는 데 쓴 줄. `"all"`: 거기에 저신뢰(conf < 0.5)로 버린 줄도 `dropped: true` 로 함께.
    *  사용자 OcrProvider·HWP 삽입 그림 OCR 에는 줄 좌표가 없어 해당 없음 */
@@ -267,10 +298,11 @@ export interface ParseOptions {
   /** `ocrLines` 의 연장 — 줄마다 글자별 신뢰도·상자를 `chars` 로 낸다 (기본 끔 — 끄면 출력 불변). `true`: 글자만.
    *  1~5 정수: 글자마다 인식 모델이 다음으로 본 글자(대안)를 이 개수까지 함께. `ocrLines` 와 함께 쓴다 */
   ocrChars?: boolean | number
-  /** 기존 OCR 경로가 읽은 페이지를 그대로 결과 `pageImages` 로 낸다 (PDF·이미지 입력, 기본 false — 끄면 출력 불변, `ocr: false` 여도 낸다).
+  /** PDF·이미지 입력의 페이지 래스터를 결과 `pageImages` 로 낸다 (기본 false, `ocr: false` 여도 낸다).
    *  `true`·`"png"`: PNG. `"webp"`: 무손실 WebP(optional dependency `sharp`, 없으면 PNG 로 내고 경고).
+   *  `"watermark-reduced"`는 쪽마다 워터마크를 완화한 PNG 를 낸다. 원본 이미지·OCR 입력·좌표는 바꾸지 않는다.
    *  누적 128MB·래스터 픽셀 합계 10억(1,000페이지)에 닿은 뒤의 페이지는 빼고 경고(`SKIPPED_IMAGE`)한다 */
-  pageImages?: boolean | "png" | "webp"
+  pageImages?: boolean | "png" | "webp" | "watermark-reduced"
   /** 내장 OCR 글줄 검출 모델. 기본 `"mobile"`(PP-OCRv5 mobile det, ~5MB). `"server"`: PP-OCRv5 server det(~88MB, 첫 사용 시
    *  다운로드 — 작은 글자에 강하지만 느리다). `"medium"`: PP-OCRv6 medium det(~62MB, 첫 사용 시 다운로드 — 기울임·흐림·스캔·잡음 같은
    *  열화 입력에 강하고 깨끗한 PDF 는 기본이 낫다). 객체: 로컬 ONNX 파일(`path` 절대 경로 + `sha256` 필수, 다르면 로드 거부) */
@@ -322,6 +354,13 @@ export interface ParseOptions {
   /** 구조 파싱 뒤 표를 의미표/레이아웃/불확실로 분류해 `IRTable.classification` 에 붙인다 (#76).
    *  기본 false — 기본 parse 출력 불변. 중첩표·셀 blocks·캡션 blocks 까지 재귀, 원문 순서는 바꾸지 않는다. */
   classifyTables?: boolean
+  /** 문서 `blocks` 의 표마다 행별 원본 쪽 범위를 `IRTable.rowPages` 에 단다 (#373). 여러 쪽에 걸친 표에서 행 하나를 쪽과 함께 인용할 때.
+   *  PDF 와 조판 쪽(`pageMode: "layout"`·`"reflow"`)의 HWP·HWPX. 기본 false, 끄면 출력 불변. 마크다운·쪽별 `pages` 는 켜도 그대로 */
+  rowPages?: boolean
+  /** 조판 캐시(줄 배치 정보)가 없어 쪽을 세지 못한 HWP·HWPX 구역을 kordoc 렌더러로 줄을 다시 짜서 쪽을 센다. 기본 false(끄면 출력 불변:
+   *  그런 문서는 섹션 근사 `pageMode: "section"`). 켜고 다시 짠 구역이 있으면 `pageMode: "reflow"`, 블록 `pageNumber`·`pageCount`·`pages` 필터가
+   *  다시 센 쪽을 따르고, 다시 짠 첫 쪽부터 PAGE_BOUNDARY_APPROXIMATE 경고를 낸다. 조판 캐시로 모든 구역을 센 문서는 켜도 출력이 같다 */
+  reflowPages?: boolean
   /** 빈 문단(텍스트 없는 hp:p) 보존 (#57). 기본 false: 종전대로 빈 문단 제거.
    *  켜면 본문은 `text: ""` paragraph 블록으로, 표 셀은 빈 줄로 순서대로 보존해
    *  "원문 문단 수 = 줄 수" 대응을 유지한다 (행 줄맞춤 서식 문서용).
@@ -331,7 +370,7 @@ export interface ParseOptions {
   /** 미기입 누름틀 안내문도 마크다운에 낸다 (#92). 기본 false: 종전대로 뺀다(한컴은 화면에만 흐리게 보이고 인쇄하지 않는 글).
    *  빈 서식 문서에서 "이 칸에 무엇을 적나"(예: "학교명 기재 금지")가 안내문뿐일 때 켠다. HWPX·HWP5 */
   includeFieldPlaceholders?: boolean
-  /** 메모(한글 "메모 넣기")를 마크다운 끝에 "메모" 절로 모아 낸다 (#180). 기본 false: 본문만, 메모는 결과 `memos` 로만. HWPX·HWP5·DOCX·XLSX·ODT·PPTX(슬라이드 메모) */
+  /** 메모(한글 "메모 넣기")를 마크다운 끝에 "메모" 절로 모아 낸다 (#180). 기본 false: 본문만, 메모는 결과 `memos` 로만. HWPX·HWP5·DOCX·XLSX·ODT·PPTX·PPT(슬라이드 메모) */
   memos?: boolean
   /** 비밀번호로 보호된 문서의 열기 암호.
    *  HWPX(ODF AES-256-CBC)·HWP3(DES) 지원. 한컴 DRM(문서 보안)은 별개라 해당 없음. */
@@ -392,22 +431,29 @@ export interface ParseOptions {
    */
   images?: boolean
   /** 그림 속 QR 코드를 읽어 그림 블록 `qr` 과 Markdown 그림 자리 다음 줄에 값을 낸다 (#187). 기본 false — 끄면 출력 불변.
-   *  모든 형식의 그림(HWP·HWPX·HWP3·DOCX·PPTX·PDF), `images: false` 여도 읽는다. optional dependency `zxing-wasm` 이 필요하다 */
+   *  모든 형식의 그림(HWP·HWPX·HWP3·DOCX·PPTX·PPT·ODT·PDF, XLSX·XLS 는 `xlsxImages` 를 켰을 때), `images: false` 여도 읽는다. optional dependency `zxing-wasm` 이 필요하다 */
   qrCodes?: boolean
   /** 그림 설명(대체 텍스트)을 그림 블록 `alt` 와 Markdown 그림 자리 다음 줄 "*그림: 설명*" 으로 낸다. 기본 false — 끄면 출력 불변.
    *  켜도 사람이 쓴 설명이 아닌 값은 뺀다: PowerPoint·Word 자동 생성 설명, 경로(드라이브 문자·\\·/ 로 시작), 그림 파일 이름, 숫자만, 문장 부호만.
-   *  지금은 PPTX·DOCX·PPT 를 읽는다. `images: false` 여도 낸다 */
+   *  지금은 PPTX·DOCX·PPT·ODT·HWPX·HWP 와 XLSX·XLS(`xlsxImages` 를 켰을 때) 를 읽는다. `images: false` 여도 낸다 */
   imageAlt?: boolean
-  /** XLSX 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 "25%"·"12.34%" 로 낸다. 기본 false: 끄면 원래 값(0.25) 그대로 */
+  /** XLSX·XLS 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 "25%"·"12.34%" 로 낸다. 기본 false: 끄면 원래 값(0.25) 그대로 */
   xlsxPercent?: boolean
-  /** PPTX 슬라이드 안 도형을 읽는 순서 (#316). 기본 `"xml"`: 슬라이드 XML 에 저장된 순서(만든 순서) 그대로.
+  /** XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트 MsoDrawing 의 그림 도형)을 시트 표 뒤 그림 블록과 결과 `images` 로 낸다.
+   *  기본 false: 끄면 출력 불변(그림 파트를 읽지 않는다). 시트 그림은 본문 칸 밖 자료라 켤 때만 낸다 */
+  xlsxImages?: boolean
+  /** PPTX·PPT 슬라이드 안 도형을 읽는 순서 (#316). PPT 는 OfficeArtClientAnchor·OfficeArtChildAnchor 자리로 같은 규칙. 기본 `"xml"`: 슬라이드 XML 에 저장된 순서(만든 순서) 그대로.
    *  `"position"`: 화면 위 자리로 위→아래·왼→오른쪽, 제목 개체 틀 먼저. 그룹·mc:AlternateContent 는 한 덩어리로 놓고, 위치 없는 개체 틀은
    *  레이아웃·마스터 자리를 물려받는다. 겹쳐서 자를 수 없거나 위치를 모르는 도형이 있는 슬라이드·그룹 안은 저장 순서. `layoutTables: "keep"` 에서는 저장 순서 */
   pptxOrder?: "xml" | "position"
-  /** 차트 값을 표로("차트: 제목 (종류)" 캡션, 항목 열 + 계열 열), SmartArt 를 중첩 목록으로 낸다. HWP·HWPX·DOCX·PPTX·XLSX.
-   *  HWP·HWPX 안 엑셀 개체(OLE, BIFF8 통합 문서)도 시트 표로("엑셀 개체: 시트 이름" 캡션).
+  /** 차트 값을 표로("차트: 제목 (종류)" 캡션, 항목 열 + 계열 열), SmartArt 를 중첩 목록으로 낸다. HWP·HWPX·DOCX·PPTX·XLSX·ODT(차트 개체의 자체 표).
+   *  HWP·HWPX·PPT 안 엑셀 개체(OLE, BIFF8 통합 문서)도 시트 표로("엑셀 개체: 시트 이름" 캡션).
    *  기본 false — 끄면 출력 불변(차트는 본문 글이 아니라 별도 파트의 그림 자료다). `layoutTables: "keep"` 에서는 내지 않는다 */
   charts?: boolean
+  /** HWP5·HWPX 차트를 쪽 끝의 그림으로 내보낸다. HWPX 기본 차트와 저장 위치가 확인된 HWP5 OLE 차트는 원본의 저장 쪽을 따른다.
+   * 저장·조판 쪽 수가 다르고 위치를 확인할 수 없는 OLE 차트는 전체 변환 시 문서 끝에 놓고, `pages` 지정 시 생략한다.
+   * 기본 false. `@rhwp/core` 와 `sharp` 가 필요하며 `images: false` 에서는 끈다. */
+  chartImages?: boolean
   /**
    * 그림 형식 (#188). 기본(지정 안 함)은 LLM 이 읽는 형식으로 정규화한다 — 주요 LLM API(Claude·OpenAI·Gemini)가 모두 받는
    * PNG·JPEG·WebP 는 원본 바이트 그대로, 그 밖(BMP·GIF·TIFF·AVIF·HEIC·SVG)은 PNG. PDF 그림은 지금처럼 PNG. 이미지 파일 입력은 페이지마다 그 페이지 이미지.
@@ -485,7 +531,7 @@ export type WarningCode =
   | "OCR_LOW_CONF"
   | "COM_EMPTY"
   | "DRM_COM_FALLBACK"
-  /** pages 옵션 요청됐으나 조판 캐시가 없어 섹션 단위 근사로 적용됨 (#66) */
+  /** 조판 캐시 없는 섹션 단위 필터(#66) 또는 표 내부 경계 누락 가능성(#369, page부터 근사) */
   | "PAGE_BOUNDARY_APPROXIMATE"
 
 /** 문서 구조 (헤딩 트리) */
@@ -548,13 +594,14 @@ export interface ParseSuccess extends ParseResultBase {
   images?: ExtractedImage[]
   /**
    * 페이지별 마크다운 (#68) — `blocks` 의 `pageNumber` 로 갈라 페이지마다 다시
-   * 마크다운을 만든 것. 페이지 경계의 신뢰도는 `metadata.pageMode` 를 따른다
-   * ("layout" = 실제 페이지, "section" = 섹션 근사). `pages` 옵션으로 범위를
+   * 마크다운을 만든 것. 페이지 경계는 `metadata.pageMode` 와 PAGE_BOUNDARY_APPROXIMATE 경고를 함께 확인한다
+   * ("layout" = 조판 정보 기준, "section" = 섹션 근사). `pages` 옵션으로 범위를
    * 줄이면 그 범위만 담긴다. 페이지 번호를 매기지 않는 문서(Word 조판 표지가 없는 DOCX 등)에서는 없고,
    * XLSX 는 `pageCount` 와 같은 의미로 시트 한 장이 한 쪽이다.
    *
-   * 여러 페이지에 걸친 표는 시작 페이지 한 블록이라, 표가 이어지는 중간
-   * 페이지의 `markdown` 은 빈 문자열일 수 있다 (현 IR 구조의 한계).
+   * 여러 페이지에 걸친 표는 `blocks` 에서 시작 페이지 한 블록이다. PDF 와 HWP/HWPX("layout")는 여기서
+   * 행이 놓인 쪽마다 표를 갈라 싣고(#136, #369), 그 밖의 형식은 표가 이어지는 중간 페이지의 `markdown` 이
+   * 빈 문자열일 수 있다 (현 IR 구조의 한계).
    */
   pages?: PageMarkdown[]
   /** 페이지별 텍스트 품질 신호 — PDF에서만 제공 */
@@ -563,9 +610,9 @@ export interface ParseSuccess extends ParseResultBase {
   qualitySummary?: DocumentQualitySummary
   /** 내장 OCR 이 읽은 쪽별 글줄 — `ocrLines` 옵션을 켠 PDF·이미지 입력에서만(OCR 을 돌린 쪽이 없으면 빈 배열). 쪽 번호 순 */
   ocrLines?: OcrPageLines[]
-  /** OCR 경로가 읽은 페이지 래스터 — `pageImages` 옵션을 켠 PDF·이미지 입력에서만. 쪽 번호 순 */
+  /** PDF·이미지에서 내보낸 쪽 그림. `pageImages`를 켜면 OCR 사용 여부와 관계없이 쪽 번호 순으로 담는다 */
   pageImages?: PageImage[]
-  /** 문서의 메모(한글 "메모 넣기"). 메모가 있는 HWPX·HWP5·DOCX(메모)·XLSX(칸 메모)·ODT(office:annotation)·PPTX(슬라이드 메모) 문서에서만, 문서 순서 (#180). 본문 마크다운에는 섞지 않는다
+  /** 문서의 메모(한글 "메모 넣기"). 메모가 있는 HWPX·HWP5·DOCX(메모)·XLSX(칸 메모)·ODT(office:annotation)·PPTX·PPT(슬라이드 메모) 문서에서만, 문서 순서 (#180). 본문 마크다운에는 섞지 않는다
    *  (`memos` 옵션을 켜면 끝에 모아 낸다) */
   memos?: MemoNote[]
 }
@@ -887,6 +934,15 @@ export const HEADING_RATIO_H3 = 1.15
 
 // ─── 내부 파서 반환 타입 ─────────────────────────────
 
+export interface NativeChartImage {
+  xml: string
+  fallback: boolean | "labels"
+  width: number
+  height: number
+  pageNumber: number
+  proxyId?: number
+}
+
 /** 내부 파서가 index.ts에 반환하는 공통 타입 (HWP5/HWPX/PDF/XLSX/DOCX) */
 export interface InternalParseResult {
   markdown: string
@@ -895,8 +951,17 @@ export interface InternalParseResult {
   outline?: OutlineItem[]
   warnings?: ParseWarning[]
   images?: ExtractedImage[]
-  /** HWPX·HWP5·DOCX·XLSX·ODT·PPTX: 메모 (#180) */
+  /** HWPX·HWP5·DOCX·XLSX·ODT·PPTX·PPT: 메모 (#180) */
   memos?: MemoNote[]
+  /** 차트 조판 전용 HWP/HWPX 사본. undefined는 원본 사용, null은 문서 조판 생략. */
+  chartRenderBuffer?: ArrayBuffer | null
+  nativeChartImages?: NativeChartImage[]
+  chartRenderProxyPrefix?: string
+  /** 조판에서 확인한 본문 OLE의 원본. 섹션·문단·최상위 컨트롤 순번은 0부터 센다. */
+  readChartOle?: (section: number, paragraph: number, control: number, warnings: ParseWarning[], cell?: [number, number]) => Promise<Buffer | undefined>
+  chartAnchorPages?: Map<number, Map<number, number>>
+  /** HWP5 외곽 표 안의 유일한 OLE 쪽: 섹션 → 문단 → 외곽 표 컨트롤 순번 */
+  chartTableAnchorPages?: Map<number, Map<number, Map<number, number>>>
   /** PDF 전용: 이미지 기반 PDF 여부 */
   isImageBased?: boolean
   /** PDF 전용: 페이지별 품질 신호 */

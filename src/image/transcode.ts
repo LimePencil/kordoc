@@ -290,6 +290,27 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Uint
   return assemblePng(width, height, deflateSync(pngScanlines(width, height, rgba, 4)))
 }
 
+/** 보정할 때만 PNG 스캔라인의 뒤쪽을 RGBA 사본으로 빌려 쓴다. */
+export function encodeEditedPng(width: number, height: number,
+  edit: (copy: (source: Uint8Array) => Uint8Array) => Uint8Array): Uint8Array {
+  let raw: Uint8Array | undefined
+  const pixels = edit(source => {
+    raw = new Uint8Array(pngScanlineBytes(width, height))
+    const copy = raw.subarray(height)
+    copy.set(source.subarray(0, copy.length))
+    return copy
+  })
+  if (!raw || pixels.buffer !== raw.buffer) return encodePng(width, height, pixels)
+  // 앞에 남긴 height 바이트를 각 행의 필터 바이트로 나눈다. 위에서부터 옮기면 다음 행은 덮지 않는다.
+  const stride = width * 4
+  for (let y = 0; y < height; y++) {
+    const src = height + y * stride, dst = y * (stride + 1)
+    raw[dst] = 0
+    raw.copyWithin(dst + 1, src, src + stride)
+  }
+  return assemblePng(width, height, deflateSync(raw))
+}
+
 /** PDF 전용 — 같은 스캔라인을 zlib 스레드 풀에서 압축하고, 실패하면 동기로 다시 시도한다 */
 export async function encodePngAsync(width: number, height: number, pixels: Uint8Array | Uint8ClampedArray, channels: 3 | 4 = 4): Promise<Uint8Array> {
   const raw = pngScanlines(width, height, pixels, channels)
@@ -364,15 +385,18 @@ export function inlineImagesIntoMarkdown(
   images: ReadonlyArray<InlineImage>,
   opts?: { compress?: boolean; budget?: PixelBudget },
 ): string {
-  const compress = opts?.compress !== false
-  const budget = opts?.budget ?? newPixelBudget()
+  const budget = opts?.compress === false ? undefined : opts?.budget ?? newPixelBudget()
+  return createImageInliner(images, budget)(markdown)
+}
+
+export function createImageInliner(images: ReadonlyArray<InlineImage>, budget?: PixelBudget): (markdown: string) => string {
   // 파일명 → data URI 사전 구축 후 단일 패스 치환 — 이미지 k개마다 전문 재스캔하던
   // O(k²) 제거. 맵에 없는 파일명 참조는 원문 그대로 둔다 (기존 계약 동일).
   const uris = new Map<string, string>()
   for (const img of images) {
     let bytes = img.data
     let mime = img.mimeType
-    if (compress && mime === "image/bmp") {
+    if (budget && mime === "image/bmp") {
       const png = decodeInBudget(budget, img.filename, b => bmpToPng(img.data, b))
       if (png) {
         bytes = png
@@ -381,15 +405,12 @@ export function inlineImagesIntoMarkdown(
     }
     uris.set(img.filename, `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`)
   }
-  if (uris.size === 0) return markdown
-  // FILENAME 과 images/FILENAME 접두사를 모두 정확한 파일명 기준으로 치환
-  let out = markdown.replace(/!\[image\]\((?:images\/)?([^()\s]+)\)/g, (m, name: string) => {
+  if (uris.size === 0) return markdown => markdown
+  return markdown => markdown.replace(/!\[image\]\((?:images\/)?([^()\s]+)\)/g, (m, name: string) => {
     const uri = uris.get(name)
     return uri !== undefined ? `![image](${uri})` : m
-  })
-  out = out.replace(/(<img\b[^>]*\bsrc=")(?:images\/)?([^"]*)(")/g, (m, pre: string, name: string, post: string) => {
+  }).replace(/(<img\b[^>]*\bsrc=")(?:images\/)?([^"]*)(")/g, (m, pre: string, name: string, post: string) => {
     const uri = uris.get(name)
     return uri !== undefined ? `${pre}${uri}${post}` : m
   })
-  return out
 }

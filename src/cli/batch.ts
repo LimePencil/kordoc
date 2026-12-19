@@ -7,7 +7,7 @@ import { convertFiles } from "./convert.js"
 import { createOutputGuard } from "./output-path.js"
 
 interface Job { file: string; opts: OptionValues; inputs?: string[] }
-interface Done { ok: boolean; output: string[] }
+interface Done { ok: boolean; output: string[]; diagnostics: string }
 
 export function registerBatchWorker(program: Command): void {
   program.command("__convert-worker", { hidden: true }).action(() => {
@@ -17,9 +17,10 @@ export function registerBatchWorker(program: Command): void {
     let assertSafeOutputs: ReturnType<typeof createOutputGuard> | undefined
     process.on("message", async ({ file, opts, inputs }: Job) => {
       const output: string[] = []
+      const diagnostics: string[] = []
       assertSafeOutputs ??= createOutputGuard(inputs ?? [file])
-      const ok = await convertFiles([file], opts, text => { output.push(text) }, assertSafeOutputs)
-      process.send!({ ok, output } satisfies Done)
+      const ok = await convertFiles([file], opts, text => { output.push(text) }, assertSafeOutputs, text => { diagnostics.push(text) })
+      process.send!({ ok, output, diagnostics: diagnostics.join("") } satisfies Done)
     })
   })
 }
@@ -46,8 +47,17 @@ export async function convertParallel(files: string[], opts: OptionValues, jobs:
   let failed = false
   let stopping = false
   const stop = () => { stopping = true; for (const worker of workers) worker.kill() }
-  const onSigint = () => { stop(); process.exit(130) }
-  const onSigterm = () => { stop(); process.exit(143) }
+  const interrupt = (code: number) => {
+    if (stopping) return
+    // 부모가 먼저 끝나면 작업 프로세스의 종료 상태를 회수하지 못하는 컨테이너가 있다.
+    const closed = Array.from(workers, worker => new Promise<void>(resolve => worker.once("close", () => resolve())))
+    stop()
+    // 정지된 작업 프로세스는 SIGTERM을 처리하지 못한다.
+    setTimeout(() => { for (const worker of workers) worker.kill("SIGKILL") }, 1000).unref()
+    void Promise.all(closed).then(() => process.exit(code))
+  }
+  const onSigint = () => interrupt(130)
+  const onSigterm = () => interrupt(143)
   process.once("SIGINT", onSigint)
   process.once("SIGTERM", onSigterm)
   try {
@@ -88,17 +98,19 @@ export async function convertParallel(files: string[], opts: OptionValues, jobs:
           // Each worker writes a separate output tree; successful document data stays
           // in the worker, avoiding large IPC copies and buffering the entire batch.
           // 새로 띄운 작업 프로세스도 첫 작업에 입력 목록 전체를 받아 다른 문서의 입력을 덮지 않게 지킨다
-          worker.send({ file: current, opts: { ...opts, output: undefined, silent: true }, ...(firstJob ? { inputs: files } : {}) } satisfies Job, err => {
+          worker.send({ file: current, opts: { ...opts, output: undefined }, ...(firstJob ? { inputs: files } : {}) } satisfies Job, err => {
             // 보내기 실패는 작업 프로세스가 이미 죽은 것: close 에서 그 파일을 실패로 적고 다음 파일로 넘어간다
             if (err) worker.kill()
           })
           firstJob = false
         }
-        worker.on("message", ({ ok, output }: Done) => {
+        worker.on("message", ({ ok, output, diagnostics }: Done) => {
+          if (stopping) return
           if (!ok) failed = true
           // Only the parent writes stdout, preserving each failure JSON as one unit.
           for (const text of output) process.stdout.write(text)
-          if (!opts.silent) process.stderr.write(`[kordoc] ${basename(current!)} ${ok ? "OK" : "FAIL"}\n`)
+          const status = opts.silent ? "" : `[kordoc] ${basename(current!)} ${ok ? "OK" : "FAIL"}\n`
+          if (status || diagnostics) process.stderr.write(status + diagnostics)
           current = undefined
           dispatch()
         })

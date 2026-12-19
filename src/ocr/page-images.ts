@@ -5,10 +5,11 @@
  */
 
 import type { PageImage, ParseOptions, ParseWarning } from "../types.js"
-import { encodePng } from "../image/transcode.js"
+import { encodeEditedPng, encodePng } from "../image/transcode.js"
 import { loadWebpEncoder, type WebpEncoder } from "../image/webp.js"
 import { KordocError } from "../utils.js"
 import { validateOcrOptions } from "./options.js"
+import { WatermarkFilter } from "./watermark.js"
 
 /** 인코딩한 바이트 합계 상한 — 이미지 입력의 페이지 이미지(index.ts MAX_PAGE_IMAGE_BYTES)와 같은 128MB */
 const MAX_BYTES = 128 * 1024 * 1024
@@ -62,13 +63,16 @@ export class PageImageSink {
 
   /** 래스터 → 페이지 이미지 (담지는 않는다) */
   async encode(pageNumber: number, { data, width, height }: PageRaster): Promise<PageImage> {
-    let webp: Uint8Array | undefined
-    if (this.format === "webp") {
+    let webp: Uint8Array | undefined, png: Uint8Array | undefined
+    if (this.format === "watermark-reduced") {
+      // 선택한 쪽과 처리 순서에 따라 결과가 달라지지 않도록 앞쪽의 반복 근거를 쓰지 않는다.
+      png = encodeEditedPng(width, height, copy => new WatermarkFilter().apply(data, width, height, "export", copy))
+    } else if (this.format === "webp") {
       if (this.webp === undefined) this.webp = await loadWebpEncoder()
       if (this.webp && width <= WEBP_MAX_DIM && height <= WEBP_MAX_DIM) webp = await this.webp(data, width, height).catch(() => undefined)
     }
     const ext = webp ? "webp" : "png"
-    return { pageNumber, filename: `page_${String(pageNumber).padStart(3, "0")}.${ext}`, width, height, mimeType: `image/${ext}`, data: webp ?? encodePng(width, height, data) }
+    return { pageNumber, filename: `page_${String(pageNumber).padStart(3, "0")}.${ext}`, width, height, mimeType: `image/${ext}`, data: webp ?? png ?? encodePng(width, height, data) }
   }
 
   /** 인코딩한 페이지 이미지를 담는다 — 바이트 상한을 넘긴 페이지부터는 담지 않는다 (이미지 입력의 페이지 이미지와 같은 규칙) */

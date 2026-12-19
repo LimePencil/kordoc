@@ -18,13 +18,13 @@
 
 <sub>같은 법령 별표 한 건을 HWP·HWPX·PDF·스캔 이미지로 넣은 실제 출력입니다. 네 경우 모두 병합 칸(`rowspan`·`colspan`)을 같은 짜임의 표로 읽습니다. 스캔 이미지는 OCR이 자동으로 켜집니다.</sub>
 
-- 📊 **PDF 공개 벤치 종합 0.965**: opendataloader-bench 200문서, 공개 리더보드(2026-09-29 기록) 12개 파서보다 높은 점수(4.24.50 측정). [측정 조건](docs/benchmarks.md#pdf--markdown--opendataloader-bench)
+- 📊 **PDF 공개 벤치 종합 0.965**: opendataloader-bench 200문서, 공개 리더보드(2026-09-29 기록) 12개 파서보다 높은 점수(4.24.50 측정). [측정 조건](docs/benchmarks/opendataloader-bench.md#pdf--markdown--opendataloader-bench)
 - 🇰🇷 **한국 공문서 표 구조 100%**: 원본 HWPX 2,424문서의 보이는 표 **10,344개 전부 구조 일치**. [검증 결과](#검증-결과)
 - 🧩 **Claude 플러그인 디렉터리 게시**: 설치 **1,700건 이상**(2026. 11. 14. 집계). 공식 MCP 레지스트리에도 등록돼 있습니다.
 
 쓸모 있었다면 GitHub ⭐ 하나 눌러주세요. 다른 사람이 이 도구를 찾는 데 도움이 됩니다.
 
-영상: [공개 벤치 측정 과정](https://youtu.be/9kRbwiTRQLs)(2026-09-27 판, 1분 31초) · [양식 일괄 채우기 시연](https://youtu.be/Q13GmgDcIw0)
+영상: [설치부터 사용법까지](https://youtu.be/KS_MBmh-cF4)(2026-12-14 판) · [양식 일괄 채우기 시연](https://youtu.be/Q13GmgDcIw0) · [공개 벤치 측정 과정](https://youtu.be/9kRbwiTRQLs)(2026-09-27 판, 1분 31초) · [다른 분들이 만든 영상](#영상)
 
 **목차**: [설치](#설치) · [빠른 시작](#빠른-시작) · [주요 기능](#주요-기능) · [검증 결과](#검증-결과) · [최근 업데이트](#최근-업데이트) · [자주 묻는 질문](#자주-묻는-질문) · [문서·보안](#문서보안)
 
@@ -82,6 +82,7 @@ npx kordoc 문서.pdf -o 문서.hwpx   # PDF·DOCX 등도 읽은 내용으로 HW
 npx kordoc pack build 보고서1.hwpx 보고서2.hwpx 보고서3.hwpx --name 광양시 -o 광양시.kpack   # 기관팩 (docs/agency-pack.md)
 npx kordoc generate 새보고서.md --pack 광양시.kpack -o 새보고서.hwpx
 npx kordoc fill --template gian -j 값.json -o 기안문.hwpx
+npx kordoc fill 통지서.hwpx --rows 명단.xlsx --out-dir 결과 --name "{성명}"   # 명단 한 줄마다 한 장씩 (첫 줄은 서식 칸 이름)
 npx kordoc lint 보고서.hwpx --gate --preset 보고서
 ```
 
@@ -109,7 +110,7 @@ await writeFile("보고서.hwpx", Buffer.from(hwpx))
 
 ## 주요 기능
 
-- **읽기**: 문서 → Markdown·IR·쪽별 본문·RAG 청크, 로컬 OCR(손글씨 인식 포함), 그림 속 QR 값(`--qr-codes`), 그림 형식 통일(`--image-format png|webp`), 차트 값은 표로·SmartArt는 목록으로(`--charts`, HWP·HWPX·DOCX·PPTX·XLSX)
+- **읽기**: 문서 → Markdown·IR·쪽별 본문·RAG 청크, 로컬 OCR(손글씨 인식 포함), 그림 속 QR 값(`--qr-codes`), 그림 형식 통일(`--image-format png|webp`), 차트 값은 표로·SmartArt는 목록으로(`--charts`, HWP·HWPX·DOCX·PPTX·XLSX·ODT), 차트 그림을 PNG·WebP 로(`--chart-images`, HWP·HWPX, `@rhwp/core`·`sharp` 필요)
 - **비교·편집**: 블록·셀 단위 비교, HWPX·HWP 서식 보존 패치, 견본 서식 그대로 새 내용 쓰기
 - **작성**: Markdown → HWPX·HWP(HWP는 `npm install @rhwp/core` 뒤 `-o 문서.hwp`), 공문서 프리셋·부서 서식 견본(`--template`)·보고서 PDF 모양 따르기(`--layout`), 목차 쪽 번호, 표·수식·차트
 - **변환**: HWP 5.x → HWPX 서식 그대로(글꼴·문단 모양·표·그림·도형·수식·머리말·각주·차트, 배포용·변경 추적 문서 포함). PDF·DOCX 등은 `-o 문서.hwpx`로 읽은 내용을 HWPX로
@@ -182,6 +183,26 @@ await writeFile("보고서.hwpx", Buffer.from(hwpx))
 - [폐쇄망 설치](docs/offline-deployment.md): `KORDOC_OFFLINE=1`, MCP 접근 범위 `KORDOC_ROOT`
 - [gVisor 샌드박스](docs/sandbox.md): 파서를 gVisor 안에서 실행해 호스트 보호(Linux, `KORDOC_SANDBOX=gvisor`·`docker --runtime=runsc`)
 - [보안 정책](SECURITY.md) · [라이선스 MIT](LICENSE) · [오픈소스 고지](NOTICE)
+
+## 영상
+
+만든 사람 채널 [딴짓하는 류주임](https://www.youtube.com/@chris_gomdori)
+
+- [설치부터 사용법까지: 클로드로 한글 파일 읽고 만들기](https://youtu.be/KS_MBmh-cF4)
+- [한글 문서를 AI가 읽게: 양식 일괄 채우기 시연(7월판)](https://youtu.be/Q13GmgDcIw0)
+- [한글(HWP) 표를 모양 그대로 AI에: kordoc 4.24](https://youtu.be/pWPcBzrveXU)
+- [Codex에 법령·통계·한글 문서 MCP 연결하기](https://youtu.be/12V5HomyZf8)
+- [kordoc 공개 벤치마크 결과](https://youtu.be/9kRbwiTRQLs)
+- [한글 별표 하나에서 정부 우수사례까지: 만든 과정](https://youtu.be/zFDznn2rkGo)
+
+다른 분들이 만든 영상(2026. 12. 18. 유튜브 검색 기준, 설명란에 이 저장소 주소가 있는 영상)
+
+- 진형랩: [한글 파일 클로드로 읽고 쓰기 | 기안문·보고서까지 써 주는 무료 오픈소스 kordoc](https://youtu.be/LW8FMoOFfMo)
+- Solostack: [HWP 쓰는 공무원, 해방? | AI 공문 채우기 5가지 30번 돌려 봤어요](https://youtu.be/4_It40OYhz4)
+- 넥스트플랫폼: [클로드 코드 비법 따라하기 P2: 한글-마크다운 AI 문서 변환기](https://youtu.be/EN6USVtCxfQ)
+- Decoded AI: [kordoc으로 한국 문서 지옥 탈출](https://youtu.be/Bz3cfKgH4Do)
+
+빠진 영상이 있으면 이슈로 알려 주세요.
 
 ## Star History
 
