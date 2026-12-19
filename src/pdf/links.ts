@@ -8,7 +8,9 @@
  */
 
 import { escapeLinkLabel, sanitizeHref } from "../utils.js"
-import type { NormItem } from "./text-line.js"
+import { turnRect, turnedTransform, type PageTurn } from "./page-rotation.js"
+import type { LabelRange } from "./hayro-text.js"
+import type { NormItem, PdfTextItem } from "./text-line.js"
 
 /** pdfjs getAnnotations() 반환 원소 중 이 모듈이 쓰는 필드 */
 export interface PdfAnnotation {
@@ -21,6 +23,31 @@ export interface PdfAnnotation {
 const LINK_Y_TOL = 2
 /** 아이템이 rect 에 속한다고 볼 최소 수평 겹침 비율 */
 const LINK_MIN_OVERLAP_RATIO = 0.5
+
+/** 사선 문구의 실제 영역과, 이어 읽은 글의 기준선에 걸리는 링크는 분리 전에 보호한다. */
+export function linkTouchesLabel(mark: PdfTextItem & LabelRange, items: PdfTextItem[], annots: PdfAnnotation[], turn: PageTurn | null): boolean {
+  if (!annots.length) return false
+  const [a, b, c, d, x, y] = turn ? turnedTransform(mark.transform, turn) : mark.transform
+  const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
+  let left = Math.min(x, endX) + Math.min(0, c), right = Math.max(x, endX) + Math.max(0, c)
+  let bottom = Math.min(y, endY) + Math.min(0, d), top = Math.max(y, endY) + Math.max(0, d)
+  // 링크는 각 조각의 폭을 가로로 잰다. 사선의 실제 경계 밖에 있는 조각별 링크도 보호한다.
+  if (mark.first !== mark.last) for (let j = mark.first; j <= mark.last; j++) {
+    const it = items[j], t = turn ? turnedTransform(it.transform, turn) : it.transform
+    left = Math.min(left, Math.round(t[4]))
+    right = Math.max(right, Math.round(t[4]) + Math.round(it.width))
+    bottom = Math.min(bottom, Math.round(t[5]))
+    top = Math.max(top, Math.round(t[5]))
+  }
+  return annots.some(({ rect }) => {
+    if (!rect || rect.length < 4 || !rect.every(Number.isFinite)) return true
+    const [u, v, w, h] = turn ? turnRect(rect, turn) : rect
+    const x1 = Math.min(u, w), x2 = Math.max(u, w)
+    const y1 = Math.min(v, h) - LINK_Y_TOL, y2 = Math.max(v, h) + LINK_Y_TOL
+    if (x1 <= right && x2 >= left && y1 <= top && y2 >= bottom) return true
+    return x1 <= Math.round(x) + Math.round(mark.width) && x2 >= Math.round(x) && y1 <= Math.round(y) && y2 >= Math.round(y)
+  })
+}
 
 /**
  * Link 어노테이션 rect 안의 텍스트 run 을 [text](url) 로 감싼다.

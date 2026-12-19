@@ -45,7 +45,7 @@ const TRACKING = 0.102, NOT_A_SPACE = 0.03, NEGATIVE = -0.2, IN_FLOW_MIN = 0.102
 /** pdfjs getCharUnicodeCategory 의 식 — 1번째 묶음이 공백 글자, 3번째 묶음이 서식 문자 */
 const SPECIAL_CHAR = /^(\s)|(\p{Mn})|(\p{Cf})$/u
 
-interface LabelRange { first: number; last: number }
+export interface LabelRange { first: number; last: number }
 
 export interface HayroTextPage {
   items: PdfTextItem[]
@@ -55,7 +55,7 @@ export interface HayroTextPage {
   turn: PageTurn | null
   /** 태그 문구와 쪽 번호 외에 큰 반투명 사선만 있을 때. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
   scanLabel?: LabelRange
-  labelIfNoLinks?: LabelRange
+  labelIfUnlinked?: PdfTextItem & LabelRange
   /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
   events: ArrayLike<number>
   strings: string[]
@@ -274,10 +274,49 @@ function loneScanLabel(mark: PdfTextItem & LabelRange, items: PdfTextItem[], vie
   return true
 }
 
+/** 긴 본문 세 줄과 사선의 교차. 글자를 따로 그린 줄은 낱말 간격 이내의 조각만 잇는다. */
+function crossesProse(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null) {
+  const [a, b, c, d, x, y] = turn ? turnedTransform(mark.transform, turn) : mark.transform
+  const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
+  const lo = Math.min(y, endY), hi = Math.max(y, endY)
+  if (Math.min(x, endX) + Math.min(0, c) < view[0] || Math.max(x, endX) + Math.max(0, c) > view[2] ||
+      lo + Math.min(0, d) < view[1] || hi + Math.max(0, d) > view[3]) return false
+
+  const hits = new Set<number>()
+  let low = Infinity, high = -Infinity
+  let left = 0, right = 0, baseline = -Infinity, height = 0
+  for (const it of items) {
+    if (it.watermark || !it.height || it.height * 3 > mark.height || !it.str.trim()) continue
+    const [, tilt, , , u, v] = turn ? turnedTransform(it.transform, turn) : it.transform
+    if (tilt || it.width <= 0) continue
+    const key = Math.round(v), gap = u - right, em = Math.min(height, it.height)
+    if (key !== baseline || gap < -em * NOT_A_SPACE || gap > em * IN_FLOW_MAX) left = u
+    right = u + it.width
+    baseline = key
+    height = it.height
+    if (right - left < 2 * mark.height) continue
+    // 본문 높이 v에서 사선의 기준선부터 윗변까지 잘라 남는 구간을 구한다.
+    // t는 글자 높이 방향의 비율이다. 글자 행렬의 부호가 바뀌면 양 끝도 뒤집힌다.
+    if (v < lo + Math.min(0, d) || v > hi + Math.max(0, d)) continue
+    const t0 = d ? Math.max(0, (v - (d > 0 ? hi : lo)) / d) : 0
+    const t1 = d ? Math.min(1, (v - (d > 0 ? lo : hi)) / d) : 1
+    const cut = x + (v - y) * a / b, shift = c - d * a / b
+    const from = cut + t0 * shift, to = cut + t1 * shift
+    if (left <= Math.max(from, to) && right >= Math.min(from, to)) {
+      hits.add(key)
+      low = Math.min(low, key); high = Math.max(high, key)
+    }
+  }
+  if (hits.size < 3 || high - low < mark.height / 2) return false
+  for (const key of hits) if (key > low + 3 && key < high - 3) return true
+  return false
+}
+
 function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number[], turn: PageTurn | null, checkColumns = false): "crossing" | "body" | "blank" | undefined {
   const [a, b, c, d, x, y] = turn ? turnedTransform(mark.transform, turn) : mark.transform
   const scale = mark.width / Math.hypot(a, b), endX = x + a * scale, endY = y + b * scale
   const centered = Math.hypot(x + endX - view[0] - view[2], y + endY - view[1] - view[3]) <= 2 * mark.height
+  if (checkColumns && !centered) return crossesProse(mark, items, view, turn) ? "crossing" : undefined
   const lo = Math.min(y, endY), hi = Math.max(y, endY)
   const rows = new Map<number, { left: boolean; right: boolean; hit: boolean; width: number; first: number; last: number }>()
   let near = false, bottom = Infinity, top = -Infinity
@@ -311,25 +350,11 @@ function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number
       if (u > cut) row.last = Math.max(row.last, Math.round(u))
     }
     // 직전 쪽의 근거는 본문 두 줄을 직접 가른 문구로 한정한다. 짧은 눈금 값은 줄 폭이 모자란다.
-    row.hit ||= left && right && it.width >= (centered ? it.height : 2 * mark.height)
+    row.hit ||= left && right && it.width >= it.height
     row.width += it.width
     if (centered && row.hit && row.width >= 2 * mark.height) {
       if (direct !== undefined && Math.abs(v - direct) > 3) return "crossing"
       direct ??= v
-    }
-  }
-  // 중심 밖에서는 문구가 쪽 안에 있고, 긴 본문 조각 세 줄을 직접 가를 때만 분리한다.
-  // 같은 높이의 짧은 눈금이나 두 열 사이의 빈칸은 교차로 세지 않는다.
-  if (checkColumns && !centered && rows.size >= 3 &&
-      Math.min(x, endX) + Math.min(0, c) >= view[0] && Math.max(x, endX) + Math.max(0, c) <= view[2] &&
-      lo + Math.min(0, d) >= view[1] && hi + Math.max(0, d) <= view[3]) {
-    let low = Infinity, high = -Infinity
-    for (const [y, row] of rows) {
-      if (!row.hit) continue
-      low = Math.min(low, y); high = Math.max(high, y)
-    }
-    if (high - low >= mark.height / 2) {
-      for (const [y, row] of rows) if (row.hit && y > low + 3 && y < high - 3) return "crossing"
     }
   }
   if (checkColumns && centered && top - bottom > 3) {
@@ -342,6 +367,7 @@ function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number
       columns.set(key, count)
     }
   }
+  if (checkColumns && crossesProse(mark, items, view, turn)) return "crossing"
   if (top - bottom > 3) return "body"
   if (centered && !near && !rows.size) return "blank"
   // 빈칸에 걸쳐 글줄이 없을 때는 쪽 중심에서 1em 안이고, 돌린 문구 전체가 본문 범위 안이어야 한다. 짧은 눈금은 범위에서 뺀다.
@@ -550,7 +576,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     const upright = turn ? [0, 0, turn.width, turn.height] : view
     if (!faintCount || mark.nearAxis) {
       const crossing = diagonalPlacement(mark, items, upright, turn, true) === "crossing"
-      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: crossing ? mark : undefined }
+      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfUnlinked: crossing ? mark : undefined }
     }
     if (loneScanLabel(mark, items, upright, turn, pageNumber)) {
       return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
@@ -562,7 +588,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
       const key = JSON.stringify([view, rotate, !!turn, mark.transform, mark.width, mark.fontName, mark.str])
       if (placement === "crossing") diagonals.set(pageNumber + 1, key)
       else if (diagonals.get(pageNumber) === key) {
-        return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfNoLinks: mark }
+        return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfUnlinked: mark }
       }
     }
     if (placement === "crossing" || placement === "body") {

@@ -357,6 +357,64 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
+  it("다른 줄의 링크는 그대로 두고 본문을 가로지르는 사선 문구를 분리한다", async () => {
+    const bodyLink = "BT /F1 12 Tf 55 695 Td (Read the original report) Tj ET\n"
+    const parse = (s: string, rect: string) =>
+      parsePdfDocument(buildSyntheticPdf(s, form, "", linkedPage(url, rect)), { ocr: false })
+    for (const rect of ["50 690 225 710", "225 710 50 690"]) {
+      const clean = await parse(bodyLink + prose, rect)
+      assert.ok(clean.markdown.includes(url))
+      for (const mark of [medium, splitLabel(medium)]) {
+        const doc = await parse(bodyLink + prose + mark, rect)
+        assert.equal(doc.blocks[0].text, "REVIEW")
+        assert.deepEqual(doc.blocks.slice(1), clean.blocks)
+        assert.equal(doc.pageQuality![0].textChars, clean.pageQuality![0].textChars + 6)
+      }
+    }
+    // 사선 끝 또는 이어 붙인 글의 기준선에 걸린 링크는 분리 전의 판정을 지킨다.
+    for (const rect of ["320 455 390 508", "293 326 470 338"]) {
+      const stream = prose + splitLabel(medium)
+      assert.deepEqual((await parse(stream, rect)).blocks, (await parse(stream.replace("/Medium gs", "0 g"), rect)).blocks)
+    }
+  })
+
+  it("회전 쪽의 본문 링크와 사선을 구별하고 조각 하나에 걸린 주소도 지킨다", async () => {
+    const heading = "BT /F1 12 Tf 55 695 Td (Read the original report) Tj ET\n"
+    const stream = `q 0 1 -1 0 829 53 cm\n${heading}${prose}${splitLabel(medium)}Q\n`
+    const box = linkedPage(url, "119 103 139 278", "[37 53 829 665] /Rotate 90")
+    const doc = await parsePdfDocument(buildSyntheticPdf(stream, form, "", box), { ocr: false })
+    assert.equal(doc.blocks[0].text, "REVIEW")
+    assert.ok(doc.markdown.includes(`[Read the original report](${url})`))
+    const link = linkedPage(url, "354 348 448 361")
+    const steep = untagged("REVIEW", "0.259 0.966 -0.966 0.259 275 280", 56, "/Medium gs")
+      .replace("(REVIEW) Tj", "(RE) Tj /Span BMC (VIEW) Tj EMC")
+    const parse = (s: string) => parsePdfDocument(buildSyntheticPdf(prose + s, form, "", link), { ocr: false })
+    const opaque = await parse(steep.replace("/Medium gs", "0 g"))
+    assert.ok(opaque.markdown.includes(url), opaque.markdown)
+    assert.deepEqual((await parse(steep)).blocks, opaque.blocks)
+  })
+
+  it("한 줄을 낱말로 나눠 그려도 사선이 직접 가른 본문 세 줄을 알아본다", async () => {
+    const words = "(Every) Tj /Span BMC ( entry) Tj EMC ( lists) Tj /Span BMC ( the) Tj EMC ( quantity) Tj /Span BMC ( and) Tj EMC ( price.) Tj"
+    const text = [510, 545, 580].map(y => `BT /F1 12 Tf 120 ${y} Td ${words} ET\n`).join("")
+    const mark = untagged("REVIEW", "0.707 0.707 -0.707 0.707 155 480", 56, "/Medium gs")
+    const doc = await read(text + mark, form)
+    assert.equal(doc.blocks[0].text, "REVIEW")
+    assert.deepEqual(doc.blocks.slice(1), (await read(text)).blocks)
+    // 폭을 더하면 긴 본문처럼 보여도 열 간격을 가로지른 두 조각은 한 줄로 잇지 않는다.
+    const cells = [510, 545, 580].map(y =>
+      `BT /F1 12 Tf 55 ${y} Td (Budget forecast) Tj ET BT /F1 12 Tf 350 ${y} Td (Current quarter) Tj ET\n`).join("")
+    assert.deepEqual((await read(cells + mark, form)).blocks, (await read(cells + mark.replace("/Medium gs", "0 g"), form)).blocks)
+  })
+
+  it("문구의 기준선 대신 획 안쪽이 긴 본문 세 줄과 겹쳐도 분리한다", async () => {
+    const text = [543, 565, 587].map(line).join("")
+    const title = untagged("REVIEW", "0.966 0.259 -0.259 0.966 155 458", 76, "/Medium gs")
+    const doc = await read(text + title, form)
+    assert.equal(doc.blocks[0].text, "REVIEW")
+    assert.deepEqual(doc.blocks.slice(1), (await read(text)).blocks)
+  })
+
   it("중간 농도의 제목·여백 글·링크와 더 진한 글은 본문에 둔다", async () => {
     for (const stream of [
       body + untagged("REVIEW", diagonal, 56, "/Medium gs"),
