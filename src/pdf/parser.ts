@@ -624,6 +624,13 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     const ocrLinesOut = new Map<number, OcrPageLines>()
     /** pageImages 옵션 — 페이지 래스터 모음 */
     const pageRasters = options?.pageImages ? new (await import("../ocr/page-images.js")).PageImageSink(options.pageImages) : null
+    // 읽을 수 있는 본문과 분리된 삽화만 보호한다. 영역 OCR 여부와 무관하게 같은 그림을 내보낸다.
+    if (pageRasters && options?.pageImages === "watermark-reduced" && uncoveredImageRegions.size) {
+      for (const { page, needsOcr } of pageQuality) {
+        const regions = uncoveredImageRegions.get(page)
+        if (regions && !needsOcr) pageRasters.protectFigures(page, regions, pageWidths.get(page)!, pageHeights.get(page)!)
+      }
+    }
     // 그림 영역 OCR — ocr: true 와 사용자 프로바이더는 후보 전부, 자동 OCR(기본값)은 큰 그림만.
     // 프로바이더는 판정이 true 와 같다고 적어 둔 계약인데 종전엔 영역을 고르지 않아 호출조차 되지 않았다(#225)
     const allRegions = options?.ocr === true || typeof options?.ocr === "function"

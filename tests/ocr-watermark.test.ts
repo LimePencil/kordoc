@@ -8,7 +8,7 @@ import { builtinOcrConfig } from "../src/ocr/pdf-ocr.js"
 import { validateOcrOptions } from "../src/ocr/options.js"
 import { rotateQuarter } from "../src/ocr/deskew.js"
 import { WatermarkFilter } from "../src/ocr/watermark.js"
-import { imagePdf } from "./fixtures/sdk-docs.js"
+import { figurePdf, imagePdf } from "./fixtures/sdk-docs.js"
 
 const side = 600
 const pos = (x: number, y: number) => (y * side + x) * 4
@@ -81,6 +81,96 @@ describe("pageImages: watermark-reduced", () => {
       assert.ok(src[at(250, 205)] < 210 && out[at(250, 205)] > 240)
       assert.ok(src[at(200, 255)] < 100 && src[at(200, 252)] < 100)
       for (let i = 0; i < src.length; i += 4) if (src[i] < 100) assert.equal(out[i], src[i])
+    }
+  })
+
+  it("본문과 분리된 삽화 안의 획은 영역 OCR을 켜도 보존한다", async t => {
+    const sharp = await import("sharp").then(m => m.default).catch(() => null)
+    if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")
+    const diagram = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="840" height="260">
+      <rect width="840" height="260" fill="white"/>
+      <path d="M 120 180 L 360 60 L 520 130" stroke="#bcbcbc" stroke-width="16" fill="none"/>
+    </svg>`)
+    const pdf = figurePdf(await sharp(diagram).jpeg({ quality: 98 }).toBuffer())
+    const seen: Uint8Array[] = []
+    for (const ocr of [false, async (bytes: Uint8Array) => { seen.push(bytes.slice()); return "그림" }] as const) {
+      const raw = await parse(pdf, { ocr, images: false, pageImages: "png" })
+      const reduced = await parse(pdf, { ocr, images: false, pageImages: "watermark-reduced" })
+      assert.ok(raw.success && raw.pageImages?.length === 1)
+      assert.ok(reduced.success && reduced.pageImages?.length === 1)
+      assert.ok(Buffer.from(raw.pageImages[0].data).equals(reduced.pageImages[0].data))
+    }
+    assert.equal(seen.length, 2)
+    assert.deepEqual(seen[1], seen[0])
+  })
+
+  it("삽화를 가로지르는 사선과 여러 그림으로 나뉜 스캔은 계속 보정한다", async () => {
+    const sink = new PageImageSink("watermark-reduced")
+    const raster = { data: sheet(), width: side, height: side }
+    const plain = encodePng(side, side, raster.data)
+    const reduced = (await sink.encode(1, raster)).data
+    assert.ok(!Buffer.from(reduced).equals(plain))
+    // PDF 좌하단 기준. 2쪽은 한 그림 안의 획, 3쪽은 그림을 벗어나는 획이다.
+    const figure = { x1: 140, y1: 280, x2: 360, y2: 510 }
+    sink.protectFigures(2, [figure], side, side)
+    sink.protectFigures(3, [{ ...figure, x2: 270 }], side, side)
+    sink.protectFigures(4, [figure, { x1: 0, y1: 0, x2: side, y2: 280 }], side, side)
+    // 회전·기울기 보정 후에는 같은 크기라도 PDF 원래 위치를 쓰지 않는다.
+    assert.deepEqual((await sink.encode(2, { ...raster, transformed: true })).data, reduced)
+    for (const p of [2, 3, 4, 1]) {
+      assert.deepEqual((await sink.encode(p, raster)).data, p === 2 ? plain : reduced)
+    }
+  })
+
+  it("내보낸 그림에서 두 겹 원형 테두리는 보존하고 같은 농도의 사선은 밝힌다", () => {
+    const examples = [{ ink: [178, 178, 178], scale: 1 }, { ink: [228, 166, 187], scale: 1.12 }]
+    for (const { ink, scale } of examples) {
+      const data = sheet(ink)
+      for (let y = 300; y < 550; y++) for (let x = 300; x < 550; x++) {
+        const r = Math.hypot(x - 419, (y - 401) / scale)
+        if (Math.abs(r - 80) < 6 || Math.abs(r - 60) < 3) data.set(ink, pos(x, y))
+      }
+      // 가는 활자가 원을 가로지른다.
+      for (let x = 300; x < 550; x++) data.set([18, 18, 18], pos(x, 432))
+      const original = data.slice()
+      const out = new WatermarkFilter().apply(data, side, side, "export")
+      assert.deepEqual(data, original)
+      assert.ok(out[pos(222, 234) + 1] > data[pos(222, 234) + 1])
+      for (let y = 301; y < 550; y++) assert.deepEqual(out.subarray(pos(300, y), pos(550, y)), data.subarray(pos(300, y), pos(550, y)))
+    }
+  })
+
+  it("둥근 글자 한 획과 농도가 고른 긴 획은 두 겹 테두리나 번짐으로 보지 않는다", () => {
+    const data = new Uint8Array(side * side * 4).fill(255)
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+      const round = Math.abs(Math.hypot(x - 299, (y - 323) * 0.85) - 75) < 9
+      const slanted = Math.abs(y - 300) < 120 && Math.abs(x - 538 - (y - 300) * 0.22) < 7
+      if (round || slanted) data.set([190, 190, 190], pos(x, y))
+      if (x >= 123 && x < 411 && (x - 123) % 12 < 9 && y >= 66 && y < 81) data.set([223, 189, 201], pos(x, y))
+    }
+    const out = new WatermarkFilter().apply(data, side, side, "export")
+    for (const [x, y] of [[344, 394], [538, 300], [126, 72]]) {
+      assert.ok(out[pos(x, y) + 1] > data[pos(x, y) + 1])
+    }
+  })
+
+  it("보정본은 번진 가로 괘선과 여백 그림자를 두고 선명한 사선을 밝힌다", () => {
+    for (const horizontal of [true, false]) {
+      const data = sheet()
+      for (let i = 0; i < 288; i++) {
+        if (i % 12 >= 9) continue
+        for (let j = 0; j < 15; j++) {
+          const v = 195 + (i % 24 < 6 ? 0 : (i + j) % 2 * 10)
+          const p = horizontal ? pos(123 + i, 66 + j) : pos(549 + j, 123 + i)
+          data.set(horizontal ? [v + 32, v, v + 26] : [v, v + 6, v + 2], p)
+        }
+      }
+      const out = new WatermarkFilter().apply(data, side, side, "export")
+      assert.equal(out[pos(222, 234) + 1], 255)
+      for (let i = 0; i < 288; i++) {
+        const p = horizontal ? pos(123 + i, 72) : pos(555, 123 + i)
+        assert.deepEqual(out.subarray(p, p + 4), data.subarray(p, p + 4))
+      }
     }
   })
 
@@ -227,6 +317,43 @@ describe("어두운 사선 워터마크", () => {
         const data = tint(scan(shape))
         assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data, shape)
       }
+    }
+  })
+
+  it("한 채널만 어두운 밝은 종이에서는 내보낼 그림의 굵은 문구 안쪽만 보정한다", () => {
+    function onPaper(shape: Parameters<typeof scan>[0], paper: number[]) {
+      const data = scan(shape)
+      const shade = paper.map(v => Math.round(v * 0.77))
+      for (let p = 0; p < data.length; p += 4) {
+        if (data[p] === 255) data.set(paper, p)
+        else if (data[p] === 127) data.set(shade, p)
+      }
+      return data
+    }
+    for (const paper of [[230, 210, 180], [180, 210, 230], [220, 180, 210]]) {
+      const data = onPaper("letters", paper), clean = onPaper("plain", paper)
+      const filter = new WatermarkFilter()
+      for (const mode of ["provider", "builtin"] as const) assert.ok(filter.apply(data, side, side, mode) === data)
+      const out = filter.apply(data, side, side, "export")
+      assert.deepEqual(data, onPaper("letters", paper))
+      let marks = 0, restored = 0
+      for (let p = 0; p < data.length; p += 4) {
+        if (data[p] !== clean[p]) marks++
+        if (data[p] === out[p]) continue
+        restored++
+        assert.deepEqual(out.subarray(p, p + 4), clean.subarray(p, p + 4))
+        // 본문과 접한 획 가장자리는 원래대로 둔다.
+        for (const d of [-2, 2, -2 * side, 2 * side]) assert.equal(data[p + d * 4], data[p])
+      }
+      assert.ok(restored > marks / 4, `${restored} / ${marks}`)
+      for (const shape of ["plain", "line", "rails", "triple", "hatch"] as const) {
+        const sample = onPaper(shape, paper)
+        assert.ok(filter.apply(sample, side, side, "export") === sample, shape)
+      }
+    }
+    for (const paper of [[184, 178, 145], [246, 233, 145]]) {
+      const data = onPaper("letters", paper)
+      assert.ok(new WatermarkFilter().apply(data, side, side, "export") === data)
     }
   })
 

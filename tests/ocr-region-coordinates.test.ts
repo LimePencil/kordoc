@@ -59,7 +59,8 @@ describe("PDF OCR region coordinates", () => {
     } as unknown as Parameters<typeof ocrOnePage>[3]
     const regions = [90, 390].map(y => ({ x1: 20, x2: 80, y1: (H - y - 120) / 3, y2: (H - y) / 3 }))
     const result = await ocrOnePage(page(rgba), 1, "builtin", engine, [], false, undefined, regions,
-      { ...DEFAULT_BUILTIN_OCR, lines: "kept" })
+      { ...DEFAULT_BUILTIN_OCR, lines: "kept" }, true)
+    assert.equal(result.raster?.transformed, false)
     assert.equal(calls, 3, "must exercise both high-resolution crop reads")
     assert.equal(result.lines?.regionsOnly, true)
     assert.equal(result.lines?.deskewAngle, 0, "all returned boxes use original PDF raster coordinates")
@@ -76,8 +77,9 @@ describe("PDF OCR region coordinates", () => {
     const rgba = raster()
     const engine = { recognizePage: async () => [item("scan", 90, 120, 0.99)] } as unknown as Parameters<typeof ocrOnePage>[3]
     const result = await ocrOnePage(page(rgba), 1, "builtin", engine, [], false, undefined, undefined,
-      { ...DEFAULT_BUILTIN_OCR, lines: "kept" })
+      { ...DEFAULT_BUILTIN_OCR, lines: "kept" }, true)
     assert.ok(result.lines!.deskewAngle > 1)
+    assert.equal(result.raster?.transformed, true)
     assert.equal(result.lines?.regionsOnly, undefined)
   })
 })

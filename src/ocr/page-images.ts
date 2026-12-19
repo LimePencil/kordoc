@@ -9,7 +9,8 @@ import { encodeEditedPng, encodePng } from "../image/transcode.js"
 import { loadWebpEncoder, type WebpEncoder } from "../image/webp.js"
 import { KordocError } from "../utils.js"
 import { validateOcrOptions } from "./options.js"
-import { WatermarkFilter } from "./watermark.js"
+import type { ImageRegion } from "../pdf/image-regions.js"
+import { WatermarkFilter, type FigureBounds } from "./watermark.js"
 
 /** 인코딩한 바이트 합계 상한 — 이미지 입력의 페이지 이미지(index.ts MAX_PAGE_IMAGE_BYTES)와 같은 128MB */
 const MAX_BYTES = 128 * 1024 * 1024
@@ -20,10 +21,17 @@ const MIN_PAGE_PIXELS = 1_000_000
 const WEBP_MAX_DIM = 16_383
 
 /** OCR 이 읽은(또는 OCR 없이 디코딩·렌더링한) 페이지 래스터 (RGBA) */
-export interface PageRaster { data: Uint8Array; width: number; height: number }
+export interface PageRaster {
+  data: Uint8Array
+  width: number
+  height: number
+  /** 내장 OCR에서 회전하거나 기울기를 보정해 원래 PDF 좌표를 쓸 수 없는 경우 */
+  transformed?: boolean
+}
 
 export class PageImageSink {
   private readonly images: PageImage[] = []
+  private figures?: Map<number, FigureBounds[]>
   /** 다룬 페이지 — 담은 것과 상한으로 뺀 것 (뺀 페이지를 다시 렌더링하려다 두 번 세지 않게) */
   private readonly seen = new Set<number>()
   private bytes = 0
@@ -61,12 +69,26 @@ export class PageImageSink {
     return false
   }
 
+  /** 전체 스캔과 분할 스캔을 제외하고 PDF 좌하단 기준 좌표를 래스터 좌상단 기준 비율로 바꾼다. */
+  protectFigures(page: number, regions: ImageRegion[], width: number, height: number): void {
+    let area = 0
+    for (const r of regions) {
+      area += (r.x2 - r.x1) * (r.y2 - r.y1)
+      if (area > width * height / 2) return
+    }
+    this.figures ??= new Map()
+    this.figures.set(page, regions.map(r => ({
+      left: r.x1 / width, right: r.x2 / width, top: 1 - r.y2 / height, bottom: 1 - r.y1 / height,
+    })))
+  }
+
   /** 래스터 → 페이지 이미지 (담지는 않는다) */
-  async encode(pageNumber: number, { data, width, height }: PageRaster): Promise<PageImage> {
+  async encode(pageNumber: number, { data, width, height, transformed }: PageRaster): Promise<PageImage> {
     let webp: Uint8Array | undefined, png: Uint8Array | undefined
     if (this.format === "watermark-reduced") {
       // 선택한 쪽과 처리 순서에 따라 결과가 달라지지 않도록 앞쪽의 반복 근거를 쓰지 않는다.
-      png = encodeEditedPng(width, height, copy => new WatermarkFilter().apply(data, width, height, "export", copy))
+      const figures = transformed ? undefined : this.figures?.get(pageNumber)
+      png = encodeEditedPng(width, height, copy => new WatermarkFilter().apply(data, width, height, "export", copy, figures))
     } else if (this.format === "webp") {
       if (this.webp === undefined) this.webp = await loadWebpEncoder()
       if (this.webp && width <= WEBP_MAX_DIM && height <= WEBP_MAX_DIM) webp = await this.webp(data, width, height).catch(() => undefined)

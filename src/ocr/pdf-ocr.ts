@@ -381,7 +381,7 @@ export async function ocrOnePage(
     // 줄 좌표의 기준 래스터 — 기울기·눕힌 페이지를 바로잡은 것
     const withLines = (blocks: IRBlock[], kept: OcrItem[], regionsOnly = false) => {
       if (wantRaster) swapRedBlue(upright)
-      const raster = wantRaster ? { raster: { data: upright, width: rw, height: rh } } : undefined
+      const raster = wantRaster ? { raster: { data: upright, width: rw, height: rh, transformed: upright !== rgba } } : undefined
       return config.lines ? { blocks, lines: pageLines(pageNo, rw, rh, scale, angle, kept, stats.dropped, regionsOnly, dewarp, filtered), ...raster } : { blocks, ...raster }
     }
     // 텍스트층이 있는 쪽의 그림 영역만 읽을 때는 영역마다 그 안 글줄로 따로 블록을 만든다 — 쪽 전체로 묶으면 본문 줄과 그림 글이
