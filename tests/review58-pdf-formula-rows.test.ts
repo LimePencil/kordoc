@@ -26,11 +26,13 @@ function formulas(n: number): NormItem[] {
 }
 
 const time = (f: () => void) => { const t = performance.now(); f(); return performance.now() - t }
+const bestOfThree = (f: () => void) => Math.min(time(f), time(f), time(f))
 
 test("괘선 없는 표: 한 열 행 사슬을 합친 칸 글을 끝에 한 번만 잇는다 (16배 크기에 시간 48배 미만)", () => {
   const run = (n: number) => detectClusterTables(formulas(n) as ClusterItem[], 1)
   run(200) // 데우기
-  const small = Math.min(time(() => run(250)), time(() => run(250)), time(() => run(250))), large = time(() => run(4000))
+  // 큰 입력만 한 번 재면 그때 실행이 잠시 밀린 시간까지 비율에 들어간다.
+  const small = bestOfThree(() => run(250)), large = bestOfThree(() => run(4000))
   // 고치기 전: 500 → 4천 묶음 25.8배(8배 크기)
   assert.ok(large < small * 48, `250 묶음 ${small.toFixed(0)}ms → 4천 묶음 ${large.toFixed(0)}ms (${(large / small).toFixed(1)}배, 선형이면 16배)`)
 })
@@ -65,8 +67,8 @@ test("xy-cut 좁은 세로 틈 두 단 판정이 조각 수에 선형이다 (같
   // 2천 묶음 한 번은 1ms 안팎이라 흔들림이 비율을 키운다(4.25.77 게시 70배, 4.25.105 게시 25.5배). 같은 총량인 2천 묶음 8번과
   // 1만 6천 묶음 1번을 견준다: 선형이면 비슷하고, 제곱이면 1만 6천 쪽이 8배 든다. 양쪽 모두 가장 빠른 값을 쓴다
   const eight = () => { for (let k = 0; k < 8; k++) run(2000) }
-  const small = Math.min(time(eight), time(eight), time(eight))
-  const large = Math.min(time(() => run(16000)), time(() => run(16000)), time(() => run(16000)))
+  const small = bestOfThree(eight)
+  const large = bestOfThree(() => run(16000))
   // 고치기 전: 1천 → 8천에 56배(같은 총량 기준 7배)
   assert.ok(large < small * 3, `2천 묶음 8번 ${small.toFixed(0)}ms, 1만 6천 묶음 1번 ${large.toFixed(0)}ms (${(large / small).toFixed(1)}배, 선형이면 1배 안팎)`)
 })
