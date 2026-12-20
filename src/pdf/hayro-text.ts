@@ -285,6 +285,27 @@ function loneScanLabel(mark: PdfTextItem & LabelRange, items: PdfTextItem[], vie
   return true
 }
 
+/** 곡선은 양 끝점과 제어점이 이루는 볼록 껍질을 벗어나지 않는다. 경로를 펼치지 않고
+ * 모든 점이 문구와 떨어져 있는 쪽의 채움만 통과시킨다. */
+function fillBounds(ev: ArrayLike<number>, at: number, ctm: number[]) {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
+  let k = at + 1
+  for (let j = 0; j < ev[at]; j++) {
+    const op = ev[k++]
+    if (op === 4) continue
+    const points = op === 0 || op === 1 || op === 5 ? 1 : op === 2 ? 2 : op === 3 ? 3 : 0
+    if (!points) return
+    for (let p = 0; p < points; p++) {
+      const x = ev[k++], y = ev[k++]
+      x1 = Math.min(x1, x); x2 = Math.max(x2, x)
+      y1 = Math.min(y1, y); y2 = Math.max(y2, y)
+    }
+  }
+  if (!Number.isFinite(x1 + x2 + y1 + y2)) return
+  const box = transformedRect(ctm, x1, y1, x2 - x1, y2 - y1)
+  if (Number.isFinite(box.x1 + box.x2 + box.y1 + box.y2)) return box
+}
+
 /** 사선 뒤에 그린 표지 그림·배경이 글자를 가릴 수 있다. 본문을 그리기 전까지만 본다. */
 function coveredUnderlay(mark: PdfTextItem, ev: ArrayLike<number>, start: number, end: number): boolean {
   const [a, b] = mark.transform
@@ -292,7 +313,6 @@ function coveredUnderlay(mark: PdfTextItem, ev: ArrayLike<number>, start: number
   for (let i = start; i < end; i += eventLength(ev, i)) {
     const type = ev[i]
     if (type === EV.PATH || type === EV.IMAGE) {
-      // 사각형이 아닌 경로는 보수적으로 분리를 보류한다. 그림은 원 화소 좌표에 행렬을 적용한다.
       const image = type === EV.IMAGE
       const j = i + (image ? 3 : 7)
       const ctm = [ev[j], ev[j + 1], ev[j + 2], ev[j + 3], ev[j + 4], ev[j + 5]]
@@ -303,6 +323,10 @@ function coveredUnderlay(mark: PdfTextItem, ev: ArrayLike<number>, start: number
         // re 한 개가 M L L L Z로 풀린 경우 (hayro-ops의 pathArgs).
         const x = ev[i + 15], y = ev[i + 16]
         box = transformedRect(ctm, x, y, ev[i + 18] - x, ev[i + 22] - y)
+      } else if (ev[i + 1] === 1 || ev[i + 1] === 2) {
+        // 긋기는 굵기와 모서리 모양 때문에 제어점 밖까지 닿을 수 있다.
+        box = fillBounds(ev, i + 13, ctm)
+        if (!box) return true
       } else return true
       if (box.x1 <= label.x2 && box.x2 >= label.x1 && box.y1 <= label.y2 && box.y2 >= label.y1) return true
     }

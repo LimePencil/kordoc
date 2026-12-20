@@ -352,10 +352,16 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
-  it("문구와 본문 사이에 그린 사각형과 그림은 문구를 덮을 때만 분리를 막는다", async () => {
+  it("문구와 본문 사이에 그린 도형이나 그림이 문구에 닿을 수 있으면 분리를 보류한다", async () => {
     const mark = untagged("REVIEW", middle, 56, "0.84 g")
     const image = "BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI"
-    for (const drawing of ["q 1 g 180 365 220 120 re f Q\n", `q 220 0 0 120 180 365 cm ${image} Q\n`]) {
+    for (const drawing of [
+      "q 1 g 180 365 220 120 re f Q\n", `q 220 0 0 120 180 365 cm ${image} Q\n`,
+      "q 1 g 10 730 m 210 240 410 240 600 730 c h f Q\n",
+      "q 1 g 1 0 0 1 0 -360 cm 180 730 m 400 730 l 280 780 l h f Q\n",
+      "q 1 g 20 730 60 25 re 220 380 50 40 re f Q\n",
+      "q 1 G 450 w 30 640 m 250 633 l 570 640 l S Q\n",
+    ]) {
       const space = "BT /F1 10 Tf 25 540 Td ( ) Tj ET\n"
       for (const stream of [mark + drawing, space + mark + drawing, mark + space + drawing]) {
         const pale = await read(stream + prose)
@@ -364,7 +370,12 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
       }
     }
     const clean = await read(prose)
-    for (const header of ["q 0.7 g 0 730 612 50 re f Q\n", `q 612 0 0 50 0 730 cm ${image} Q\n`]) {
+    for (const header of [
+      "q 0.7 g 0 730 612 50 re f Q\n", `q 612 0 0 50 0 730 cm ${image} Q\n`,
+      "q 0.5 g 180 730 m 400 730 l 280 780 l h f Q\n",
+      "q 0.5 g 1 0 0 1 0 360 cm 10 380 m 210 330 410 330 600 380 c h f* Q\n",
+      "q 0.5 g 20 730 60 25 re 220 730 50 40 re f Q\n",
+    ]) {
       const above = await read(mark + header + prose)
       assert.equal(above.blocks[0].text, "REVIEW")
       assert.deepEqual(above.blocks.slice(1), clean.blocks)
