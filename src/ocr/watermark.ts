@@ -180,6 +180,19 @@ export class WatermarkFilter {
         keptShade = true
         continue
       }
+      if (isolated && !colored && w * h <= size * 4) {
+        const run = shadedLabelWidth(data, width, step, left, top, w, h, tone)
+        // 대부분이 글상자 안이면 건너뛴다. 끝에 사선이 이어지면 상자 부분만 아래에서 복원한다.
+        if (Math.abs(run) * 4 >= w * 3) {
+          keptShade = true
+          continue
+        }
+        if (run) {
+          const x = run > 0 ? left : right + 1 + run
+          fills ??= []
+          fills.push([x * step, top * step, (x + Math.abs(run)) * step, (bottom + 1) * step, tone])
+        }
+      }
       if (inArtwork?.(left, top, right, bottom, queue, size)) {
         keptShade = true
         continue
@@ -270,6 +283,44 @@ function touchesPaper(data: Uint8Array, width: number, step: number, cols: numbe
     }
   }
   return false
+}
+
+/** 둥근 글상자의 양 끝은 글자에 끊겨 별도 성분으로 잡힌다. 옆에 같은 바탕이 글 뒤까지 이어지는지
+ * 글상자 높이만 한 정사각형에서 본다. 가는 가로선 하나는 글로 세지 않는다.
+ * 왼쪽부터 채워진 격자 수는 양수, 오른쪽부터면 음수다. */
+function shadedLabelWidth(data: Uint8Array, width: number, step: number, left: number, top: number, w: number, h: number, tone: number): number {
+  const limit = Math.min(MIN_WHITE_CHANNEL, tone + TONE_TOLERANCE)
+  const side = h * step
+  const hasText = (x0: number) => {
+    if (x0 < 0 || x0 + side > width) return false
+    let ink = 0, inkRows = 0, shade = 0
+    for (let j = 1; j < 16; j += 2) {
+      const before = ink
+      const y = top * step + Math.floor(j * side / 16)
+      for (let i = 1; i < 16; i += 2) {
+        const p = (y * width + x0 + Math.floor(i * side / 16)) * 4
+        const low = Math.min(data[p], data[p + 1], data[p + 2])
+        if (data[p + 3] !== 255 || low > limit) return false
+        if (low >= tone - TONE_TOLERANCE) shade++
+        else if (Math.max(data[p], data[p + 1], data[p + 2]) <= tone - 48) ink++
+      }
+      if (ink > before) inkRows++
+    }
+    return shade >= 16 && ink >= 4 && inkRows >= 2
+  }
+  const dir = hasText(left * step - side) ? 1 : hasText((left + w) * step) ? -1 : 0
+  if (!dir) return 0
+  // 글상자에 사선이 바로 붙기도 한다. 글자가 있는 쪽부터 종이가 드러나는 지점까지만 센다.
+  for (let i = 0; i < w; i++) {
+    const x = (dir > 0 ? left + i : left + w - 1 - i) * step + Math.floor(step / 2)
+    let paper = 0
+    for (let j = 1; j < 8; j++) {
+      const y = top * step + Math.floor(j * side / 8), p = (y * width + x) * 4
+      if (data[p + 3] === 255 && Math.min(data[p], data[p + 1], data[p + 2]) <= limit) continue
+      if (++paper >= 2) return i * 4 >= h ? dir * i : 0
+    }
+  }
+  return dir * w
 }
 
 /** 글자로 끊긴 셀은 안쪽에 빈틈이 없다. 보정 PNG에서는 괘선 없는 긴 띠의 채움도 지킨다. */

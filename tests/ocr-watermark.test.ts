@@ -153,6 +153,28 @@ describe("pageImages: watermark-reduced", () => {
     }
   })
 
+  it("글자로 끊긴 둥근 글상자 끝은 남기고 바로 붙은 같은 농도의 사선을 밝힌다", () => {
+    const box = new Uint8Array(side * side * 4).fill(255)
+    for (let y = 220; y < 280; y++) for (let x = 150; x < 316; x++) {
+      const dx = Math.max(156.5 - x, x - 309.5, 0), dy = Math.max(226.5 - y, y - 273.5, 0)
+      if (dx * dx + dy * dy > 36) continue
+      const u = x - 167, v = y - 220
+      const ink = u >= 0 && x < 271 && v >= 13 && v <= 48 && (u % 14 <= 5 || (v % 10 < 2 && u % 14 <= 10))
+      box.fill(ink ? 38 : 226, pos(x, y), pos(x, y) + 3)
+    }
+    const marked = box.slice()
+    for (let i = 0; i < 75; i++) for (let j = 0; j < 12; j++) {
+      const p = pos(316 + i, 260 - Math.round(i / 2) + j)
+      marked.fill(226, p, p + 3)
+    }
+    for (const target of ["provider", "builtin", "export"] as const) {
+      assert.ok(Buffer.from(new WatermarkFilter().apply(box, side, side, target)).equals(box))
+      const out = new WatermarkFilter().apply(marked, side, side, target)
+      assert.ok(out[pos(346, 250)] > 245)
+      assert.equal(out[pos(300, 250)], 226)
+    }
+  })
+
   it("사선 보정이 옆 칸까지 번지면 실제 바탕색이 맞는 칸만 되돌린다", () => {
     const data = sheet()
     for (let y = 194; y < 206; y++) for (let x = 245; x < 275; x++) {
