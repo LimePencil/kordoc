@@ -238,6 +238,7 @@ export class WatermarkFilter {
         }
       }
     }
+    if (result && art) art.keepShading(data, result, width, height)
     if (result && rings) restoreRings(data, result, width, height, rings)
     // 옅은 성분을 보존한 경우에도 이전에 검사하지 않던 짙은 사선을 새로 지우지 않는다.
     return result ?? (builtin || keptShade ? data : darkDiagonal(data, width, height, step, copy))

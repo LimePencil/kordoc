@@ -113,6 +113,64 @@ describe("pageImages: watermark-reduced", () => {
     if (seen.length) assert.deepEqual(seen[1], seen[0])
   })
 
+  it("규칙적인 간격으로 표본을 이은 차트는 남기고 곁의 사선은 보정한다", async t => {
+    const sharp = await import("sharp").then(m => m.default).catch(() => null)
+    if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")
+    const samples = Array.from({ length: 31 }, (_, i) => ({
+      y: 90 + 4 * i, w: 2 + 9 * Math.sin(i * Math.PI / 10) ** 4,
+    }))
+    const left = samples.map(({ y, w }) => [130 - w, y])
+    const right = samples.map(({ y, w }) => [130 + w, y]).reverse()
+    const path = [...left, ...right].map(([x, y], i) => `${x.toFixed(2)} ${y} ${i ? "l" : "m"}`).join(" ")
+    const content = text(25, 256, "Measured response for two devices") +
+      `q 0.74 0.84 0.91 rg ${path} h f Q\n` +
+      text(30, 32, "Test conditions and frequency range")
+    // 일정한 간격으로 잘라 반올림한 사선은 차트 표본처럼 보여도 가운데 두께가 일정하다.
+    const line = Array.from({ length: 21 }, (_, i) => [203 + 4.75 * i, 101 + Math.round(4.75 * i)])
+    const strip = [...line, ...line.map(([x, y]) => [x + 8, y - 8]).reverse()]
+    const stripe = "q 0.73 g " + strip.map(([x, y], i) => `${x} ${y} ${i ? "l" : "m"}`).join(" ") + " h f Q\n"
+    for (const extra of ["", stripe]) {
+      const pdf = makePdf([{ w: 360, h: 290, content: content + extra }])
+      const raw = await parse(pdf, { ocr: false, pageImages: "png" })
+      const reduced = await parse(pdf, { ocr: false, pageImages: "watermark-reduced" })
+      assert.ok(raw.success && raw.pageImages?.length === 1)
+      assert.ok(reduced.success && reduced.pageImages?.length === 1)
+      const a = raw.pageImages[0], b = reduced.pageImages[0]
+      if (!extra) {
+        assert.ok(Buffer.from(a.data).equals(b.data))
+        continue
+      }
+      const before = await sharp(a.data).ensureAlpha().raw().toBuffer()
+      const after = await sharp(b.data).ensureAlpha().raw().toBuffer()
+      const offset = (x: number, y: number) => 4 * (Math.round((290 - y) * a.height / 290) * a.width + Math.round(x * a.width / 360))
+      const plot = offset(130, 150), diagonal = offset(254, 144)
+      assert.ok(before[plot] < 210)
+      for (let y = 90; y <= 210; y++) {
+        const start = offset(118, y), end = offset(142, y)
+        assert.ok(before.subarray(start, end).equals(after.subarray(start, end)))
+      }
+      assert.ok(before[diagonal] < 210 && after[diagonal] > 240)
+    }
+  })
+
+  it("사선 보정이 옆 칸까지 번지면 실제 바탕색이 맞는 칸만 되돌린다", () => {
+    const data = sheet()
+    for (let y = 194; y < 206; y++) for (let x = 245; x < 275; x++) {
+      const p = pos(x, y)
+      if (data[p] === 255) data.fill(187, p, p + 3)
+    }
+    const before = data.slice()
+    for (const rgb of [0xbbbbbb, 0x999999]) {
+      const art = new PageImageSink("watermark-reduced").beginArtwork(side, side)!
+      art.fill({ x1: 245, x2: 275, y1: 394, y2: 406 }, rgb, 1)
+      assert.ok(art.prepare([]))
+      const out = new WatermarkFilter().apply(data, side, side, "export", undefined, art)
+      assert.equal(out[pos(274, 205)], rgb === 0xbbbbbb ? 187 : 255)
+      assert.ok(out[pos(320, 135)] > 225)
+      assert.deepEqual(data, before)
+    }
+  })
+
   it("나란히 그린 채움 사각형은 보존하고 바탕을 가로지르는 다른 색의 사선만 밝힌다", async t => {
     const sharp = await import("sharp").then(m => m.default).catch(() => null)
     if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")

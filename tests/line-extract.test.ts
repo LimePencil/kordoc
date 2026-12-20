@@ -31,6 +31,7 @@ describe("extractLines — 같은 색 채움에 가려진 괘선", () => {
     // 벽시계 대신 채움 좌표를 읽은 횟수를 센다. 이전 전수 비교는 x1만 400만 번 넘게 읽었다.
     let reads = 0
     const { fillRects } = extractLines(ops, args, r => {
+      assert.ok(!Array.isArray(r))
       const x = r.x1
       Object.defineProperty(r, "x1", { get() { reads++; return x } })
     })
