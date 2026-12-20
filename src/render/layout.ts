@@ -121,22 +121,35 @@ function propagateBoundaries(constraints: SpanConstraint[], count: number, x: Ar
  * 닿지 않는 경계가 있으면 null
  */
 export function longestPathBoundaries(constraints: SpanConstraint[], count: number): { x: number[]; tight: boolean[] } | null {
-  // 경계마다 거기서 끝나는·시작하는 칸만 본다. 경계마다 모든 칸을 훑으면 1행 64,000칸 표가 8초였다
-  const byEnd: SpanConstraint[][] = Array.from({ length: count + 1 }, () => [])
-  const byStart: SpanConstraint[][] = Array.from({ length: count + 1 }, () => [])
-  for (const c of constraints) if (c.a >= 0 && c.b <= count && c.a < c.b && !(c.a === 0 && c.b === count)) { byEnd[c.b].push(c); byStart[c.a].push(c) }
+  // 끝 경계별로 칸을 원래 순서대로 잇는다. 넓은 표에서도 경계마다 배열 두 개씩 만들지 않는다.
+  const byEnd = new Int32Array(count + 1).fill(-1)
+  const next = new Int32Array(constraints.length)
+  for (let i = constraints.length - 1; i >= 0; i--) {
+    const { a, b } = constraints[i]
+    if (a >= 0 && b <= count && a < b && !(a === 0 && b === count)) {
+      next[i] = byEnd[b]
+      byEnd[b] = i
+    }
+  }
   const x = new Array<number>(count + 1).fill(Number.NEGATIVE_INFINITY)
   x[0] = 0
   for (let k = 1; k <= count; k++) {
-    for (const c of byEnd[k]) if (x[c.a] > Number.NEGATIVE_INFINITY) x[k] = Math.max(x[k], x[c.a] + c.size)
+    for (let i = byEnd[k]; i >= 0; i = next[i]) {
+      const c = constraints[i]
+      if (x[c.a] > Number.NEGATIVE_INFINITY) x[k] = Math.max(x[k], x[c.a] + c.size)
+    }
     if (x[k] === Number.NEGATIVE_INFINITY) return null
     x[k] = Math.max(x[k], x[k - 1])
   }
   const y = new Array<number>(count + 1).fill(Number.NEGATIVE_INFINITY)
   y[count] = 0
-  for (let k = count - 1; k >= 0; k--) {
-    y[k] = y[k + 1]
-    for (const c of byStart[k]) if (y[c.b] > Number.NEGATIVE_INFINITY) y[k] = Math.max(y[k], c.size + y[c.b])
+  // 뒤로 갈 때도 끝 경계로 찾는다. k에서 끝까지의 길이를 바로 앞 경계와 k에서 끝나는 칸의 시작점에 반영한다.
+  for (let k = count; k > 0; k--) {
+    y[k - 1] = Math.max(y[k - 1], y[k])
+    for (let i = byEnd[k]; i >= 0; i = next[i]) {
+      const c = constraints[i]
+      if (y[k] > Number.NEGATIVE_INFINITY) y[c.a] = Math.max(y[c.a], c.size + y[k])
+    }
   }
   return { x, tight: x.map((v, k) => Math.abs(v + y[k] - x[count]) <= 2) }
 }
