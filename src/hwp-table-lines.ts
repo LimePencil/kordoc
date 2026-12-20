@@ -10,13 +10,19 @@ import { simulateWrap } from "./hwpx/text-metrics.js"
 import { headerRowCount } from "./hwp-table-page.js"
 
 /** 칸 문단 줄 하나: vertpos·줄 높이·글자 높이·줄 간격·줄 폭 */
-export interface FlowSeg { v: number; vs: number; th: number; sp: number; hs: number }
+export interface FlowSeg { v: number; vs: number; th: number; sp: number; hs: number; /** 줄 첫 글자 자리(textpos), 알 때만 */ tp?: number }
 
 /** 칸 직접 문단: 글(합성 캐시를 다시 잴 때)과 줄, 문단에 붙은 위아래 배치 중첩 표(글자처럼 취급 아님, 문단 기준) */
 export interface FlowPara {
   text: string; segs: FlowSeg[]; nest?: Array<FlowTable & { vertOffset: number }>
+  /** 문단 기준 위아래 배치 그림·도형(글자처럼 아님): 세로 오프셋·높이·바깥 위아래 여백. 캐시가 품지 못한 높이만 칸 줄로 센다(cellLines) */
+  objs?: Array<{ vertOffset: number; height: number; outTop: number; outBottom: number }>
+  /** 문단 기준 글자처럼 아닌 어울림·위아래 배치 표(nest 가 아닌 것도)의 가장 큰 저장 아래 끝(세로 오프셋 + 바깥 여백 + 높이). 뒤 문단 위를 잰다(cellLines) */
+  ext?: number
   /** 글자처럼 놓은 중첩 표(줄이 품는다): 칸 문단 쪽을 그 표 행에도 단다 (linePageMarks) */
   inline?: Array<{ key: unknown; rows: number }>
+  /** 문단 번호(머리 종류 번호) 문단 (staleNumberCell) */
+  number?: true
   /** 줄 정보 없는 문단의 가장 큰 글자 크기(HWPUNIT, 모르면 없음). 칸 높이 근거를 따질 때 쓴다 (unsizedRowsMatter, #380) */
   size?: number
 }
@@ -61,7 +67,9 @@ export interface FlowTable {
   /** 저장 표 높이(sz) */
   declared: number
   /** 칸 문단의 [0, 0] 줄을 앞 줄 끝에 잇는다(cellLines). 칸 되돌림으로 세지 않은 [0, 0] 줄이 있는 표를 다시 흘릴 때 */
-  zeroShift?: boolean}
+  zeroShift?: boolean
+  /** 표 높이(sz)를 넘는 여러 행 칸은 행을 정하지 않는다(rowHeights). 옛 HWP 형식(5.1 미만) 저장본만 */
+  spanCap?: boolean}
 
 export interface TableFlow {
   /** 행마다 표 시작 쪽에서 센 쪽 차이(행이 갈리면 첫 조각 쪽) */
@@ -105,7 +113,7 @@ export function cellLines(c: FlowCellInput, synthetic: boolean, zeroShift = fals
     })
     return { lines: out, grown: false }
   }
-  let shift = 0, prevV = Number.NEGATIVE_INFINITY, prevEnd = 0, rawEnd = 0, floor = Number.NEGATIVE_INFINITY, grown = false
+  let shift = 0, prevV = Number.NEGATIVE_INFINITY, prevEnd = 0, rawEnd = 0, floor = Number.NEGATIVE_INFINITY, grown = false, backSeen = false
   // 글 있는 문단 첫 줄이 앞 줄과 같은 vertpos 인 칸: 그 줄들을 앞 줄 끝에 이은 내용 높이를 칸 저장 높이가 품으면(100 안) 잇는다(sameJoin). 한컴은
   // 칸을 내용 높이로 키워 저장하니, 겹친 줄로는 남는 높이가 이은 줄 몫이면 줄이 이어진 칸이다(licbyl 자동차종합검사 시설ㆍ장비ㆍ인력기준 별표 한컴 2020
   // PDF: 칸 높이 5322 "리프트" 행의 "(길이×너비×상승높이×용량)" 문단 0·1920 이 2쪽 맨 위 두 줄. 이어 흘린 2쪽 "비고" 끝 줄은 PDF 와 57 차, 겹치면 1920 위).
@@ -116,14 +124,20 @@ export function cellLines(c: FlowCellInput, synthetic: boolean, zeroShift = fals
     let prevBack = false
     for (const [k, s] of p.segs.entries()) {
       const back = s.v < prevV || (zeroBreak && k > 0 && s.v === prevV && s.vs > 0)
-      if (back) shift = prevEnd - s.v
+      if (back) { shift = prevEnd - s.v; backSeen = true }
       // zeroShift(칸 되돌림으로 세지 않은 [0, 0] 줄이 있는 표): 앞 줄과 같은 vertpos 에 저장된 줄(글 있는 문단 첫 줄, 또는 되돌지 않은 첫 줄 뒤
       // 이어지는 둘째 줄: 첫 줄만 쪽 바닥에 남기고 가른 칸)은 앞 줄과 겹치지 않는다: 앞 줄 끝에 잇는다. 겹쳐 두면 칸 글이 한 줄 짧아 쪽 바닥에서
       // 한컴보다 한 줄 더 앞 쪽에 남겼다(rhwp issue5679 위임전결규정 한컴 2020 PDF 46쪽: 12-2 표 행 "조사기관 조사결과 / 보고 (일반사항)" 은 첫
       // 문단만 45쪽, 뒤 문단 두 줄이 46쪽에 남아 마지막 행이 47쪽)
       else if (zeroShift && s.v === prevV && s.vs > 0 && prevEnd > s.v
         && (k === 0 ? p.text.trim() !== "" : k === 1 && !prevBack && (p.segs[2]?.v ?? c.paras[i + 1]?.segs[0]?.v ?? -1) > s.v)) shift = prevEnd - s.v
-      else if (sameJoin && k === 0 && p.text.trim() !== "" && s.v === prevV && s.vs > 0 && prevEnd > s.v + shift) shift = prevEnd - s.v
+      // 앞 글 문단 끝 줄과 같은 vertpos 에 저장된 글 문단 첫 줄도 칸 저장 높이가 이은 두 줄을 품으면 앞 줄 끝에 잇는다(되돌림 표시 없이, 흐름이 쪽
+      // 바닥 자리로 가른다). 한컴 PDF 짝 HWPX 칸의 이 꼴 23자리(판정된 것): 다음 쪽 13·같은 쪽 10, 어느 쪽이든 앞 줄 바로 아래다(겹치지 않는다).
+      // rhwp issue5782 4행 "가." 문단은 쪽에 한 줄 자리만 남아 한컴 PDF 2쪽, licbyl 항공보안법 별표 "3. 인력" 뒤 문단은 같은 쪽 바닥. 칸 저장 높이가
+      // 이은 두 줄을 품지 못하는 칸(rhwp issue1891 저장 282)·앞 문단이 빈 칸(licbyl 허용물질 별표 "2) 병해충")은 그대로 겹친다. 칸 안 되돌림 뒤의 줄은
+      // 저장 높이와 견줄 수 없어 보지 않는다
+      else if ((sameJoin || (!backSeen && i > 0 && c.paras[i - 1].text.trim() !== "" && savedHeight(c) >= prevEnd + s.vs + c.marginT + c.marginB))
+        && k === 0 && p.text.trim() !== "" && s.v === prevV && s.vs > 0 && prevEnd > s.v + shift) shift = prevEnd - s.v
       prevBack = back
       // 앞 문단의 중첩 표 아래로 민다
       if (s.v + shift < floor) shift = floor - s.v
@@ -134,6 +148,8 @@ export function cellLines(c: FlowCellInput, synthetic: boolean, zeroShift = fals
       prevEnd = top + s.vs + s.sp
     }
     const raw = p.segs[0]?.v
+    /** 앵커 줄 아래에 놓인 표의 저장 바닥: 뒤 문단의 '문단 위'(rawEnd)는 그 아래다 */
+    const nestEnd = p.ext !== undefined && raw !== undefined && raw - rawEnd < p.ext - 100 ? raw + p.ext : Number.NEGATIVE_INFINITY
     if (p.nest && anchor !== undefined && raw !== undefined) {
       const next = c.paras[i + 1]?.segs[0]?.v
       let y = anchor
@@ -152,8 +168,26 @@ export function cellLines(c: FlowCellInput, synthetic: boolean, zeroShift = fals
         grown = true
       }
     }
+    // 위아래 배치 그림이 다음 문단 줄과 칸 저장 높이 아래로 삐져나오면(캐시가 그림 높이를 담지 않음) 그 상자를 한 덩어리 줄로 센다.
+    // 그림은 쪽에서 갈리지 않는다(rhwp issue8627 한컴 2020 PDF: 쪽 바닥 1×2 표 칸의 라벨 줄 넷은 1쪽, 칸 저장 높이 14897 을 넘는 그림 11595 는 2쪽)
+    if (p.objs && anchor !== undefined && raw !== undefined) {
+      const next = c.paras[i + 1]?.segs[0]?.v
+      for (const o of p.objs) {
+        const d = o.vertOffset + o.outTop + o.height + o.outBottom
+        // 줄이 앞 줄 끝에서 그림 높이만큼 내려가 있으면 그림에 밀린 줄이라 캐시가 그림을 담았다(rhwp issue8688 심결 보고서 한컴 2024 PDF 97쪽:
+        // 칸 높이 282 인 1×1 표 칸의 그림 43285 아래 줄 43285)
+        if (raw - rawEnd >= d - 100 || (next !== undefined ? next - raw >= d - 100 : c.height + 100 >= raw + d + c.marginT + c.marginB)) continue
+        const top = anchor + o.vertOffset
+        out.push([top, top + o.outTop + o.height + o.outBottom, { para: i }])
+        floor = Math.max(floor, top + o.outTop + o.height + o.outBottom)
+        grown = true
+      }
+    }
     const last = p.segs[p.segs.length - 1]
-    if (last) rawEnd = last.v + last.vs + last.sp
+    // 앞 문단의 앵커 줄 아래 표(캐시가 뒤 문단을 그 아래에 둔 표)까지가 뒤 문단 위다. 줄 끝만 보면 뒤 문단 줄이 앞 표 높이만큼 내려간 것을
+    // 제 표에 밀린 줄로 읽어 제 표를 놓쳤다(rhwp issue6764 1613000 항공교통관제사 보고서 한컴 2020 PDF 58~59쪽: 칸 안 어울림 22×2 표 문단 12960
+    // 뒤 2×1 표 문단 50763, 2×1 표 안 어울림 11×4 표의 행 합이 저장 높이보다 커 바깥 표가 59쪽으로 넘어간다)
+    if (last) rawEnd = Math.max(last.v + last.vs + last.sp, nestEnd)
   })
   if (grown) out.sort((a, b) => a[0] - b[0])
   return { lines: out, grown }
@@ -252,8 +286,44 @@ export function rowHeights(t: FlowTable, lines: FlowLine[][]): number[] {
   return solveRowHeights(t.cells.map((c, k) => ({
     rowAddr: c.row, rowSpan: c.rowSpan,
     height: c.rowSpan > 1 ? Math.max(savedHeight(c), extent(k)) : savedHeight(c),
-    contentH: extent(k),
-  })), t.rows)
+    contentH: staleNumberCell(c) ? savedHeight(c) : extent(k),
+    // 옛 HWP 형식(5.1 미만) 저장본은 표 높이(sz)를 넘는 여러 행 칸이 쪽을 걸친 칸이라 행을 정하지 않는다(렌더 measureTableRowHeights 와 같은
+    // maxTotal). 그러지 않으면 그런 칸이 제 끝 행을 키워(rhwp task2287 교육과정 지도 5.0.5.0: 10행 병합 칸 47708 > sz 46348 이 끝 행을 4082 → 5270)
+    // 쪽 나눔이 한 행씩 앞당겨졌다. 5.1 저장본·HWPX 는 한컴이 모자란 만큼 끝 행을 키운다(rhwp issue10286 민원 기준표 한컴 2020 PDF 24쪽: 2행 칸
+    // 55875 > sz 40629 가 둘째 행을 31647 → 32167. rhwp issue9817 81734_reason.hwpx 한컴 2020 PDF: 4행 칸 17906 > sz 11856 이 끝 행을 4282 →
+    // 4882 로 키워 표가 1쪽에서 갈린다. licbyl 18338043 순직자 분류기준표 한컴 PDF 2쪽: 18행 칸 91399 > sz 75584 의 끝 행 4941 → 6604)
+  })), t.rows, t.spanCap && t.declared > 0 ? t.declared : Number.POSITIVE_INFINITY)
+}
+
+/**
+ * 칸 저장 높이(h)·칸 위아래 여백(mTB)과 되돌림 없는 칸 줄 위(v)·높이(vs): 저장 높이가 캐시 줄을 다 품지 못하고(50 넘게) 끝 줄 하나는 품으면 저장
+ * 높이가 품는 캐시 줄 수, 아니면 −1. 칸 높이를 다시 잰 뒤 줄 캐시를 고쳐 쓰지 않은 칸의 꼴이다(렌더 stale-cell-cache 와 parse staleNumberCell 이 같이 쓴다)
+ */
+export function overfullCacheFit(h: number, mTB: number, v: number[], vs: number[]): number {
+  const last = v.length - 1
+  if (last < 0 || v.some((x, i) => i > 0 && x < v[i - 1])) return -1
+  if (!(h < v[last] + vs[last] + mTB - 50 && h >= vs[last] + mTB)) return -1
+  const fit = v.filter((x, i) => x + vs[i] + mTB <= h + 50).length
+  return fit < v.length ? fit : -1
+}
+
+/**
+ * 번호 문단 칸의 낡은 줄 캐시(parse): overfullCacheFit 칸에서 저장 높이에 들지 않는 캐시 줄 수만큼 끝 줄이 한 글자뿐인 번호 문단이 있으면 한컴은
+ * 그 글자를 앞 줄에 담아 칸 저장 높이로 찍었다. 칸 높이는 저장 높이로 잰다. 렌더는 줄을 다시 짜 같은 칸을 가린다(stale-cell-cache).
+ * 한컴 PDF 짝 HWP 의 번호 문단 칸 132개(저장 높이 < 캐시 바닥 + 여백 − 50): 이 판정이 고른 16칸은 모두 PDF 가 한 줄 적게 찍었고, 고르지 않은 116칸 가운데
+ * 110칸은 PDF 가 캐시 줄대로 칸을 키웠다(6칸은 놓침). 끝 줄 두 글자까지 넣으면 PDF 가 캐시대로인 칸 2개를 잘못 고른다(rhwp task2287 교육과정 지도 "…캠페인/하기")
+ */
+export function staleNumberCell(c: FlowCellInput): boolean {
+  if (c.rowSpan !== 1 || !c.paras.length || !c.paras.some(p => p.number)) return false
+  if (c.paras.some(p => !p.segs.length || p.nest?.length || p.inline?.length) || !c.paras.some(p => p.segs.length >= 2)) return false
+  const segs = c.paras.flatMap(p => p.segs)
+  const fit = overfullCacheFit(savedHeight(c), c.marginT + c.marginB, segs.map(s => s.v), segs.map(s => s.vs))
+  if (fit < 0) return false
+  const tails = c.paras.filter(p => {
+    const tp = p.segs.length >= 2 ? p.segs[p.segs.length - 1].tp : undefined
+    return p.number && tp !== undefined && p.text.slice(tp).replace(/\s/g, "").length === 1
+  }).length
+  return tails >= segs.length - fit
 }
 
 /**

@@ -223,6 +223,13 @@ export function bandBreaks(cells: Array<{ row: number; rowSpan: number; col: num
 export function flowTableRows(t: FlowTable, top: number, body: number, slack: number, saved: FlowTable = t): TableFlow | null {
   const n = t.rows
   if (n <= 0 || body <= 0 || t.cells.length === 0) return null
+  // 표 위가 본문 바닥 아래면(앵커 줄 아래 세로 오프셋이 본문을 넘긴 표) 표는 통째 다음 쪽 맨 위에서 세로 오프셋 없이 시작한다(rhwp issue9698
+  // moved_table_tail_line 한컴 2020 PDF 4쪽: 3쪽 62440 줄 아래 오프셋 4210 의 19행 표가 4쪽 맨 위, 앵커 문단 둘째 줄은 표 바로 아래 30624)
+  // 바깥 여백이 0xFFFF 같은 깨진 값인 표는 보지 않는다(rhwp issue8692 고용서비스 보고서: 바깥 여백 65535 로 표 위가 본문 아래로 밀려 보인다)
+  if (top > body && t.outTop < 0x8000 && t.outBottom < 0x8000 && t.outTop < body) {
+    const f = flowTableRows(t, t.outTop, body, slack, saved)
+    return f && { ...f, rowPage: f.rowPage.map(p => p + 1), rowEnd: f.rowEnd.map(p => p + 1), pages: f.pages + 1, share: 0, ...(f.linePages ? { linePages: f.linePages.map(ps => ps.map(p => p + 1)) } : {}) }
+  }
   const synthetic = syntheticCache(t)
   const cls = t.cells.map(c => cellLines(c, synthetic, t.zeroShift))
   const lines = cls.map(l => l.lines)
@@ -234,7 +241,9 @@ export function flowTableRows(t: FlowTable, top: number, body: number, slack: nu
   // 칸 줄이 되돌아간(캐시가 칸 안에서 쪽을 가른) 칸 나눔 행은 쪽보다 높아도 줄 사이에서 가르며 흘린다(편람 조문 대비표 103행: 칸 되돌림 44번,
   // 행 사이 쪽 나눔까지 한컴 PDF 56번)
   const rolled = (r: number): boolean => t.cellSplit && t.cells.some((c, k) => c.row === r && c.rowSpan === 1 && lines[k].some(l => l[2].brk))
-  if (rowH.some((h, r) => !(h > 0) || (h > body && !grown && !rolled(r)))) return null
+  // 이 행에서 끝나는 여러 행 칸의 칸 줄이 되돌아간 행(캐시가 그 칸을 쪽마다 갈랐다)도 흘린다: 그 칸 되돌림대로 가른다(아래 tailSpan)
+  const tailSpan = (r: number): number => t.cellSplit ? t.cells.findIndex((c, k) => c.rowSpan > 1 && c.row + c.rowSpan - 1 === r && lines[k].some(l => l[2].brk && !l[2].nest)) : -1
+  if (rowH.some((h, r) => !(h > 0) || (h > body && !grown && !rolled(r) && tailSpan(r) < 0))) return null
   const tall = rowH.some(h => h > body) && !grown
   const rowY = [0]
   for (const h of rowH) rowY.push(rowY[rowY.length - 1] + h)
@@ -289,6 +298,51 @@ export function flowTableRows(t: FlowTable, top: number, body: number, slack: nu
     let h = rowH[r]
     if (r === cutRow && page === 0 && !first) next()
     const rowCells = byRow[r].filter(k => t.cells[k].rowSpan === 1)
+    // 쪽보다 높은 행이 여러 행 칸의 끝 행이고 그 칸을 캐시가 쪽마다 갈랐으면 그 행을 저장 부분대로 가른다: 칸 첫 행 쪽에서 첫 부분, 되돌림마다
+    // 다음 쪽, 끝 쪽은 마지막 부분 내용까지(렌더 table-pages tailSplitSpan 과 같은 판정. rhwp task2287 교육과정 지도 한컴 2022 PDF 25~35쪽: 두 행 병합
+    // 법령 칸이 둘째 행 안에서 네 번 갈렸다. 흐름이 그 행을 못 갈라 표를 흘리지 않으면 행 사이 쪽 나눔을 세지 못해 세 쪽이 모자랐다)
+    const tk = h > body && r >= hdr ? tailSpan(r) : -1
+    if (tk >= 0) {
+      const c = t.cells[tk], ls = lines[tk]
+      const brks = ls.filter(l => l[2].brk && !l[2].nest), last = brks[brks.length - 1]
+      const from = rowPage[c.row] ?? page
+      cutAt.set(tk, brks.map((l, i) => [l[0], from + i + 1] as [number, number]))
+      rowPage.push(page)
+      if (page === 0) share = body - top
+      page = Math.max(page, from + brks.length)
+      rowEnd.push(page)
+      y = contTop + c.marginT + (last[2].raw ?? 0) + Math.max(...ls.map(l => l[1])) - last[0] + c.marginB
+      carry = [page, y - contTop]
+      first = false
+      continue
+    }
+    // 캐시가 칸 줄을 되돌려(쪽에서 갈라) 저장한 행이 흐름으로는 이 쪽에 다 들어도, 남는 자리가 되돌린 줄 한 줄 몫(줄 높이 + 앞 줄 간격 + 칸 위아래
+    // 여백)보다 작으면 캐시 갈림을 따른다: 그만큼은 행 높이 어림(여러 행 칸 몫·자란 칸 등)이 한컴과 다를 수 있는 폭이다(licbyl 총포ㆍ도검ㆍ화약류 행정처분
+    // 기준 별표 한컴 PDF 15쪽: 남는 자리 297·384 인 갈린 행을 한 쪽에 두면 "비고 1." 이 한 쪽 앞. rhwp task2287 교육과정 지도 한컴 2022 PDF 415쪽:
+    // 남는 자리 6~1324 인 갈린 행 열여섯을 따르면 parse 414 → 415쪽, 블록 쪽 어긋남 168 → 21). 쪽 맨 위 행은 보지 않는다
+    if (t.cellSplit && r >= hdr && !first && rowCells.length > 0 && y + h + outB <= body) {
+      const ks = rowCells.filter(k => lines[k].some(l => l[2].brk && !l[2].nest))
+      const oneLine = (k: number): number => {
+        const ls = lines[k], b = ls.findIndex(l => l[2].brk && !l[2].nest)
+        return b > 0 ? ls[b][1] - ls[b - 1][1] + t.cells[k].marginT + t.cells[k].marginB : 0
+      }
+      if (ks.length && body - (y + h + outB) < Math.max(...ks.map(oneLine))) {
+        let rem = 0
+        for (const k of ks) {
+          const ls = lines[k], c = t.cells[k], b = ls.findIndex(l => l[2].brk && !l[2].nest)
+          cutAt.set(k, [[ls[b][0], page + 1]])
+          rem = Math.max(rem, Math.max(...ls.map(l => l[1])) - ls[b][0] + c.marginT + c.marginB + (ls[b][2].rep ?? 0))
+        }
+        const startPage = page
+        next()
+        rowPage.push(startPage)
+        rowEnd.push(page)
+        carry = [page, rem]
+        y += rem
+        first = false
+        continue
+      }
+    }
     if (t.cellSplit && r >= hdr && rowCells.length > 0 && y + h + outB > body) {
       let startPage = -1, textEnd = -1
       const from = new Map<number, number>()
@@ -316,10 +370,15 @@ export function flowTableRows(t: FlowTable, top: number, body: number, slack: nu
           // 한 쪽에 드는 행에서 칸 글 줄의 되돌림이 넘치는 줄 두 줄 앞까지면 거기서 가른다: 흐름이 줄 높이를 한컴보다 덜 잰 쪽 바닥 줄(licbyl 고압가스
           // 재검사기간 별표 한컴 PDF: "차. 자동차용 압축천연가스" 줄부터 3쪽, 행 높이로 흘리면 다음 문단에서 갈랐다. licbyl 대기환경보전법 시행규칙
           // 자동차 등의 종류 별표 한컴 PDF 5쪽: 비고 "6의2." 둘째 줄부터 5쪽, 흐름은 두 줄 아래에서 넘쳤다). 쪽보다 높은 행의 되돌림은 옛
-          // 캐시일 수 있어 흐름대로 둔다(rhwp issue1891·issue5966 한컴 2020 PDF)
+          // 캐시일 수 있어 흐름대로 둔다(rhwp issue1891·issue5966 한컴 2020 PDF). 다만 넘친 줄 바로 앞 줄이 되돌린 글자처럼 놓은 표 줄이고 본문 바닥에
+          // 제 줄 간격보다 적게 남기고 들면 거기서 가른다(rhwp issue5782 방호장치 시험방법 별표 한컴 PDF 12쪽: 7행 "<표 1>" 줄이 54 남기고 들어 앞 쪽에
+          // 두면 8~12행이 한 쪽에 모여 11쪽). 글 줄은 흐름대로다(issue5966 옛 캐시: 넘친 줄 바로 앞 되돌린 글 줄이 33·403·456 남김, 줄 간격 660.
+          // issue1891: 1680·575 남김, 줄 간격 960·320)
+          const tight = (j: number): boolean => j === at - 1 && !!c.paras[ls[j][2].para]?.inline?.length
+            && avail - c.marginB - (c.marginT + ls[j][1] - off) < ls[at][0] - ls[j][1]
           // 쪽 높이 캐시의 되돌림이라도 이 쪽 조각 들머리에서 그 줄까지가 저장 vertpos(+1000)보다 짧으면 이미 이 쪽 줄이다: 앞 부분의 중첩 표가 쪽을
           // 넘겨 흐름이 그 쪽에 와 있다(table_giant_cell_overfill 표 7: 세 쪽에 걸친 중첩 표 끝 쪽 8000 아래 10132 에 저장된 빈 문단들, 한컴 PDF 40쪽)
-          const brk = ls.findIndex((l, j) => j < at && l[0] > ls[0][0] && l[2].brk && (l[2].nest?.cell !== undefined || (!l[2].nest && ((j >= at - 2 && rowH[r] <= body) ||
+          const brk = ls.findIndex((l, j) => j < at && l[0] > ls[0][0] && l[2].brk && (l[2].nest?.cell !== undefined || (!l[2].nest && ((j >= at - 2 && rowH[r] <= body) || tight(j) ||
             (pagedResets(c, body) && !(l[2].raw !== undefined && l[0] - cut0 <= l[2].raw + 1000))))))
           const span = (v: number): number => Math.ceil((end - v + c.marginT + c.marginB) / Math.max(1, body - contTop - outB))
           if (brk > 0 && span(ls[brk][0]) === span(ls[at][0])) at = brk
@@ -362,7 +421,13 @@ export function flowTableRows(t: FlowTable, top: number, body: number, slack: nu
           list.push([v, page + 1])
         }
         next()
-        h = rem
+        // 행 높이를 제 칸이 아니라 여러 행 칸이 정한 행(행 높이가 제 칸 저장 높이보다 100 넘게 크다)의 다음 쪽 조각은 남은 칸 줄과, 행 높이에서 이
+        // 쪽에 둔 몫을 뺀 높이 가운데 큰 값이다(rhwp issue10286 민원 기준표 한컴 2020 PDF 24쪽: 2행 병합 칸 55875 가 정한 둘째 행 32167(제 칸 31647)
+        // 중 22쪽 몫을 뺀 조각 뒤 셋째 행 54056 이 23쪽을 넘어 마지막 줄이 24쪽). 제 칸이 행 높이를 정한 행은 남은 칸 줄만(rhwp task2097 21217935
+        // 심사 지표 한컴 2020 PDF 8쪽: 제 칸 18191 = 행 높이)
+        const spanned = rowCells.length > 0 && t.cells.some(c => c.rowSpan > 1 && c.row <= r && r < c.row + c.rowSpan)
+          && rowH[r] > Math.max(...rowCells.map(k => t.cells[k].height)) + 100
+        h = spanned ? Math.max(rem, h - Math.max(0, avail)) : rem
         carry = [page, h]
       }
       rowPage.push(startPage < 0 ? page : startPage)
@@ -417,6 +482,51 @@ export function flowTop(segV: number, paraTop: number, hasText: boolean, t: { de
   // 밀리지 않은 줄의 오프셋 표는 문단 위에서 오프셋만큼(글 없는 문단의 줄이 앞 표에 밀려 내려가 있어도: licbyl 후천성면역결핍증검사확인서 한컴
   // PDF 1쪽, 오프셋 36247 의 뒤쪽 서식 표는 앞쪽 표에 밀린 줄 33863 이 아니라 문단 위에서)
   return Math.max((hasText || !pushed ? Math.min(paraTop, segV) : segV) + t.outTop + t.vertOffset, floor > 0 ? floor + t.outTop : 0)
+}
+
+/**
+ * flowTop 의 floor 하나 더: 앵커 줄이 같은 쪽 앞 글 미는 표의 잰 바닥 바로 위(1000 안)에 저장됐으면 앞 표 바닥. 캐시는 앞 표를 저장 높이로 보고
+ * 그 바닥에 앵커 줄을 적었는데 앞 표가 칸 안 그림으로 자랐다: 표는 서로 겹쳐 놓이지 않으니 뒤 표는 자란 앞 표 아래에서 시작한다(rhwp issue8627
+ * 한컴 2020 PDF: 연이은 글 없는 문단의 1×2 표 둘, 뒤 표 앵커 줄 54959 는 자란 앞 표 바닥 55318 바로 위. 뒤 표를 줄 − 표 높이 39921 에 두면 앞
+ * 표와 거의 포개진다). 줄이 앞 표 바닥 아래면 보지 않는다(쌓인 서식 표: rhwp issue3587 앞 표 바닥 76167 아래 줄 76450)
+ */
+export function overlapFloor(f: { page: number; y: number } | undefined, page: number, segV: number): number {
+  return f && f.page === page && segV < f.y && f.y - segV <= 1000 ? f.y : 0
+}
+
+/**
+ * 줄 위가 되감기지 않고 쪽 위(pageTop)에서 본문 높이를 넘었나. 쪽을 나누지 않고 이어 적은 합성 캐시(줄 표지 bit 31, 다른 도구가 만든 줄)는
+ * 본문 높이에서 가른다(rhwp issue9807 narrow-portrait 한컴 2020 PDF 6쪽: 본문 57528 에 1600 간격 줄을 되감김 없이 0~80000 까지 적은 한 문단).
+ * 부르는 쪽은 합성 캐시 줄과 글 있는 문단만 본다: 한컴 캐시는 본문 바닥 아래 줄도 같은 쪽에 적는다(rhwp task2430 1382000 조사 계획 한컴 2020
+ * PDF 12쪽: 본문 67182 아래 68059 빈 문단 둘. 온새미로 본교재 한컴 2020 PDF: 본문 67185 아래 67412·71012 의 보기 문단이 같은 쪽). 쪽 첫 줄
+ * (v = pageTop)은 가르지 않는다
+ */
+export function pastBody(v: number, vs: number, prevV: number, pageTop: number, body: number): boolean {
+  return body > 0 && vs > 0 && v > prevV && v > pageTop && v - pageTop >= body
+}
+
+/**
+ * 글 없는 문단의 문단 기준·위 정렬·쪽 영역 안·위아래 배치 개체(그림·도형)가 첫 줄 자리에서 본문 아래 끝을 넘나. 한컴은 개체만 다음 쪽 본문 맨 위에
+ * 그린다(본문보다 높아도 같다. rhwp issue9528 oversized_para_picture 한컴 2020 PDF 3쪽: 본문 71431 의 2쪽 67000 줄에 높이 73133 포스터, 3쪽은
+ * 포스터만). 이미 본문 맨 위에서 시작하거나 위로 당긴 개체는 옮기지 않는다. 구역 끝 문단만 본다(next = 뒤 문단 첫 줄, 없으면 undefined): 뒤 문단이
+ * 있으면 캐시가 답을 담았다. 개체를 옮겼으면 뒤 문단이 되감겨 그 되감김이 쪽을 세고, 되감기지 않았으면 한컴은 개체를 그 쪽에 두었다(rhwp
+ * 143E433F 한컴 PDF 1쪽: 48603 의 그림 26361 이 본문 67181 을 넘어도 뒤 문단 59311 과 같은 쪽). prevEnd = 앞 줄 끝: 줄이 앞 줄 끝에서 개체 높이만큼 내려가 있으면 개체에 밀린 줄이라 개체는 그 위에 들었다(rhwp issue8688 심결 보고서 한컴
+ * 2024 PDF 15쪽: 앞 줄 끝 3580 아래 높이 35296 그림, 줄 39036)
+ */
+export function floatPastBody(v0: number, objs: Array<{ vertOffset: number; height: number; outTop: number; outBottom: number }>, body: number, next: number | undefined, prevEnd: number): boolean {
+  if (body <= 0 || next !== undefined) return false
+  return objs.some(o => {
+    const d = o.vertOffset + o.outTop + o.height + o.outBottom
+    return o.vertOffset >= 0 && v0 + o.vertOffset > 0 && v0 + d > body && !(v0 > prevEnd && v0 - prevEnd >= d - 100)
+  })
+}
+
+/**
+ * 통째 다음 쪽으로 옮긴 표(rowPage[0] = 1)와 같은 쪽 넘김을 앵커 문단 줄 되감김이 이미 셌나: 되감긴 줄이 표 바로 아래(표 끝 + 바깥 아래 여백,
+ * 100 안)에 저장됐다(rhwp issue9698 moved_table_tail_line 한컴 2020 PDF 4쪽: 19행 표 30058 + 여백 566 아래 둘째 줄 30624). 그 표는 쪽을 더하지 않는다
+ */
+export function movedWithLine(flow: TableFlow, outBottom: number, segs: Array<{ v: number }>): boolean {
+  return flow.rowPage[0] === 1 && flow.pages === 1 && segs.some((s, n) => n > 0 && s.v < segs[n - 1].v && Math.abs(s.v - (flow.end + outBottom)) <= 100)
 }
 
 /**
