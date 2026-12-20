@@ -7,6 +7,7 @@
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { PageArtwork } from "../src/ocr/page-artwork.js"
 import { closeOpenTableEdges, extractLines, preprocessLines } from "../src/pdf/line-detector.js"
 import type { LineSegment } from "../src/pdf/line-detector.js"
 import { OPS } from "../src/pdf/ops.js"
@@ -23,6 +24,36 @@ describe("extractLines — 같은 색 채움에 가려진 괘선", () => {
     }
     return { ops, args, fill }
   }
+
+  it("기운 칸은 복원하고 같은 색 글자 윤곽에 나란한 획은 보정한 채 둔다", () => {
+    for (const neighbor of ["없음", "앞", "뒤", "다른 색", "멀리", "수평"]) {
+      const rise = neighbor === "수평" ? 0 : 1
+      const art = new PageArtwork(64, 64)
+      const draw = (points: number[], shade = 204) => {
+        const path = [OPS.moveTo, ...new Array(points.length / 2 - 1).fill(OPS.lineTo), OPS.closePath]
+        return extractLines([OPS.setFillRGBColor, OPS.constructPath, OPS.fill],
+          [[shade, shade, shade], [path, points], []], art.fill)
+      }
+      const outline = () => {
+        const y = neighbor === "멀리" ? 46 : 33
+        draw([16, y, 40, y, 40, y + 4, 20, y + 4, 20, y + 12, 16, y + 12], neighbor === "다른 색" ? 180 : 204)
+      }
+      if (neighbor === "앞") outline()
+      const { fillRects } = draw([16, 24, 40, 24 + rise, 40, 30 + rise, 16, 30])
+      if (neighbor !== "없음" && neighbor !== "앞") outline()
+      assert.equal(fillRects.length, 1) // 표 추출에는 기존 기울기 허용 오차를 쓴다.
+      assert.ok(art.prepare([]))
+      const data = new Uint8Array(64 * 64 * 4).fill(255)
+      const out = data.slice()
+      for (let x = 16; x < 40; x++) {
+        const top = 34 - (x >= 28 ? rise : 0)
+        for (let y = top; y < top + 6; y++) data.set([204, 204, 204], (y * 64 + x) * 4)
+      }
+      art.keepShading(data, out, 64, 64)
+      if (neighbor === "앞" || neighbor === "뒤") assert.ok(out.every(v => v === 255), neighbor)
+      else assert.deepEqual(out, data, neighbor)
+    }
+  })
 
   it("작은 사각형이 많은 그림에서 매번 앞의 모든 사각형을 읽지 않는다", () => {
     const { ops, args, fill } = drawing()

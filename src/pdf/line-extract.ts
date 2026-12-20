@@ -102,7 +102,7 @@ class PaintedFills {
 export function extractLines(
   fnArray: Uint32Array | number[],
   argsArray: unknown[][],
-  onFill?: (shape: ClipRect | ClipRect[], rgb: number, alpha: number) => void,
+  onFill?: (shape: ClipRect | ClipRect[], rgb: number, alpha: number, axisAligned: boolean) => void,
 ): { horizontals: LineSegment[]; verticals: LineSegment[]; clipRects: ClipRect[]; fillRects: ClipRect[]; hiddenBoxes: ClipRect[]; shortH: LineSegment[]; shortV: LineSegment[]; nonRules: Set<LineSegment> } {
   const horizontals: LineSegment[] = []
   const verticals: LineSegment[] = []
@@ -208,9 +208,19 @@ export function extractLines(
       if (pathRects.length) for (const r of pathRects) fillRects.push(r)
       else captureClipRect(currentPath, fillRects, 0.3, 0.3)
       if (onFill) {
-        for (let i = start; i < fillRects.length; i++) onFill(fillRects[i], fillColor, fillAlpha)
+        // 표 추출은 약간 기운 획도 사각형으로 본다. 그림에서 그 안을 다시 칠할 때는 실제 변을 확인한다.
+        for (let i = start; i < fillRects.length; i++) {
+          const range = pathRectSegs[i - start]
+          const end = range?.end ?? currentPath.length
+          let axisAligned = true
+          for (let j = range?.start ?? 0; j < end; j++) {
+            const s = currentPath[j]
+            if (s.x1 !== s.x2 && s.y1 !== s.y2) { axisAligned = false; break }
+          }
+          onFill(fillRects[i], fillColor, fillAlpha, axisAligned)
+        }
         // 다각형은 보정 그림에만 알린다. 칸 채움이나 표 괘선에는 넣지 않는다.
-        if (start === fillRects.length && currentPath.length) onFill(currentPath, fillColor, fillAlpha)
+        if (start === fillRects.length && currentPath.length) onFill(currentPath, fillColor, fillAlpha, false)
       }
     }
     // 순수 채움 사각형의 세그먼트 역할 — 같은 색으로 먼저 칠한 채움 안에 든 사각형은 경계가 보이지 않는다: Word 는 칸 배경

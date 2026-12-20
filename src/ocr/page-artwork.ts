@@ -5,6 +5,7 @@ interface Sections { alongX: boolean; values: Float32Array }
 
 const MAX_FILLS = 512
 const MAX_CHARTS = 32
+const MAX_OUTLINE_SEGMENTS = 256
 const SLICES = 128
 
 /** 닫힌 다각형의 넓이를 외접 사각형과 비교한다. 표본을 일정 간격으로 이은 그래프는
@@ -76,6 +77,25 @@ function inside(r: Fill, sections: Sections, x: number, y: number) {
   return (v - values[j]) * (v - values[j + 1]) <= 0
 }
 
+/** 도형으로 그린 글자 사이의 가는 획은 살짝 기운 칸과 모양이 같다.
+ * 이웃한 윤곽의 양 끝이 획 너비 안에서 나란하고, 간격이 글자 높이의 절반 이내인지 본다. */
+function besideOutline(r: ImageRegion, path: ImageRegion[]): boolean {
+  const vertical = r.y2 - r.y1 > r.x2 - r.x1
+  const start = vertical ? r.y1 : r.x1, end = vertical ? r.y2 : r.x2
+  const left = vertical ? r.x1 : r.y1, right = vertical ? r.x2 : r.y2
+  const width = right - left, height = end - start
+  if (2 * width > height || width <= 0) return false
+  let lo = Infinity, hi = -Infinity, a = Infinity, b = -Infinity
+  for (const s of path) {
+    lo = Math.min(lo, vertical ? s.x1 : s.y1, vertical ? s.x2 : s.y2)
+    hi = Math.max(hi, vertical ? s.x1 : s.y1, vertical ? s.x2 : s.y2)
+    a = Math.min(a, vertical ? s.y1 : s.x1, vertical ? s.y2 : s.x2)
+    b = Math.max(b, vertical ? s.y1 : s.x1, vertical ? s.y2 : s.x2)
+  }
+  const gap = Math.max(left - hi, lo - right)
+  return gap >= -width / 2 && gap <= height / 2 && Math.abs(start - a) <= width && Math.abs(end - b) <= width
+}
+
 /** 보정 PNG에서 삽화와 PDF가 직접 칠한 도형을 구별할 때만 보관한다. */
 export class PageArtwork {
   readonly figures: ImageRegion[] = []
@@ -84,10 +104,17 @@ export class PageArtwork {
   private readonly fills: Fill[] = []
   private images: ImageRegion[] = []
 
+  // 바로 앞의 짧은 윤곽 또는 기운 채움만 기억해 두 그리기 순서를 모두 처리한다.
+  private previous?: Fill | ImageRegion[]
+  private previousColor = 0
+
   constructor(readonly width: number, readonly height: number) {}
 
   /** 흰 종이에 채움색과 불투명도를 적용한 값. 배경 그림이나 다른 도형이 있으면 아래에서 실제 화소와 대조한다. */
-  readonly fill = (shape: ImageRegion | ImageRegion[], rgb: number, alpha: number): void => {
+  readonly fill = (shape: ImageRegion | ImageRegion[], rgb: number, alpha: number, axisAligned = true): void => {
+    const last = alpha === 1 && this.previousColor === rgb ? this.previous : undefined
+    this.previous = undefined
+    this.previousColor = rgb
     if (!rgb || rgb === 0xffffff) return
     if (Array.isArray(shape) ? this.charts.length >= MAX_CHARTS : this.fills.length >= MAX_FILLS) return
     const red = rgb >> 16, green = (rgb >> 8) & 255, blue = rgb & 255
@@ -98,11 +125,23 @@ export class PageArtwork {
     if (Array.isArray(shape)) {
       const box = chartBounds(shape, alpha)
       if (box) this.charts.push({ ...box, tone, chroma })
-    } else this.fills.push({ ...shape, tone, chroma, rgb: alpha === 1 ? rgb : undefined })
+      else if (alpha === 1 && shape.length > 4 && shape.length <= MAX_OUTLINE_SEGMENTS) {
+        if (last && !Array.isArray(last) && besideOutline(last, shape)) last.rgb = undefined
+        this.previous = shape
+      }
+    } else {
+      const r = { ...shape, tone, chroma, rgb: alpha === 1 ? rgb : undefined }
+      if (!axisAligned && alpha === 1) {
+        if (Array.isArray(last) && besideOutline(r, last)) r.rgb = undefined
+        else this.previous = r
+      }
+      this.fills.push(r)
+    }
   }
 
   /** 전면·분할 스캔은 제외한다. 작은 장식을 더해 상한을 넘는 경우 기존 삽화만 보호한다. */
   prepare(regions: ImageRegion[]): boolean {
+    this.previous = undefined
     const area = (r: ImageRegion) => (r.x2 - r.x1) * (r.y2 - r.y1)
     let remaining = this.width * this.height / 2
     for (const r of regions) {
