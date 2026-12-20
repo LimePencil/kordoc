@@ -70,9 +70,9 @@ export class PageImageSink {
     return false
   }
 
-  /** 두 좌표계가 같은 PDF 쪽에서만 수집한다. 출력 가능한 최대 쪽 수만큼만 기억한다. */
+  /** 출력 방향에 맞춘 PDF 좌표를 쓴다. 출력 가능한 최대 쪽 수만큼만 기억한다. */
   beginArtwork(width: number, height: number): PageArtwork | undefined {
-    if (this.format !== "watermark-reduced" || width <= 0 || height <= 0 ||
+    if (this.format !== "watermark-reduced" || width <= 0 || height <= 0 || !Number.isFinite(width * height) ||
         (this.artwork?.size ?? 0) >= Math.floor(this.maxPixels / MIN_PAGE_PIXELS)) return
     return new PageArtwork(width, height)
   }

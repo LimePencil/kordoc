@@ -305,8 +305,9 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         pageHeights.set(i, pageH)
         pageWidths.set(i, pageW)
         const rawItems = page.items
-        // 보정 PNG에서만 원래 PDF 좌표의 작은 삽화와 채움색을 사용한다.
-        const art = pageRasters && rawItems.length && rotate % 360 === 0 && viewX1 === 0 && viewY1 === 0
+        const shifted = viewX1 !== 0 || viewY1 !== 0
+        // 보정 PNG에 쓸 삽화와 채움은 아래에서 회전·원점을 맞춘 뒤의 좌표로 모은다.
+        const art = pageRasters && (rotate % 360 === 0 || turn)
           ? pageRasters.beginArtwork(pageW, pageH) : undefined
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
@@ -351,7 +352,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         if (controlSpaces) {
           const kept: PdfTextItem[] = []
           const letterSpaced = (it: PdfTextItem) => !!it.gaps || [...it.str.trim()].length === 1
-          rawExtractedLines = extractLines(rawOps.fnArray, rawOps.argsArray, art?.fill)
+          rawExtractedLines = extractLines(rawOps.fnArray, rawOps.argsArray, turn || shifted ? undefined : art?.fill)
           const rules = rawExtractedLines.verticals
           for (let k = 0; k < rawItems.length; k++) {
             const it = rawItems[k] as PdfTextItem & { synthetic?: boolean }
@@ -450,7 +451,6 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // Translate both text and graphics, after annotations have matched user coordinates.
         // Filtering alone would retain text but misclassify a repeated body as a header.
         const layer = inferred ? visible.concat(inferred) : visible
-        const shifted = viewX1 !== 0 || viewY1 !== 0
         if (shifted) for (const item of layer) { item.x -= viewX1; item.y -= viewY1 }
         const opList = shifted || turn ? {
           fnArray: [OPS.transform, ...rawOps.fnArray],
@@ -511,18 +511,22 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
               const cy = it.y + (it.h || it.fontSize) / 2
               return cx >= r.x1 && cx <= r.x2 && cy >= r.y1 && cy <= r.y2
             })
+            // 그림 가장자리에 설명만 걸쳤다면 보정본에서 삽화를 남긴다. 영역 OCR 판정은 그대로 둔다.
+            if (hasText && art && pageImageRegions.length <= 128 && area <= pageArea / 2) {
+              const dx = (r.x2 - r.x1) / 6, dy = (r.y2 - r.y1) / 6
+              if (!layer.some(it => it.x + it.w >= r.x1 + dx && it.x <= r.x2 - dx &&
+                  it.y + (it.h || it.fontSize) >= r.y1 + dy && it.y <= r.y2 - dy)) art.captioned.push(r)
+            }
             if (!hasText) {
               if (large) uncovered++
-              if (rotate % 360 === 0 && viewX1 === 0 && viewY1 === 0) {
-                if (small && art) {
-                  art.small.push(r)
-                  continue
-                }
-                const regions = uncoveredImageRegions.get(i) ?? []
-                regions.push(r)
-                uncoveredImageRegions.set(i, regions)
-                if (large) largeImageRegions.add(r)
+              if (small || rotate % 360 !== 0 || shifted) {
+                if (art && pageImageRegions.length <= 128) art.figures.push(r)
+                continue
               }
+              const regions = uncoveredImageRegions.get(i) ?? []
+              regions.push(r)
+              uncoveredImageRegions.set(i, regions)
+              if (large) largeImageRegions.add(r)
             }
           }
           if (uncovered > 0) skippedImagePages.set(i, uncovered)
@@ -532,7 +536,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 쪽 선은 한 번만 뽑는다. 옮기거나 돌리지 않은 쪽은 opList 가 rawOps 라 위 합성 공백 정리에서 뽑은 선을 그대로 쓴다.
         // 선을 읽기만 하는 각주 구분선·합성 공백 판정이 쪽 블록 추출(선을 거르고 잇는다)보다 먼저 쓴다
         let preExtractedLines = !shifted && !turn ? rawExtractedLines : undefined
-        if (marks.length || art && visible.length) {
+        if (marks.length || art && (visible.length || !pageImageRegions?.length)) {
           preExtractedLines ??= extractLines(opList.fnArray, opList.argsArray, art?.fill)
           if (marks.length) noteMarks.set(i, { marks, seps: footnoteSeparators(preExtractedLines.horizontals, pageW, pageH) })
         }
@@ -572,7 +576,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const vector = scanVectorGlyphs(opList.fnArray, opList.argsArray, layer)
         const quality = computePageQuality(i, pageText, vector.glyphs)
         pageQuality.push(quality)
-        if (art && !quality.needsOcr) pageRasters?.protectFigures(i, art, uncoveredImageRegions.get(i))
+        if (art) {
+          // 글이 적어도 큰 스캔이 없는 벡터 도면은 채움이 사선처럼 보일 수 있다.
+          const drawing = !pagesWithLargeImage.has(i) && (quality.ocrReason === "vector_text" ||
+            quality.ocrReason === "low_text" && !pageImageRegions?.length)
+          if (!quality.needsOcr || drawing) pageRasters?.protectFigures(i, art, uncoveredImageRegions.get(i))
+        }
         // 긴 표시 문구가 이웃한 스캔의 OCR을 막지 않도록 이 쪽에 모자란 글자 수까지만 센다.
         if (mark?.text && !inferred && !pageImageRegions?.length && !vector.glyphs && (!quality.textChars || textLayerUsable(quality))) {
           const shortfall = Math.max(0, MIN_TEXT_PER_PAGE - quality.textChars)

@@ -85,24 +85,31 @@ describe("pageImages: watermark-reduced", () => {
     }
   })
 
-  for (const scale of [1, 0.2]) it(`본문과 분리된 삽화 안의 획은 영역 OCR을 켜도 보존한다 (배율 ${scale})`, async t => {
+  for (const [title, scale, captionY, rotate, keep, calls] of [
+    ["본문과 분리된 삽화는 영역 OCR을 켜도 보존한다", 1, undefined, false, true, 2],
+    ["작은 삽화는 보존하되 영역 OCR 대상으로 늘리지 않는다", 0.2, undefined, false, true, 0],
+    ["가장자리에만 설명이 걸친 삽화를 보존한다", 1, 28, false, true, 0],
+    ["그림 안쪽에 본문이 있으면 사선을 계속 보정한다", 1, 81, false, false, 0],
+    ["원점을 옮기고 90도 돌려 저장한 삽화도 보존한다", 1, undefined, true, true, 0],
+  ] as const) it(title, async t => {
     const sharp = await import("sharp").then(m => m.default).catch(() => null)
     if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")
     const diagram = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="840" height="260">
       <rect width="840" height="260" fill="white"/>
       <path d="M 120 180 L 360 60 L 520 130" stroke="#bcbcbc" stroke-width="${scale === 1 ? 16 : 48}" fill="none"/>
     </svg>`)
-    const pdf = figurePdf(await sharp(diagram).jpeg({ quality: 98 }).toBuffer(), scale)
+    const pdf = figurePdf(await sharp(diagram).jpeg({ quality: 98 }).toBuffer(), scale, captionY, rotate)
     const seen: Uint8Array[] = []
     for (const ocr of [false, async (bytes: Uint8Array) => { seen.push(bytes.slice()); return "그림" }] as const) {
       const raw = await parse(pdf, { ocr, images: false, pageImages: "png" })
       const reduced = await parse(pdf, { ocr, images: false, pageImages: "watermark-reduced" })
       assert.ok(raw.success && raw.pageImages?.length === 1)
       assert.ok(reduced.success && reduced.pageImages?.length === 1)
-      assert.ok(Buffer.from(raw.pageImages[0].data).equals(reduced.pageImages[0].data))
+      const { pageImages: a, ...before } = raw, { pageImages: b, ...after } = reduced
+      assert.deepEqual(before, after)
+      assert.equal(Buffer.from(a[0].data).equals(b[0].data), keep)
     }
-    // 작은 삽화는 내보낼 때만 보호한다. 영역 OCR 대상으로 늘리지 않는다.
-    assert.equal(seen.length, scale === 1 ? 2 : 0)
+    assert.equal(seen.length, calls)
     if (seen.length) assert.deepEqual(seen[1], seen[0])
   })
 

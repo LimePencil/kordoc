@@ -4,7 +4,8 @@ interface Fill extends ImageRegion { tone: number; chroma: number }
 
 /** 보정 PNG에서 삽화와 PDF가 직접 칠한 사각형을 구별할 때만 보관한다. */
 export class PageArtwork {
-  readonly small: ImageRegion[] = []
+  readonly figures: ImageRegion[] = []
+  readonly captioned: ImageRegion[] = []
   private readonly fills: Fill[] = []
   private images: ImageRegion[] = []
 
@@ -29,8 +30,14 @@ export class PageArtwork {
       remaining -= area(r)
       if (remaining < 0) return false
     }
-    this.images = this.small.length && this.small.reduce((sum, r) => sum + area(r), 0) <= remaining
-      ? regions.concat(this.small) : regions
+    this.images = regions
+    for (const list of [this.figures, this.captioned]) {
+      if (!list.length) continue
+      const extra = list.reduce((sum, r) => sum + area(r), 0)
+      if (extra > remaining) continue
+      this.images = this.images.concat(list)
+      remaining -= extra
+    }
     return this.images.length > 0 || this.fills.length > 0
   }
 
