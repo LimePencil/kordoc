@@ -53,6 +53,8 @@ export { rowHeadDashes, rowTailBoxes, joinGapLeaders, rowHeadBoxes, valleyRow, m
 export { lineChars, ctcDecode, componentBoxes } from "./engine-decode.js"
 export type { CharScore } from "./engine-decode.js"
 
+export type PageRecognizer = Pick<OcrEngine, "recognizePage">
+
 export class OcrEngine {
   private det: InferenceSession
   private rec: InferenceSession

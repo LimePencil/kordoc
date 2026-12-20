@@ -12,6 +12,7 @@ import { makePdf, text } from "./review65-pdf-helpers.js"
 import { figurePdf, imagePdf } from "./fixtures/sdk-docs.js"
 
 const side = 600
+const allTargets = ["builtin", "provider", "export"] as const
 const pos = (x: number, y: number) => (y * side + x) * 4
 
 function sheetWithBleed(ink: number[], data = new Uint8Array(side * side * 4).fill(255)) {
@@ -37,12 +38,31 @@ function sheet(tint = [196, 196, 196], length = 200) {
   return data
 }
 
-async function scanFixture(pdf: boolean) {
+async function loadSharp(pdf: boolean) {
   const sharp = await import("sharp").then(m => m.default).catch(() => null)
-  if (!sharp || (pdf && !await import("@hyzyla/pdfium").catch(() => null))) return
+  if (sharp && pdf && !await import("@hyzyla/pdfium").catch(() => null)) return null
+  return sharp
+}
+
+async function scanFixture(pdf: boolean) {
+  const sharp = await loadSharp(pdf)
+  if (!sharp) return
   const img = sharp(sheet(), { raw: { width: side, height: side, channels: 4 } })
   const buf = pdf ? imagePdf(await img.jpeg({ quality: 98 }).toBuffer(), side / 2, side / 2) : await img.png().toBuffer()
   return { sharp, buf }
+}
+
+async function pagePair(input: ArrayBuffer | Buffer, options: ParseOptions = { ocr: false }, original: true | "png" = "png") {
+  const raw = await parse(input, { ...options, pageImages: original })
+  const reduced = await parse(input, { ...options, pageImages: "watermark-reduced" })
+  if (!raw.success) assert.fail(raw.error)
+  if (!reduced.success) assert.fail(reduced.error)
+  const { pageImages: originals, ...before } = raw
+  const { pageImages: pages, ...after } = reduced
+  assert.deepEqual(after, before)
+  assert.ok(originals?.length === 1 && pages?.length === 1)
+  assert.deepEqual(pages[0], { ...originals[0], data: pages[0].data })
+  return { original: originals[0], page: pages[0], doc: after }
 }
 
 describe("pageImages: watermark-reduced", () => {
@@ -57,27 +77,18 @@ describe("pageImages: watermark-reduced", () => {
         ocr: mode === "off" ? false : async bytes => { seen.push(bytes.slice()); return "본문" },
         ocrWatermark: mode === "filtered", ocrLines: true,
       }
-      const raw = await parse(input, { ...options, pageImages: true })
-      const reduced = await parse(input, { ...options, pageImages: "watermark-reduced" })
-      assert.ok(raw.success, raw.error)
-      assert.ok(reduced.success, reduced.error)
-      const { pageImages: originals, ...before } = raw
-      const { pageImages: pages, ...after } = reduced
-      assert.deepEqual(after, before)
+      const { original, page, doc } = await pagePair(input, options, true)
       assert.deepEqual(Buffer.from(input), buf)
       if (mode === "off") {
-        assert.deepEqual(reduced.ocrLines, [])
-        if (pdf) assert.ok(reduced.warnings?.some(w => w.code === "NEEDS_OCR"))
+        assert.deepEqual(doc.ocrLines, [])
+        if (pdf) assert.ok(doc.warnings?.some(w => w.code === "NEEDS_OCR"))
       } else {
         assert.equal(seen.length, 2)
         assert.deepEqual(seen[1], seen[0])
       }
-      assert.ok(originals?.length === 1 && pages?.length === 1)
-      const page = pages[0]
-      assert.deepEqual(page, { ...originals[0], data: page.data })
       assert.equal((await sharp(page.data).metadata()).format, "png")
       const at = (x: number, y: number) => (Math.round(y * page.height / side) * page.width + Math.round(x * page.width / side)) * 4
-      const src = await sharp(originals[0].data).ensureAlpha().raw().toBuffer()
+      const src = await sharp(original.data).ensureAlpha().raw().toBuffer()
       const out = await sharp(page.data).ensureAlpha().raw().toBuffer()
       assert.ok(src[at(250, 205)] < 210 && out[at(250, 205)] > 240)
       assert.ok(src[at(200, 255)] < 100 && src[at(200, 252)] < 100)
@@ -92,8 +103,8 @@ describe("pageImages: watermark-reduced", () => {
     ["그림 안쪽에 본문이 있으면 사선을 계속 보정한다", 1, 81, false, false, 0],
     ["원점을 옮기고 90도 돌려 저장한 삽화도 보존한다", 1, undefined, true, true, 0],
   ] as const) it(title, async t => {
-    const sharp = await import("sharp").then(m => m.default).catch(() => null)
-    if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")
+    const sharp = await loadSharp(true)
+    if (!sharp) return t.skip("optional dependencies")
     const diagram = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="840" height="260">
       <rect width="840" height="260" fill="white"/>
       <path d="M 120 180 L 360 60 L 520 130" stroke="#bcbcbc" stroke-width="${scale === 1 ? 16 : 48}" fill="none"/>
@@ -101,21 +112,16 @@ describe("pageImages: watermark-reduced", () => {
     const pdf = figurePdf(await sharp(diagram).jpeg({ quality: 98 }).toBuffer(), scale, captionY, rotate)
     const seen: Uint8Array[] = []
     for (const ocr of [false, async (bytes: Uint8Array) => { seen.push(bytes.slice()); return "그림" }] as const) {
-      const raw = await parse(pdf, { ocr, images: false, pageImages: "png" })
-      const reduced = await parse(pdf, { ocr, images: false, pageImages: "watermark-reduced" })
-      assert.ok(raw.success && raw.pageImages?.length === 1)
-      assert.ok(reduced.success && reduced.pageImages?.length === 1)
-      const { pageImages: a, ...before } = raw, { pageImages: b, ...after } = reduced
-      assert.deepEqual(before, after)
-      assert.equal(Buffer.from(a[0].data).equals(b[0].data), keep)
+      const { original, page } = await pagePair(pdf, { ocr, images: false })
+      assert.equal(Buffer.from(original.data).equals(page.data), keep)
     }
     assert.equal(seen.length, calls)
     if (seen.length) assert.deepEqual(seen[1], seen[0])
   })
 
   it("규칙적인 간격으로 표본을 이은 차트는 남기고 곁의 사선은 보정한다", async t => {
-    const sharp = await import("sharp").then(m => m.default).catch(() => null)
-    if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")
+    const sharp = await loadSharp(true)
+    if (!sharp) return t.skip("optional dependencies")
     const samples = Array.from({ length: 31 }, (_, i) => ({
       y: 90 + 4 * i, w: 2 + 9 * Math.sin(i * Math.PI / 10) ** 4,
     }))
@@ -131,18 +137,14 @@ describe("pageImages: watermark-reduced", () => {
     const stripe = "q 0.73 g " + strip.map(([x, y], i) => `${x} ${y} ${i ? "l" : "m"}`).join(" ") + " h f Q\n"
     for (const extra of ["", stripe]) {
       const pdf = makePdf([{ w: 360, h: 290, content: content + extra }])
-      const raw = await parse(pdf, { ocr: false, pageImages: "png" })
-      const reduced = await parse(pdf, { ocr: false, pageImages: "watermark-reduced" })
-      assert.ok(raw.success && raw.pageImages?.length === 1)
-      assert.ok(reduced.success && reduced.pageImages?.length === 1)
-      const a = raw.pageImages[0], b = reduced.pageImages[0]
+      const { original, page } = await pagePair(pdf)
       if (!extra) {
-        assert.ok(Buffer.from(a.data).equals(b.data))
+        assert.ok(Buffer.from(original.data).equals(page.data))
         continue
       }
-      const before = await sharp(a.data).ensureAlpha().raw().toBuffer()
-      const after = await sharp(b.data).ensureAlpha().raw().toBuffer()
-      const offset = (x: number, y: number) => 4 * (Math.round((290 - y) * a.height / 290) * a.width + Math.round(x * a.width / 360))
+      const before = await sharp(original.data).ensureAlpha().raw().toBuffer()
+      const after = await sharp(page.data).ensureAlpha().raw().toBuffer()
+      const offset = (x: number, y: number) => 4 * (Math.round((290 - y) * original.height / 290) * original.width + Math.round(x * original.width / 360))
       const plot = offset(130, 150), diagonal = offset(254, 144)
       assert.ok(before[plot] < 210)
       for (let y = 90; y <= 210; y++) {
@@ -167,7 +169,7 @@ describe("pageImages: watermark-reduced", () => {
       const p = pos(316 + i, 260 - Math.round(i / 2) + j)
       marked.fill(226, p, p + 3)
     }
-    for (const target of ["provider", "builtin", "export"] as const) {
+    for (const target of allTargets) {
       assert.ok(Buffer.from(new WatermarkFilter().apply(box, side, side, target)).equals(box))
       const out = new WatermarkFilter().apply(marked, side, side, target)
       assert.ok(out[pos(346, 250)] > 245)
@@ -194,26 +196,22 @@ describe("pageImages: watermark-reduced", () => {
   })
 
   it("나란히 그린 채움 사각형은 보존하고 바탕을 가로지르는 다른 색의 사선만 밝힌다", async t => {
-    const sharp = await import("sharp").then(m => m.default).catch(() => null)
-    if (!sharp || !await import("@hyzyla/pdfium").catch(() => null)) return t.skip("optional dependencies")
+    const sharp = await loadSharp(true)
+    if (!sharp) return t.skip("optional dependencies")
     const content = text(28, 347, "Address and delivery charges for each region", 11) +
       [76, 148.9].map(x => `q 0.92 0.92 1 rg ${x} 177 72 22 re f Q\n` + text(x + 2, 182, "Period", 14)).join("") +
       text(28, 55, "Expenses, funds and local sales", 12)
     const band = "q 0.76 G 9 w 110 120 m 320 245 l S Q\n"
     for (const stroke of ["", band]) {
       const pdf = makePdf([{ w: 420, h: 390, content: content + stroke }])
-      const raw = await parse(pdf, { ocr: false, pageImages: "png" })
-      const reduced = await parse(pdf, { ocr: false, pageImages: "watermark-reduced" })
-      assert.ok(raw.success && raw.pageImages?.length === 1)
-      assert.ok(reduced.success && reduced.pageImages?.length === 1)
-      const a = raw.pageImages[0], b = reduced.pageImages[0]
+      const { original, page } = await pagePair(pdf)
       if (!stroke) {
-        assert.ok(Buffer.from(a.data).equals(b.data))
+        assert.ok(Buffer.from(original.data).equals(page.data))
         continue
       }
-      const before = await sharp(a.data).ensureAlpha().raw().toBuffer()
-      const after = await sharp(b.data).ensureAlpha().raw().toBuffer()
-      const offset = (x: number, y: number) => 4 * (Math.round((390 - y) * a.height / 390) * a.width + Math.round(x * a.width / 420))
+      const before = await sharp(original.data).ensureAlpha().raw().toBuffer()
+      const after = await sharp(page.data).ensureAlpha().raw().toBuffer()
+      const offset = (x: number, y: number) => 4 * (Math.round((390 - y) * original.height / 390) * original.width + Math.round(x * original.width / 420))
       const header = offset(86, 196), diagonal = offset(246, 201)
       assert.ok(before[header] < 240 && after[header] === before[header])
       assert.ok(before[diagonal] < 210 && after[diagonal] > 240)
@@ -291,7 +289,7 @@ describe("pageImages: watermark-reduced", () => {
   })
 
   it("내보낸 PNG에서 유색 워터마크 곁의 회색 점을 보존한다", async t => {
-    const sharp = await import("sharp").then(m => m.default).catch(() => null)
+    const sharp = await loadSharp(false)
     if (!sharp) return t.skip("sharp 미설치")
     const data = sheet([248, 156, 158])
     const dot = pos(200, 248)
@@ -628,7 +626,7 @@ describe("스캔 워터마크 전처리", () => {
     }
     const colorHeader = data.slice(pos(0, 60), pos(0, 96))
     const grayHeader = data.slice(pos(0, 120), pos(0, 156))
-    for (const target of ["builtin", "provider", "export"] as const) {
+    for (const target of allTargets) {
       const out = new WatermarkFilter().apply(data, side, side, target)
       assert.ok(colorHeader.every((v, i) => v === out[pos(0, 60) + i]), target)
       if (target === "export") assert.ok(grayHeader.every((v, i) => v === out[pos(0, 120) + i]))
@@ -828,10 +826,10 @@ describe("스캔 워터마크 전처리", () => {
     const { sharp, buf } = fixture
     const images: Uint8Array[] = [], rasters: Uint8Array[] = []
     for (const ocrWatermark of [false, true]) {
-      const r = await parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length) as ArrayBuffer, {
+      const r = await parse(Uint8Array.from(buf).buffer, {
         ocrWatermark, pageImages: true, ocr: async bytes => { images.push(bytes); return "본문" },
       })
-      assert.ok(r.success, r.error)
+      if (!r.success) assert.fail(r.error)
       rasters.push(r.pageImages![0].data)
     }
     assert.equal(images.length, 2)
@@ -971,7 +969,7 @@ it("바탕 음영이 넓은 종이에서는 옅은 얼룩만 보존하고 뚜렷
   for (const v of [235, 196]) {
     const data = sheet([v, v, v])
     for (let y = 0; y < side; y++) for (let x = 0; x < 60; x++) data.set([235, 235, 235], pos(x, y))
-    for (const engine of ["builtin", "provider", "export"] as const) {
+    for (const engine of allTargets) {
       const out = new WatermarkFilter().apply(data, side, side, engine)
       assert.equal(out[pos(200, 251)], v === 235 ? 235 : 255)
       assert.equal(out[pos(200, 255)], 15)
@@ -990,11 +988,10 @@ it("긴 영수증의 옅은 바탕 음영은 여백의 세로 무늬도 보존�
       if (x < 4 || y < 4 || y >= 14 || x >= 14 || (y >= 6 && y <= 8)) shade(552 + x, top + y)
     }
   }
-  const targets = ["builtin", "provider", "export"] as const
-  for (const target of targets) assert.ok(new WatermarkFilter().apply(data, side, height, target) === data)
+  for (const target of allTargets) assert.ok(new WatermarkFilter().apply(data, side, height, target) === data)
   // 옅은 획과 농도가 다른 장식은 같은 바탕 음영으로 세지 않는다.
   for (let y = 0; y < side; y++) for (let x = 0; x < 60; x++) data.fill(195, pos(x, y), pos(x, y) + 3)
-  for (const target of targets) assert.equal(new WatermarkFilter().apply(data, side, height, target)[pos(200, 251)], 255)
+  for (const target of allTargets) assert.equal(new WatermarkFilter().apply(data, side, height, target)[pos(200, 251)], 255)
 })
 
 it("균일한 속이 없는 유색 망점과 농도가 들쭉날쭉한 작은 색 면은 보정하지 않는다", () => {
@@ -1010,7 +1007,7 @@ it("균일한 속이 없는 유색 망점과 농도가 들쭉날쭉한 작은 �
     }
   }
   for (const data of [dots, patch]) {
-    for (const engine of ["builtin", "provider", "export"] as const) {
+    for (const engine of allTargets) {
       assert.ok(new WatermarkFilter().apply(data, side, side, engine) === data)
     }
   }
@@ -1026,7 +1023,7 @@ it("사진 가장자리의 불규칙한 색 번짐은 보존하고 균일한 획
   }
   for (const x of [12, 240, 492]) for (const y of [12, 540]) stripe(x, y, true)
   stripe(0, 180, true, 12)
-  for (const target of ["builtin", "provider", "export"] as const) {
+  for (const target of allTargets) {
     const filter = new WatermarkFilter()
     for (let page = 0; page < 2; page++) assert.ok(filter.apply(data, side, side, target) === data)
   }
@@ -1076,7 +1073,7 @@ it("머리말의 색 띠와 겹친 로고는 보존하고 회색 선에 붙거�
   // 로고의 격자와 직접 닿지 않아도 그 안에 색 띠가 남은 경우.
   badge(216, 6, [221, 243, 255], true)
   badge(360, 318, [221, 243, 255])
-  for (const target of ["builtin", "provider", "export"] as const) {
+  for (const target of allTargets) {
     const filter = new WatermarkFilter()
     for (let page = 0; page < 2; page++) {
       const out = filter.apply(data, side, side, target)

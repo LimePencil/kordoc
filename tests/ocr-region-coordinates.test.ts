@@ -22,19 +22,20 @@ function raster(): Uint8Array {
 }
 
 function page(rgba: Uint8Array): Parameters<typeof ocrOnePage>[0] {
+  const size = { originalWidth: W / 3, originalHeight: H / 3 }
   return {
-    getOriginalSize: () => ({ originalWidth: W / 3, originalHeight: H / 3 }),
-    render: async ({ scale }: { scale: number }) => {
-      if (scale === 3) return { data: rgba, width: W, height: H }
+    getOriginalSize: () => size,
+    render: async ({ scale } = {}) => {
+      if (scale === 3) return { ...size, data: rgba, width: W, height: H }
       assert.equal(scale, 6)
       const hi = new Uint8Array(W * H * 16)
       for (let y = 0; y < H * 2; y++) for (let x = 0; x < W * 2; x++) {
         const from = ((y >> 1) * W + (x >> 1)) * 4
         hi.set(rgba.subarray(from, from + 4), (y * W * 2 + x) * 4)
       }
-      return { data: hi, width: W * 2, height: H * 2 }
+      return { ...size, data: hi, width: W * 2, height: H * 2 }
     },
-  } as unknown as Parameters<typeof ocrOnePage>[0]
+  }
 }
 
 const item = (text: string, x: number, y: number, confidence: number): OcrItem =>
@@ -56,7 +57,7 @@ describe("PDF OCR region coordinates", () => {
         // Crop coordinates: both regions start at x=60 and y=90/390 in the page raster.
         return [item(calls === 2 ? "closer first" : "closer second", 60, 60, calls === 2 ? 0.99 : 0.5)]
       },
-    } as unknown as Parameters<typeof ocrOnePage>[3]
+    }
     const regions = [90, 390].map(y => ({ x1: 20, x2: 80, y1: (H - y - 120) / 3, y2: (H - y) / 3 }))
     const result = await ocrOnePage(page(rgba), 1, "builtin", engine, [], false, undefined, regions,
       { ...DEFAULT_BUILTIN_OCR, lines: "kept" }, true)
@@ -75,7 +76,7 @@ describe("PDF OCR region coordinates", () => {
 
   it("still deskews a full scanned page", async () => {
     const rgba = raster()
-    const engine = { recognizePage: async () => [item("scan", 90, 120, 0.99)] } as unknown as Parameters<typeof ocrOnePage>[3]
+    const engine = { recognizePage: async () => [item("scan", 90, 120, 0.99)] }
     const result = await ocrOnePage(page(rgba), 1, "builtin", engine, [], false, undefined, undefined,
       { ...DEFAULT_BUILTIN_OCR, lines: "kept" }, true)
     assert.ok(result.lines!.deskewAngle > 1)

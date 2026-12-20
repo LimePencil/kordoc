@@ -117,6 +117,7 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
       const y = 620 - 27 * i
       return `BT /F1 11 Tf 50 ${y} Td (${item}) Tj ET\nBT /F1 11 Tf 340 ${y} Td (${amount}) Tj ET\n`
     }).join("")
+  const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
   const watermark = "/Artifact << /Type /Pagination /Subtype /Watermark >> BDC\n" +
     "q 0.85 g BT /F1 72 Tf 0.707 0.707 -0.707 0.707 170 590 Tm (DRAFT) Tj ET Q\nEMC\n"
 
@@ -244,7 +245,6 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   })
 
   it("스캔 첫 줄에서 찾은 숫자 워터마크도 같은 문단 끝의 쪽번호와 구분한다", async () => {
-    const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
     const doc = await parsePdfDocument(buildSyntheticPdf(scan + watermark.replace("DRAFT", "- 12 -")), {
       ocrWatermark: true, ocr: async () => "- 12 -\nScanned body.\n- 12 -",
     })
@@ -253,7 +253,6 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   })
 
   it("워터마크가 줄표 하나여도 스캔의 다음 줄 쪽번호를 함께 남기지 않는다", async () => {
-    const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
     const doc = await parsePdfDocument(buildSyntheticPdf(scan + watermark.replace("DRAFT", "-")), {
       ocrWatermark: true, ocr: async () => "-\n- 12 -\nScanned body.",
     })
@@ -383,7 +382,6 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
   })
 
   it("보이지 않는 OCR 글 뒤에 스캔을 그린 쪽에서는 스캔까지 가림을 확인한다", async () => {
-    const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
     const layer = prose.replaceAll("BT", "BT 3 Tr")
     const header = "q 0.8 g 20 730 m 240 730 l 100 770 l h f Q\n"
     const label = untagged("REVIEW", middle, 56, "0.84 g")
@@ -697,7 +695,6 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     assert.deepEqual(faint.blocks, opaque.blocks)
   })
 
-  const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
   const scanTitle = "RESTRICTED HANDLING ONLY"
   const scanMark = untagged(scanTitle, "0.707 0.707 -0.707 0.707 75 110", 48)
   const counter = (n = "1", x = 290, y = 20) => `BT /F1 11 Tf ${x} ${y} Td (${n}) Tj ET\n`

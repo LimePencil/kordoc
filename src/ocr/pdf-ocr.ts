@@ -22,8 +22,8 @@ import type { LineSegment } from "../pdf/line-types.js"
 import { extractPageBlocksWithLines } from "../pdf/page-blocks.js"
 import { UNRULED_REGION_TABLES } from "../pdf/ocr-region-merge.js"
 import { detectRulingLines, rulingToPdfLines, type RulingLines } from "./ruling-lines.js"
-import { DEFAULT_OCR_TUNING, DET_MAX_LONG_SIDE, getOcrEngine, type OcrItem, type OcrPageStats, type OcrTuning } from "./engine.js"
-import { deskewPage, rotateQuarter, verticalsStraightened } from "./deskew.js"
+import { DEFAULT_OCR_TUNING, DET_MAX_LONG_SIDE, getOcrEngine, type PageRecognizer, type OcrItem, type OcrPageStats, type OcrTuning } from "./engine.js"
+import { deskewPage, rotateOcrPage, verticalsStraightened } from "./deskew.js"
 import type { PageImageSink, PageRaster } from "./page-images.js"
 import { copyOcrTextGaps, ocrTextGaps, rememberOcrTextGaps } from "./text-gaps.js"
 import { escapeLiteralDollar } from "../table/builder.js"
@@ -109,7 +109,7 @@ export function builtinOcrConfig(o: ParseOptions | undefined): Readonly<BuiltinO
 
 /** 쪽 인식 — 손글씨 rec 가 있으면(기본·`ocrRec: "auto"`) 확신도 낮은 쪽을 손글씨 rec 로 다시 읽어 더 확신하는 쪽을 쓴다(stats 도 고른 쪽 것으로) */
 export async function recognizeOcrPage(
-  engine: Awaited<ReturnType<typeof getOcrEngine>>, config: Readonly<BuiltinOcrConfig>, tuning: Readonly<OcrTuning>,
+  engine: PageRecognizer, config: Readonly<BuiltinOcrConfig>, tuning: Readonly<OcrTuning>,
   rgba: Uint8Array, width: number, height: number, stats: OcrPageStats,
   cellRules?: Array<{ x1: number; y1: number; y2: number; thicknessPx: number }>, rowRules?: Array<{ x1: number; x2: number; y1: number; thicknessPx: number }>,
 ): Promise<OcrItem[]> {
@@ -296,10 +296,10 @@ export async function runPdfOcr(
 }
 
 export async function ocrOnePage(
-  page: import("@hyzyla/pdfium").PDFiumPage,
+  page: Pick<import("@hyzyla/pdfium").PDFiumPage, "getOriginalSize" | "render">,
   pageNo: number,
   mode: OcrMode,
-  engine: Awaited<ReturnType<typeof getOcrEngine>> | null,
+  engine: PageRecognizer | null,
   warnings: ParseWarning[],
   detectTables: boolean,
   vectorOps?: PageOps,
@@ -349,11 +349,7 @@ export async function ocrOnePage(
       ruling ? cellEdgeHorizontals(ruling) : undefined)
     // 가로 표를 눕혀 찍은 쪽 — 래스터를 세워 괘선부터 다시 읽는다. 쪽 가로·세로도 바꿔 블록 상자는 세운 쪽 기준이다
     if (stats.pageRotation) {
-      const rotated = rotateQuarter(upright, rw, rh, stats.pageRotation)
-      input = input === upright ? rotated.rgba : rotateQuarter(input, rw, rh, stats.pageRotation).rgba
-      upright = rotated.rgba
-      rw = rotated.width
-      rh = rotated.height
+      ({ rgba: upright, input, width: rw, height: rh } = rotateOcrPage(upright, input, rw, rh, stats.pageRotation))
       ;[pdfW, pdfH] = [pdfH, pdfW]
       delete stats.pageRotation
       // 편 기준점은 세우기 전 행 기준이라 세운 래스터 좌표에 맞지 않는다 — 싣지 않는다
@@ -549,7 +545,7 @@ function cropRegion(
 async function closerReads(
   rgba: Uint8Array, rw: number, rh: number, pdfH: number, hi: number,
   regions: Array<{ x1: number; y1: number; x2: number; y2: number }>,
-  engine: NonNullable<Awaited<ReturnType<typeof getOcrEngine>>>,
+  engine: PageRecognizer,
   tuning: Readonly<OcrTuning> = REGION_TUNING,
 ): Promise<Array<OcrItem[] | null>> {
   const out: Array<OcrItem[] | null> = []

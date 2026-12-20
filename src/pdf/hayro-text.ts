@@ -48,7 +48,7 @@ const SPECIAL_CHAR = /^(\s)|(\p{Mn})|(\p{Cf})$/u
 
 export interface LabelRange { first: number; last: number }
 
-export interface HayroTextPage {
+interface PageText {
   items: PdfTextItem[]
   /** 원래 쪽 범위와 회전, 본문 방향을 따라 글과 선에 적용할 변환. 글 조각은 아직 원 좌표다. */
   view: number[]
@@ -57,13 +57,18 @@ export interface HayroTextPage {
   /** 태그 문구와 쪽 번호 외에 큰 반투명 사선만 있을 때. 쪽 전체가 그림이면 그 문구가 본문 OCR을 막지 않게 한다. */
   scanLabel?: LabelRange
   labelIfUnlinked?: PdfTextItem & LabelRange
-  /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
-  events: ArrayLike<number>
-  strings: string[]
   /** 콘텐츠 순서의 Tf 글꼴 열쇠 — pdfjs setFont 순서와 짝지어 loadedName 으로 바꾼다 */
   fonts: string[]
   /** 글꼴 열쇠 → BaseFont */
   fontNames: Map<string, string>
+  /** 쪽 밖(또는 자리가 NaN)에 찍혀 버린 글자 수. 큰 cm·Tc 뒤 글은 보이는 자리에 없다 */
+  offPage: number
+}
+
+export interface HayroTextPage extends PageText {
+  /** 쪽 사건열과 문자열 표 — 그리기 명령 어댑터(hayro-ops)가 같은 것을 쓴다 */
+  events: ArrayLike<number>
+  strings: string[]
   /** 일 상한에 닿아 쪽 뒷부분(또는 주석·소프트 마스크)을 읽지 않았다 */
   cut: boolean
   /** MAX_GLYPH_TEXT 자를 넘어 자른 글리프 글(문자열 표 항목) 수 */
@@ -76,8 +81,6 @@ export interface HayroTextPage {
   aborted: boolean
   /** 이 쪽에서 처음 푼 스트림 가운데 풀린 크기 상한을 넘어 읽지 않은 것의 수 */
   decodeLimits: number
-  /** 쪽 밖(또는 자리가 NaN)에 찍혀 버린 글자 수. 큰 cm·Tc 뒤 글은 보이는 자리에 없다 */
-  offPage: number
 }
 
 export interface HayroFontInfo { name: string; subtype: string; composite: boolean; differences: Array<[number, string]>; toUnicode: Array<[number, string]> }
@@ -224,8 +227,8 @@ function watermarkGap(prev: PdfTextItem, next: PdfTextItem, width = prev.width):
   if (gap >= -prev.height * NOT_A_SPACE && gap <= prev.height * IN_FLOW_MAX) return gap
 }
 
-export function joinWatermarkRuns(items: PdfTextItem[]): PdfTextItem[] {
-  if (items.length < 2) return items
+export function joinWatermarkRuns(items: PdfTextItem[]): void {
+  if (items.length < 2) return
   let count = 0, space = false
   for (const it of items) {
     if (!it.str.trim()) { space ||= !!it.str; continue }
@@ -239,7 +242,6 @@ export function joinWatermarkRuns(items: PdfTextItem[]): PdfTextItem[] {
     space = false
   }
   items.length = count
-  return items
 }
 
 const ROTATION_ROUNDING_PT = 0.01
@@ -450,7 +452,7 @@ function diagonalPlacement(mark: PdfTextItem, items: PdfTextItem[], view: number
 }
 
 /** @param view pdfjs page.view [x0,y0,x1,y1] — 이 상자 밖에 찍히는 글자는 pdfjs 처럼 버린다(자리만 나아가고 조각·끝자리는 그대로) */
-function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotate: number, pageNumber: number, diagonals?: Map<number, string>): Omit<HayroTextPage, "events" | "strings" | "cut" | "clippedGlyphTexts" | "unread" | "emptyContent" | "aborted" | "decodeLimits"> {
+function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotate: number, pageNumber: number, diagonals?: Map<number, string>): PageText {
   const items: PdfTextItem[] = []
   let offPage = 0
   const fonts: string[] = []
@@ -655,37 +657,40 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     const t = turn ? turnedTransform(it.transform, turn) : it.transform
     if (t[1] !== 0 && !it.watermark) it.watermark = true
   }
-  if (underlayCount > 0 && coverEnd && !faintCount && !mediumCount) {
+  const page: PageText = { items, fonts, fontNames, offPage, view, rotate, turn }
+  if (!faintCount && !mediumCount) {
+    if (!underlayCount || !coverEnd) return page
     const mark = diagonalLabel(items, 0, lastUnderlay, underlayCount)
     const upright = turn ? [0, 0, turn.width, turn.height] : view
     if (mark && !mark.nearAxis && crossesProse(mark, items, upright, turn, true) && !coveredUnderlay(mark, ev, underlayStart, coverEnd)) {
-      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfUnlinked: mark }
+      page.labelIfUnlinked = mark
     }
+    return page
   }
+
   const mark = faintCount ? diagonalLabel(items, firstFaint, lastFaint, faintCount)
-    : mediumCount ? diagonalLabel(items, firstMedium, lastMedium, mediumCount) : undefined
-  if (mark) {
-    const upright = turn ? [0, 0, turn.width, turn.height] : view
-    if (!faintCount || mark.nearAxis) {
-      const crossing = diagonalPlacement(mark, items, upright, turn, true) === "crossing"
-      return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfUnlinked: crossing ? mark : undefined }
-    }
-    if (loneScanLabel(mark, items, upright, turn, pageNumber)) {
-      return { items, fonts, fontNames, offPage, view, rotate, turn, scanLabel: mark }
-    }
-    const placement = diagonalPlacement(mark, items, upright, turn)
-    // 본문 두 줄을 직접 가른 마지막 한 조각만 바로 다음 쪽의 빈 곳에 다시 찍힌 문구의 근거로 쓴다.
-    if (diagonals && frontLabel && mark.first === mark.last && mark.last === items.length - 1 &&
-        (placement === "crossing" || placement === "blank") && mark.str.length <= MAX_REPEATED_LABEL_CHARS) {
-      const key = JSON.stringify([view, rotate, !!turn, mark.transform, mark.width, mark.fontName, mark.str])
-      if (placement === "crossing") diagonals.set(pageNumber + 1, key)
-      else if (diagonals.get(pageNumber) === key) {
-        return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfUnlinked: mark }
-      }
-    }
-    if (placement === "crossing" || placement === "body") {
-      for (let j = mark.first; j <= mark.last; j++) items[j].watermark = "inferred"
-    }
+    : diagonalLabel(items, firstMedium, lastMedium, mediumCount)
+  if (!mark) return page
+  const upright = turn ? [0, 0, turn.width, turn.height] : view
+  if (!faintCount || mark.nearAxis) {
+    const crossing = diagonalPlacement(mark, items, upright, turn, true) === "crossing"
+    page.labelIfUnlinked = crossing ? mark : undefined
+    return page
   }
-  return { items, fonts, fontNames, offPage, view, rotate, turn }
+  if (loneScanLabel(mark, items, upright, turn, pageNumber)) {
+    page.scanLabel = mark
+    return page
+  }
+  const placement = diagonalPlacement(mark, items, upright, turn)
+  // 본문 두 줄을 직접 가른 마지막 한 조각만 바로 다음 쪽의 빈 곳에 다시 찍힌 문구의 근거로 쓴다.
+  if (diagonals && frontLabel && mark.first === mark.last && mark.last === items.length - 1 &&
+      (placement === "crossing" || placement === "blank") && mark.str.length <= MAX_REPEATED_LABEL_CHARS) {
+    const key = JSON.stringify([view, rotate, !!turn, mark.transform, mark.width, mark.fontName, mark.str])
+    if (placement === "crossing") diagonals.set(pageNumber + 1, key)
+    else if (diagonals.get(pageNumber) === key) page.labelIfUnlinked = mark
+  }
+  if (placement === "crossing" || placement === "body") {
+    for (let j = mark.first; j <= mark.last; j++) items[j].watermark = "inferred"
+  }
+  return page
 }

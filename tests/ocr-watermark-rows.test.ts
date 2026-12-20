@@ -17,10 +17,11 @@ it("보정으로 겹쳐 잡힌 빈 글줄만 복원하고 번호·저신뢰 줄�
     for (const cy of rows) {
       for (let y = cy - 4; y <= cy + 4; y++) for (let x = 55; x < 300; x++) if (x % 10 < 4) dot(x, y, 0)
     }
+    const size = { originalWidth: side / 3, originalHeight: side / 3 }
     return {
-      getOriginalSize: () => ({ originalWidth: side / 3, originalHeight: side / 3 }),
-      render: async () => ({ width: side, height: side, data }),
-    } as unknown as Parameters<typeof ocrOnePage>[0]
+      getOriginalSize: () => size,
+      render: async () => ({ ...size, width: side, height: side, data }),
+    }
   }
   const engine = Object.create(OcrEngine.prototype)
   const boxes = rows.map(cy => ({ x: 50, y: cy - 16, w: 255, h: 32 }))

@@ -1,5 +1,5 @@
 /**
- * 내장 OCR 엔진 옵션(ocrLines·ocrLineCandidates·ocrChars·ocrDet·ocrDetLongSide·ocrRec·ocrRecDict·pageImages) 값 검증 — parse()·parse-worker 가 함께 쓴다.
+ * 내장 OCR 엔진 옵션 검증 — parse()·parse-worker 가 함께 쓴다.
  * 모델·다운로드 모듈을 끌어오지 않게 따로 둔다(OCR 을 안 쓰는 파싱도 이 검증은 지난다).
  */
 
@@ -8,8 +8,12 @@ import type { ParseOptions } from "../types.js"
 
 export const PAGE_IMAGE_MODES = ["png", "webp", "watermark-reduced"] as const
 
+export type OcrEngineOptions = Pick<ParseOptions,
+  "ocrWatermark" | "ocrLines" | "ocrLineCandidates" | "ocrChars" |
+  "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages">
+
 /** OCR 엔진 옵션 검증 — 잘못이면 사유 문자열(parse() 실패 결과·워커 INVALID_OPTIONS 가 그대로 쓴다), 맞으면 null */
-export function validateOcrOptions(o: Pick<ParseOptions, "ocrWatermark" | "ocrLines" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages" | "ocrLineCandidates" | "ocrChars"> | undefined): string | null {
+export function validateOcrOptions(o: OcrEngineOptions | undefined): string | null {
   if (!o) return null
   if (o.ocrWatermark !== undefined && typeof o.ocrWatermark !== "boolean") return "ocrWatermark 는 true·false 입니다"
   // 후보 수 상한 5 — 빔 폭(ctc-beam.ts 32)과 함께 줄마다의 일을 묶는다

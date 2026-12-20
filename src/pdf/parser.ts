@@ -212,9 +212,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     }
     const totalTarget = pageFilter ? pageFilter.size : effectivePageCount
 
-    // 전체 문서의 폰트 크기 빈도 수집 (헤딩 감지용) — 빈도 Map으로 메모리 절약
-    /** pageImages 옵션 — 페이지 래스터 모음 */
     const pageRasters = options?.pageImages ? new (await import("../ocr/page-images.js")).PageImageSink(options.pageImages) : null
+    // 전체 문서의 폰트 크기 빈도 수집 (헤딩 감지용) — 빈도 Map으로 메모리 절약
     const fontSizeFreq = new Map<number, number>()
     const pageHeights = new Map<number, number>()
     const pageWidths = new Map<number, number>()
@@ -299,7 +298,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         if (page.decodeLimits) warnings.push({ page: i, message: `페이지 ${i}: 스트림 ${page.decodeLimits}개가 풀면 ${MAX_CONTENT_BYTES / 1048576}MB 를 넘어 읽지 않았습니다 (압축 폭탄 의심)`, code: "PARTIAL_PARSE" })
         if (page.clippedGlyphTexts) warnings.push({ page: i, message: `페이지 ${i}: 글리프 ${page.clippedGlyphTexts}개의 유니코드 매김(ToUnicode)이 ${MAX_GLYPH_TEXT}자를 넘어 앞 ${MAX_GLYPH_TEXT}자만 읽었습니다`, code: "PARTIAL_PARSE" })
         // /Rotate 쪽은 글과 선을 보이는 방향으로 세운다: 글리프 흐름을 맞대는 복원 단계가 끝난 뒤 조각을 옮기고, 연산자 목록은 앞에 행렬을 더한다
-        const { view, rotate, turn } = page
+        const { view, rotate, turn, labelIfUnlinked, scanLabel } = page
         const [viewX1, viewY1, viewX2, viewY2] = turn ? [0, 0, turn.width, turn.height] : view
         const pageW = viewX2 - viewX1, pageH = viewY2 - viewY1
         pageHeights.set(i, pageH)
@@ -312,17 +311,17 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         // 선 기반 테이블 감지를 위한 연산자 목록 — 글리프 이름 복원(restoreNamedGlyphs)이 공백 정리 전에 써서 먼저 만든다
         const rawOps = hayroOps(page.events, page.strings)
         let checkedLinks: ReturnType<typeof pdfLinkAnnotations> | undefined
-        if (page.labelIfUnlinked !== undefined) {
+        if (labelIfUnlinked) {
           try {
             checkedLinks = pdfLinkAnnotations(doc, i - 1)
-            if (!linkTouchesLabel(page.labelIfUnlinked, rawItems, checkedLinks, turn)) {
-              for (let j = page.labelIfUnlinked.first; j <= page.labelIfUnlinked.last; j++) rawItems[j].watermark = "inferred"
+            if (!linkTouchesLabel(labelIfUnlinked, rawItems, checkedLinks, turn)) {
+              for (let j = labelIfUnlinked.first; j <= labelIfUnlinked.last; j++) rawItems[j].watermark = "inferred"
             }
           } catch { checkedLinks = [] }
         }
-        const fullScan = page.scanLabel && hasFullPageImage(rawOps, view)
-        if (fullScan && page.scanLabel) {
-          for (let j = page.scanLabel.first; j <= page.scanLabel.last; j++) rawItems[j].watermark = true
+        const fullScan = scanLabel && hasFullPageImage(rawOps, view)
+        if (fullScan) {
+          for (let j = scanLabel.first; j <= scanLabel.last; j++) rawItems[j].watermark = true
         }
         const differencesOf = (loadedName: string) => (fontObj(loadedName) as { differences?: ArrayLike<string | undefined> } | null | undefined)?.differences
         // 가림 판정은 복원 전 원시 글리프 흐름으로 맞춘다. 집합은 복원 후에도 같은 아이템을 가리킨다.
@@ -388,10 +387,12 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           const count = marked.length
           const original = visibleMarks(marked)
           // 붙인 사선의 중심점은 원래 글자가 없던 그림에 걸칠 수 있다. 그림·벡터 검사에는 조각별 좌표를 쓴다.
-          const implicit = marked.filter(it => it.watermark === "inferred")
-          if (implicit.length) inferred = implicit.length === count ? original.visible : visibleMarks(implicit).visible
-          if (count > 1 && !original.hiddenCount) joinWatermarkRuns(marked)
-          const { visible, hiddenCount: hiddenMarks } = marked.length === count ? original : visibleMarks(marked)
+          const inferredParts = marked.filter(it => it.watermark === "inferred")
+          const allInferred = inferredParts.length === count
+          if (inferredParts.length) inferred = allInferred ? original.visible : visibleMarks(inferredParts).visible
+          if (!original.hiddenCount) joinWatermarkRuns(marked)
+          const joined = marked.length !== count
+          const { visible, hiddenCount: hiddenMarks } = joined ? visibleMarks(marked) : original
           hiddenCount += hiddenMarks
           const label = watermarkText(visible)
           if (label) {
@@ -401,8 +402,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
           }
           // 품질에는 태그 문구를 빼고 이어 읽은 글만 센다.
           if (inferred) {
-            if (implicit.length === count) pageText = label
-            else if (marked.length === count) pageText = watermarkText(inferred)
+            if (allInferred) pageText = label
+            else if (!joined) pageText = watermarkText(inferred)
             else pageText = watermarkText(visibleMarks(marked.filter(it => it.watermark === "inferred")).visible)
           }
           body = body.filter(it => !it.watermark)
@@ -491,6 +492,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         const pageArea = pageW * pageH
         const pageImageRegions = pageArea > 0 ? extractImageRegions(opList.fnArray, opList.argsArray) : undefined
         if (pageImageRegions) {
+          // 잘게 쪼갠 그림이나 바둑판 무늬에서 조각마다 글자 전체를 다시 훑지 않는다.
+          const artwork = pageImageRegions.length <= 128 ? art : undefined
           let uncovered = 0
           for (const r of pageImageRegions) {
             const area = (r.x2 - r.x1) * (r.y2 - r.y1)
@@ -502,8 +505,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
             // against …")은 줄이 쪽 면적 1~2% 띠 여럿이다. 기본 자동 OCR 은 5% 넘는 그림만 읽어 `ocr: true` 에서만 쓰인다
             const textStrip = area >= pageArea * 0.005 && r.x2 - r.x1 >= (r.y2 - r.y1) * 6 && r.y2 - r.y1 <= pageH * 0.04
             const small = area < pageArea * 0.02 && !headerLogo && !textStrip
-            // 잘게 쪼갠 그림이나 바둑판 무늬에서 조각마다 글자 전체를 다시 훑지 않는다.
-            if (small && (!art || pageImageRegions.length > 128)) continue
+            if (small && !artwork) continue
             const large = area >= pageArea * 0.05
             if (large) pagesWithLargeImage.add(i)
             const hasText = layer.some(it => {
@@ -512,22 +514,21 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
               return cx >= r.x1 && cx <= r.x2 && cy >= r.y1 && cy <= r.y2
             })
             // 그림 가장자리에 설명만 걸쳤다면 보정본에서 삽화를 남긴다. 영역 OCR 판정은 그대로 둔다.
-            if (hasText && art && pageImageRegions.length <= 128 && area <= pageArea / 2) {
+            if (hasText && artwork && area <= pageArea / 2) {
               const dx = (r.x2 - r.x1) / 6, dy = (r.y2 - r.y1) / 6
               if (!layer.some(it => it.x + it.w >= r.x1 + dx && it.x <= r.x2 - dx &&
-                  it.y + (it.h || it.fontSize) >= r.y1 + dy && it.y <= r.y2 - dy)) art.captioned.push(r)
+                  it.y + (it.h || it.fontSize) >= r.y1 + dy && it.y <= r.y2 - dy)) artwork.captioned.push(r)
             }
-            if (!hasText) {
-              if (large) uncovered++
-              if (small || rotate % 360 !== 0 || shifted) {
-                if (art && pageImageRegions.length <= 128) art.figures.push(r)
-                continue
-              }
-              const regions = uncoveredImageRegions.get(i) ?? []
-              regions.push(r)
-              uncoveredImageRegions.set(i, regions)
-              if (large) largeImageRegions.add(r)
+            if (hasText) continue
+            if (large) uncovered++
+            if (small || rotate % 360 !== 0 || shifted) {
+              artwork?.figures.push(r)
+              continue
             }
+            const regions = uncoveredImageRegions.get(i) ?? []
+            regions.push(r)
+            uncoveredImageRegions.set(i, regions)
+            if (large) largeImageRegions.add(r)
           }
           if (uncovered > 0) skippedImagePages.set(i, uncovered)
         }

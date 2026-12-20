@@ -7,6 +7,8 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { parse } from "../src/index.js"
 import type { OcrProvider } from "../src/types.js"
+import { toArrayBuffer } from "../src/utils.js"
+import { jpegPagePdf } from "./fixtures/sdk-docs.js"
 
 const W = 595, H = 842
 
@@ -29,30 +31,7 @@ function tableChartPdf(jpeg: Buffer, iw: number, ih: number): ArrayBuffer {
 
 /** 쪽 하나(콘텐츠 스트림 + 그림 XObject Im0 + Helvetica F1)짜리 PDF */
 function onePagePdf(contentText: string, jpeg: Buffer, iw: number, ih: number, box = `[0 0 ${W} ${H}]`): ArrayBuffer {
-  const parts: Buffer[] = []
-  const offsets: number[] = []
-  let len = 0
-  const push = (b: Buffer | string) => { const buf = typeof b === "string" ? Buffer.from(b, "latin1") : b; parts.push(buf); len += buf.length }
-  const obj = (n: number, body: Buffer | string, stream?: Buffer) => {
-    offsets[n] = len
-    push(`${n} 0 obj\n`)
-    push(body)
-    if (stream) { push("\nstream\n"); push(stream); push("\nendstream") }
-    push("\nendobj\n")
-  }
-  const content = Buffer.from(contentText, "latin1")
-  push("%PDF-1.4\n")
-  obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
-  obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-  obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox ${box} /Resources << /Font << /F1 6 0 R >> /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`)
-  obj(4, `<< /Type /XObject /Subtype /Image /Width ${iw} /Height ${ih} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>`, jpeg)
-  obj(5, `<< /Length ${content.length} >>`, content)
-  obj(6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-  const xref = len
-  push(`xref\n0 7\n0000000000 65535 f \n${offsets.slice(1).map(o => String(o).padStart(10, "0") + " 00000 n \n").join("")}`)
-  push(`trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`)
-  const all = Buffer.concat(parts)
-  return all.buffer.slice(all.byteOffset, all.byteOffset + all.length) as ArrayBuffer
+  return toArrayBuffer(jpegPagePdf(contentText, jpeg, iw, ih, box))
 }
 
 async function chartJpeg(width: number, height: number): Promise<Buffer | null> {
@@ -77,9 +56,9 @@ describe("OcrProvider: 텍스트층 쪽의 그림 영역 (#225)", () => {
     if (!pdf) { t.skip("sharp 미설치"); return }
     const calls: { width: number; height: number; page: number }[] = []
     const ocr: OcrProvider = async (image, page) => { calls.push({ ...pngSize(image), page }); return "2050 Asia 54% Africa 26%" }
-    const r = await parse(pdf, { filename: "chart.pdf", ocr })
+    const r = await parse(pdf, { ocr })
     assert.ok(r.success)
-    const md = r.success ? r.markdown : ""
+    const md = r.markdown
     assert.equal(calls.length, 1, "그림 하나에 한 번")
     assert.equal(calls[0].page, 1)
     // 쪽 전체(가로 595pt)가 아니라 그림 영역(395×200pt)만 — 가로세로 비가 그림과 같다
@@ -93,9 +72,9 @@ describe("OcrProvider: 텍스트층 쪽의 그림 영역 (#225)", () => {
   it("프로바이더가 빈 글을 돌려주면 본문만 남고 OCR_FAILED 경고", async (t) => {
     const pdf = await chartPdf()
     if (!pdf) { t.skip("sharp 미설치"); return }
-    const r = await parse(pdf, { filename: "chart.pdf", ocr: async () => "  " })
+    const r = await parse(pdf, { ocr: async () => "  " })
     assert.ok(r.success)
-    assert.ok((r.success ? r.markdown : "").includes("The body text layer on this page is intact."))
+    assert.ok(r.markdown.includes("The body text layer on this page is intact."))
     assert.ok(r.warnings?.some(w => w.code === "OCR_FAILED"), JSON.stringify(r.warnings))
     assert.ok(!r.warnings?.some(w => w.code === "OCR_APPLIED"), JSON.stringify(r.warnings))
   })
@@ -103,7 +82,7 @@ describe("OcrProvider: 텍스트층 쪽의 그림 영역 (#225)", () => {
   it("ocr: false 면 프로바이더 경로가 없다 — 그림 영역은 고르지 않는다", async (t) => {
     const pdf = await chartPdf()
     if (!pdf) { t.skip("sharp 미설치"); return }
-    const r = await parse(pdf, { filename: "chart.pdf", ocr: false })
+    const r = await parse(pdf, { ocr: false })
     assert.ok(r.success)
     assert.ok(!r.warnings?.some(w => w.code === "OCR_APPLIED"))
   })
@@ -256,9 +235,8 @@ describe("OcrProvider: 표 칸 안 그림 영역 (#225)", () => {
     if (!pdf) { t.skip("sharp 미설치"); return }
     const calls: { width: number; height: number }[] = []
     const ocr: OcrProvider = async (image) => { calls.push(pngSize(image)); return "2050 Asia 54% Africa 26%" }
-    const r = await parse(pdf, { filename: "table-chart.pdf", ocr })
+    const r = await parse(pdf, { ocr })
     assert.ok(r.success)
-    if (!r.success) return
     assert.equal(calls.length, 1, "그림 하나에 한 번")
     assert.ok(Math.abs(calls[0].width / calls[0].height - 210 / 220) < 0.05, JSON.stringify(calls[0]))
     const table = r.blocks.find(b => b.type === "table")?.table
@@ -276,9 +254,8 @@ describe("OcrProvider: 표 칸 안 그림 영역 (#225)", () => {
   it("ocr: false 면 그 칸은 비어 있다", async (t) => {
     const pdf = await tableChartPdfOrNull()
     if (!pdf) { t.skip("sharp 미설치"); return }
-    const r = await parse(pdf, { filename: "table-chart.pdf", ocr: false })
+    const r = await parse(pdf, { ocr: false })
     assert.ok(r.success)
-    if (!r.success) return
     const table = r.blocks.find(b => b.type === "table")?.table
     assert.ok(table)
     assert.ok(table.cells.flat().every(c => !c.blocks?.some(b => b.type === "paragraph" && /2050/.test(b.text ?? ""))))

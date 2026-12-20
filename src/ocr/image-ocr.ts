@@ -20,7 +20,7 @@ import { ensureOcrModelsFor } from "./models.js"
 import { applyImageFormulas } from "./image-formula.js"
 import { detectRulingLines, rulingToPdfLines } from "./ruling-lines.js"
 import { MAX_OCR_PIXELS, builtinOcrConfig, cellEdgeHorizontals, cellEdgeVerticals, ocrIrText, ocrItemsToBlocks, pageLines, recognizeOcrPage, reportModelDownload } from "./pdf-ocr.js"
-import { deskewPage, rotateQuarter, straightenPhoto, verticalsStraightened } from "./deskew.js"
+import { deskewPage, rotateOcrPage, straightenPhoto, verticalsStraightened } from "./deskew.js"
 import type { ModelFetchGate } from "./fetch-gate.js"
 import type { PageRaster } from "./page-images.js"
 import { imageFormat, type ImageKind } from "../detect.js"
@@ -124,11 +124,7 @@ export async function parseImageDocument(
   // 가로 표를 눕혀 찍은 쪽 — 래스터를 세워 괘선부터 다시 읽는다(좌표·블록 상자는 세운 쪽 기준)
   let dewarp = deskewed.dewarp
   if (stats.pageRotation) {
-    const rotated = rotateQuarter(data, width, height, stats.pageRotation)
-    input = input === data ? rotated.rgba : rotateQuarter(input, width, height, stats.pageRotation).rgba
-    data = rotated.rgba
-    width = rotated.width
-    height = rotated.height
+    ({ rgba: data, input, width, height } = rotateOcrPage(data, input, width, height, stats.pageRotation))
     delete stats.pageRotation
     // 편 기준점은 세우기 전 행 기준이라 세운 래스터 좌표에 맞지 않는다 — 싣지 않는다
     dewarp = undefined

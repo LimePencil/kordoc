@@ -25,25 +25,26 @@ export class WatermarkFilter {
 
   apply(data: Uint8Array, width: number, height: number, target: "builtin" | "provider" | "export" = "builtin",
     copy: CopyPixels = copyPixels, art?: PageArtwork): Uint8Array {
-    const builtin = target === "builtin"
+    const builtin = target === "builtin", exporting = target === "export"
+    const pixels = width * height
     const side = Math.min(width, height)
     // OCR 보정본은 최대 48 MB. 내보내기는 PNG용 버퍼를 겸해 큰 쪽의 옅은 사선도 검사한다.
     const prev = this.previous
     this.previous = undefined
-    const large = width * height > 12_000_000
-    if (data.length === 0 || side < 256 || (large && target !== "export") || width * height > 24_000_000) return data
+    const large = pixels > 12_000_000
+    if (data.length === 0 || side < 256 || (large && !exporting) || pixels > 24_000_000) return data
     const step = Math.max(3, Math.round(side / 440))
     const cols = Math.floor(width / step), rows = Math.floor(height / step)
     const n = cols * rows
     // 큰 쪽은 옅은 사선만 보정하므로 격자 중심부터 확인한다.
     if (large && !enoughTint(data, width, step, cols, n)) return data
-    const minWhite = width * height * 0.62
-    if (target === "export" && !large && tooLittlePaper(data, width * height, minWhite)) {
+    const minWhite = pixels * 0.62
+    if (exporting && !large && tooLittlePaper(data, pixels, minWhite)) {
       return paperDiagonal(data, width, height, copy)
     }
     const { tones, colors, solid, count, white, cast, paleTiles, tints } =
-      sampleTiles(data, width, step, cols, n, minWhite, target === "export", large)
-    if (white < minWhite && !cast) return target === "export" && !large ? paperDiagonal(data, width, height, copy) : data
+      sampleTiles(data, width, step, cols, n, minWhite, exporting, large)
+    if (white < minWhite && !cast) return exporting && !large ? paperDiagonal(data, width, height, copy) : data
     // 색지는 반복 사선만 검사하고 다음 쪽의 반복 근거로 쓰지 않는다.
     const paleOnly = large || cast
     // 짙은 회색 문구를 밝히면 내장 OCR이 맞게 읽은 글자도 달라져 그 경로는 원본을 유지한다.
@@ -51,7 +52,7 @@ export class WatermarkFilter {
     // 유색 막 때문에 음영 상한을 넘은 경우에도 나머지 음영은 14%를 넘을 수 없다.
     // 내장 OCR에서만 짧은 변 기준 6% 이내의 유색 격자를 검사하고 쪽 간 근거로 쓰지 않는다.
     const shadeLimit = n * 0.14
-    // 밝은 여백이 충분한 색지는 옅은 그림자를 제외한다. 이때는 반복 사선만 검사한다.
+    // 밝은 여백이 충분한 색지는 옅은 그림자를 제외한다.
     const dense = (cast ? count - paleTiles : count) > shadeLimit
     if (dense) {
       if (!builtin || count > n * 0.2) return data
@@ -68,7 +69,7 @@ export class WatermarkFilter {
     const rules = straightRules(tones, cols, rows)
     if (!dense && !paleOnly) this.previous = { width, height, tones }
     const channel = tints.indexOf(Math.max(...tints))
-    if (target === "export" && !dense && tints[channel] >= n * MIN_TINT_SHARE) {
+    if (exporting && !dense && tints[channel] >= n * MIN_TINT_SHARE) {
       const reduced = paleDiagonals(data, width, step, cols, tones, colors, channel, copy, cast)
       if (reduced) return reduced
     }
@@ -82,7 +83,7 @@ export class WatermarkFilter {
     for (let start = 0; start < n; start++) {
       const tone = tones[start]
       if (!tone || seen[start]) continue
-      let left = cols, right = 0, top = rows, bottom = 0, repeated = 0, colorSum = 0
+      let left = cols, right = 0, top = rows, bottom = 0, priorMatches = 0, colorSum = 0
       queue[0] = start
       seen[start] = 1
       let size = 1, cores = 0
@@ -94,7 +95,7 @@ export class WatermarkFilter {
         right = Math.max(right, x)
         top = Math.min(top, y)
         bottom = Math.max(bottom, y)
-        if (prior && Math.abs(prior[i] - tones[i]) <= 10) repeated++
+        if (prior && Math.abs(prior[i] - tones[i]) <= 10) priorMatches++
         // 본문 획이 가로막은 한 격자 간격은 건너뛴다.
         for (let r = Math.max(0, y - 2); r <= Math.min(rows - 1, y + 2); r++) {
           for (let c = Math.max(0, x - 2); c <= Math.min(cols - 1, x + 2); c++) {
@@ -113,8 +114,9 @@ export class WatermarkFilter {
       const short = h * step <= side * 0.055
       if (short && isLabel(tones, cols, left, top, w, h, tone)) continue
       // 작은 세로 문구의 첫 쪽 보정은 내장 엔진에서만 검증됐다. 외부 OCR은 반복 근거가 있어야 한다.
+      const repeated = priorMatches >= size * 0.6
       let column: number[] | undefined
-      if ((span < 0.045 || size < 60) && repeated < size * 0.6) {
+      if ((span < 0.045 || size < 60) && !repeated) {
         if (!builtin) continue
         column = marginColumn(tones, cols, rows, left, top, w, h, tone)
         if (!column) continue
@@ -129,13 +131,13 @@ export class WatermarkFilter {
       // 절반 이상일 때 내장 OCR에서만 보정한다. 여백 문구와 반복 획은 별도 근거가 있다.
       const atPageEnd = Math.min(bottom + 1, rows - top) <= rows * 0.1
       if (!column && colored && atPageEnd && rules && overlapsColorBand(rules, colors, cols, left, top, w, h)) continue
-      const isolated = !column && repeated < size * 0.6
+      const isolated = !column && !repeated
       if (isolated) {
         if (!cores && (!colored || tone >= 210)) continue
         if (!colored && atPageEnd && (!builtin || cores * 2 < size)) continue
         if (!builtin && nearEdge && edgeShadow(data, width, step, cols, tones, left, top, w, h, edge)) continue
         // 진한 유색 활자 테두리가 번지면 글줄 높이의 옅은 격자가 생길 수 있다.
-        if (target === "export" && short && colored && tone >= PALE_TONE && cores * 10 < size &&
+        if (exporting && short && colored && tone >= PALE_TONE && cores * 10 < size &&
             hasStrongerInk(data, width, step, cols, queue.subarray(0, size), tone)) {
           keptShade = true
           continue
@@ -146,7 +148,7 @@ export class WatermarkFilter {
       const weak = isolated && cores * 3 < size * 2 && (tone >= 210 || (short && colorSum > 0))
       // 가로로 긴 유색 괘선이나 여백을 따라 이어진 세로 그림자에도 같은 농도 검사를 적용한다.
       const long = w > 6 * h
-      const streak = target === "export" && isolated && cores * 3 <= size &&
+      const streak = exporting && isolated && cores * 3 <= size &&
         (long && colored || nearEdge && !colored && h > 2 * w)
       if (streak || !colored && (weak || tone >= 210 || long)) {
         histogram.fill(0)
@@ -160,27 +162,27 @@ export class WatermarkFilter {
         // 직선을 가르고 남은 용지 끝의 그림자는 격자 끝에서 떨어져 있을 수도 있다.
         if (pale && isolated && count - size > shadeLimit / 2) continue
         // 긴 영수증은 옅은 음영의 넓이를 짧은 변 기준으로 잰다. 여백의 얼룩도 세로 문구처럼 모일 수 있다.
-        if (pale && repeated < size * 0.6 && paleTiles - size > Math.min(rows, cols) ** 2 * 0.07) continue
+        if (pale && !repeated && paleTiles - size > Math.min(rows, cols) ** 2 * 0.07) continue
         if (pale && !column && (atPageEnd || nearEdge)) continue
         if ((streak || weak || pale || long) && peak * 3 < size * 2) {
           if (streak) keptShade = true
           continue
         }
         // 격자 농도가 완전히 같은 획은 번진 가장자리가 바탕처럼 보여도 보정한다.
-        if (target === "export" && pale && weak && peak < size && paleTiles - size > size &&
+        if (exporting && pale && weak && peak < size && paleTiles - size > size &&
             blendsIntoPaper(data, width, step, cols, tones, queue, size, Math.min(margin, Math.ceil(Math.min(w, h) / 2)))) {
           keptShade = true
           continue
         }
       }
       // 성분 면적의 네 배 안에서만 바탕을 검사해 겹치는 사선의 탐색량을 제한한다.
-      if ((target === "export" || colored) && w * h <= size * 4 &&
-          filledCell(data, width, step, left, top, w, h, tone, target === "export")) {
-        if (target === "export") (fills ??= []).push([left * step, top * step, (right + 1) * step, (bottom + 1) * step, tone])
+      const compact = w * h <= size * 4
+      if (compact && (exporting || colored) && filledCell(data, width, step, left, top, w, h, tone, exporting)) {
+        if (exporting) (fills ??= []).push([left * step, top * step, (right + 1) * step, (bottom + 1) * step, tone])
         keptShade = true
         continue
       }
-      if (isolated && !colored && w * h <= size * 4) {
+      if (isolated && !colored && compact) {
         const run = shadedLabelWidth(data, width, step, left, top, w, h, tone)
         // 대부분이 글상자 안이면 건너뛴다. 끝에 사선이 이어지면 상자 부분만 아래에서 복원한다.
         if (Math.abs(run) * 4 >= w * 3) {
@@ -197,12 +199,12 @@ export class WatermarkFilter {
         keptShade = true
         continue
       }
-      if (target === "export" && isolated && !touchesPaper(data, width, step, cols, tones, queue, size)) {
+      if (exporting && isolated && !touchesPaper(data, width, step, cols, tones, queue, size)) {
         keptShade = true
         continue
       }
       // 겹원 전체를 다시 보더라도 성분 면적에 비례하는 범위 안에서만 검사한다.
-      if (target === "export" && isolated && w * h <= size * 32) {
+      if (exporting && isolated && w * h <= size * 32) {
         const ring = doubleRing(data, width, step, queue.subarray(0, size), w, h, tone, TONE_TOLERANCE)
         if (ring) {
           (rings ??= []).push(ring)
@@ -210,7 +212,7 @@ export class WatermarkFilter {
           continue
         }
       }
-      const checkEdgeTint = target === "export" && nearEdge && colored
+      const checkEdgeTint = exporting && nearEdge && colored
       const tint = dense ? overprint(data, width, height, step, cols, queue.subarray(0, size)) : undefined
       if (dense && tint === undefined) continue
       result ??= copy(data)
@@ -229,7 +231,7 @@ export class WatermarkFilter {
             // 맞을 때만 어두운 픽셀까지 역보정한다. 무채색 잉크와 다른 색 글자는 보호한다.
             const chroma = high - low
             // 유색 획 주변의 옅은 점은 채널 차보다 회색 성분이 크면 출력에 그대로 남긴다.
-            if (target === "export" && colored && chroma <= 24 && chroma < 255 - high) continue
+            if (exporting && colored && chroma <= 24 && chroma < 255 - high) continue
             const tinted = colored && chroma > 24 && Math.abs(255 - bg - chroma) < 18
             if (tint !== undefined && (!tinted || !sameTint(data, p, tint))) continue
             if (low < bg - 20 && (!tinted || (checkEdgeTint && !matchesPaperTint(data, p, width, step, x, y)))) continue
@@ -239,8 +241,10 @@ export class WatermarkFilter {
         }
       }
     }
+    // 옅은 성분을 보존한 경우에도 이전에 검사하지 않던 짙은 사선을 새로 지우지 않는다.
+    if (!result) return builtin || keptShade ? data : darkDiagonal(data, width, height, step, copy)
     // 이웃 격자에서 번진 보정만 되돌린다. 채움과 농도가 다른 문구는 표 안에서도 보정한다.
-    if (result && fills) for (const [x0, y0, x1, y1, tone] of fills) {
+    if (fills) for (const [x0, y0, x1, y1, tone] of fills) {
       for (let y = y0; y < y1; y++) {
         let p = (y * width + x0) * 4
         for (let x = x0; x < x1; x++, p += 4) {
@@ -251,10 +255,9 @@ export class WatermarkFilter {
         }
       }
     }
-    if (result && art) art.keepShading(data, result, width, height)
-    if (result && rings) restoreRings(data, result, width, height, rings)
-    // 옅은 성분을 보존한 경우에도 이전에 검사하지 않던 짙은 사선을 새로 지우지 않는다.
-    return result ?? (builtin || keptShade ? data : darkDiagonal(data, width, height, step, copy))
+    art?.keepShading(data, result, width, height)
+    if (rings) restoreRings(data, result, width, height, rings)
+    return result
   }
 }
 

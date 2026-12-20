@@ -129,14 +129,14 @@ export class PageArtwork {
         if (last && !Array.isArray(last) && besideOutline(last, shape)) last.rgb = undefined
         this.previous = shape
       }
-    } else {
-      const r = { ...shape, tone, chroma, rgb: alpha === 1 ? rgb : undefined }
-      if (!axisAligned && alpha === 1) {
-        if (Array.isArray(last) && besideOutline(r, last)) r.rgb = undefined
-        else this.previous = r
-      }
-      this.fills.push(r)
+      return
     }
+    const r = { ...shape, tone, chroma, rgb: alpha === 1 ? rgb : undefined }
+    if (!axisAligned && alpha === 1) {
+      if (Array.isArray(last) && besideOutline(r, last)) r.rgb = undefined
+      else this.previous = r
+    }
+    this.fills.push(r)
   }
 
   /** 전면·분할 스캔은 제외한다. 작은 장식을 더해 상한을 넘는 경우 기존 삽화만 보호한다. */

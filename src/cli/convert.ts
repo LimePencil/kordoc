@@ -7,6 +7,7 @@ import { stringifyWithBase64 } from "../shared/bytes-json.js"
 import type { OptionValues } from "commander"
 import { detectFormat, detectZipFormat, inspectOle2Format, UNSUPPORTED_OLE2_LABEL } from "../detect.js"
 import type { ParseOptions } from "../types.js"
+import type { OcrEngineOptions } from "../ocr/options.js"
 import { toArrayBuffer, sanitizeError, classifyError } from "../utils.js"
 import { detectImageMime } from "../hwp5/images.js"
 import { toPlainMarkdown } from "../plain-markdown.js"
@@ -21,8 +22,10 @@ export const ocrModes = new Map<string, boolean | "force" | undefined>([
   ["force", "force"],
 ])
 
-export function cliOcrEngineOptions(opts: OptionValues): Pick<ParseOptions, "ocr" | "ocrWatermark" | "ocrLines" | "ocrLineCandidates" | "ocrChars" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages"> {
-  const out: Pick<ParseOptions, "ocr" | "ocrWatermark" | "ocrLines" | "ocrLineCandidates" | "ocrChars" | "ocrDet" | "ocrDetLongSide" | "ocrRec" | "ocrRecDict" | "pageImages"> = {}
+type CliOcrOptions = OcrEngineOptions & Pick<ParseOptions, "ocr">
+
+export function cliOcrEngineOptions(opts: OptionValues): CliOcrOptions {
+  const out: CliOcrOptions = {}
   let mode: string | undefined = opts.ocrMode
   if (mode === undefined) {
     if (opts.ocr === false) mode = "off"
