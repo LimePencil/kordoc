@@ -382,6 +382,22 @@ describe("PDF 텍스트 워터마크와 표 읽기 순서 (OCR 끔)", () => {
     }
   })
 
+  it("보이지 않는 OCR 글 뒤에 스캔을 그린 쪽에서는 스캔까지 가림을 확인한다", async () => {
+    const scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \xff\x00\x00 EI Q\n"
+    const layer = prose.replaceAll("BT", "BT 3 Tr")
+    const header = "q 0.8 g 20 730 m 240 730 l 100 770 l h f Q\n"
+    const label = untagged("REVIEW", middle, 56, "0.84 g")
+    for (const mark of [label, splitLabel(label)]) {
+      // 글의 순서가 같은 두 파일에서 스캔 그림의 순서만 바꾼다.
+      const behind = await read(mark + header + layer + scan)
+      const plain = await read(mark.replace("0.84 g", "0 g") + header + layer + scan)
+      assert.deepEqual(behind.blocks, plain.blocks)
+      const over = await read(scan + mark + header + layer)
+      assert.equal(over.blocks[0].text, "REVIEW")
+      assert.deepEqual(over.blocks.slice(1), (await read(scan + header + layer)).blocks)
+    }
+  })
+
   it("옅은 대각선이라도 본문 뒤에 그린 제목·짧은 본문·숫자 줄·링크·흰 글자는 그대로 둔다", async () => {
     const mark = untagged("REVIEW", middle, 56, "0.84 g")
     const numbers = [430, 395, 360].map(y =>

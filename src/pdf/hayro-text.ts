@@ -306,7 +306,7 @@ function fillBounds(ev: ArrayLike<number>, at: number, ctm: number[]) {
   if (Number.isFinite(box.x1 + box.x2 + box.y1 + box.y2)) return box
 }
 
-/** 사선 뒤에 그린 표지 그림·배경이 글자를 가릴 수 있다. 본문을 그리기 전까지만 본다. */
+/** 사선 뒤에 그린 표지 그림·배경이 글자를 가릴 수 있다. */
 function coveredUnderlay(mark: PdfTextItem, ev: ArrayLike<number>, start: number, end: number): boolean {
   const [a, b] = mark.transform
   const label = transformedRect(mark.transform, 0, 0, mark.width / Math.hypot(a, b), 1)
@@ -461,7 +461,7 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
   let item: Item | null = null
   let visibility = 0, frontLabel = false, firstFaint = -1, lastFaint = -1, faintCount = 0
   let firstMedium = -1, lastMedium = -1, mediumCount = 0
-  let lastUnderlay = -1, underlayCount = 0, underlayStart = 0, bodyStart = 0
+  let lastUnderlay = -1, underlayCount = 0, underlayStart = 0, coverEnd = 0
   let stamps: Set<PdfTextItem> | undefined
   let tci = freshTci()
   const last = [" ", " "]; let lastPos = 0
@@ -633,7 +633,10 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
         visibility = ev[i + 13]!
         // 공백·쪽 밖 글리프 때문에 가림 검사가 일찍 끝나지 않게 실제 글 조각의 시작점을 쓴다.
         if (!items.length) underlayStart = i
-        else if (underlayCount > 0 && !bodyStart && visibility !== 4) bodyStart = i
+        else if (underlayCount > 0 && !coverEnd && visibility !== 4) {
+          // 보이지 않는 OCR 글을 먼저 쓰고 그 위에 스캔을 올리기도 한다. 이때는 쪽 끝까지 가림을 본다.
+          coverEnd = visibility === 1 ? ev.length : i
+        }
         // FONT_KEY가 쪽 안의 자원 이름을 글꼴 객체 열쇠로 바꾼 경우에만 다른 쪽과 대조한다.
         if (visibility === 2) frontLabel = !!font && !!res && font !== `hy_${res}`
         tci.fontName = item.fontName; tci.width = tci.totalWidth = 0; tci.height = Math.hypot(t[2]!, t[3]!); tci.scale = scale(); tci.fs = fs
@@ -652,10 +655,10 @@ function buildItems(ev: ArrayLike<number>, strs: string[], view: number[], rotat
     const t = turn ? turnedTransform(it.transform, turn) : it.transform
     if (t[1] !== 0 && !it.watermark) it.watermark = true
   }
-  if (underlayCount > 0 && bodyStart && !faintCount && !mediumCount) {
+  if (underlayCount > 0 && coverEnd && !faintCount && !mediumCount) {
     const mark = diagonalLabel(items, 0, lastUnderlay, underlayCount)
     const upright = turn ? [0, 0, turn.width, turn.height] : view
-    if (mark && !mark.nearAxis && crossesProse(mark, items, upright, turn, true) && !coveredUnderlay(mark, ev, underlayStart, bodyStart)) {
+    if (mark && !mark.nearAxis && crossesProse(mark, items, upright, turn, true) && !coveredUnderlay(mark, ev, underlayStart, coverEnd)) {
       return { items, fonts, fontNames, offPage, view, rotate, turn, labelIfUnlinked: mark }
     }
   }
