@@ -305,12 +305,15 @@ class ConcurrencyTest {
     void failedStartupSignalsBlockedSiblingAndJoinsChildrenBeforeThrowing() throws Exception {
         Path worker = tmp.resolve("failed-start-worker.mjs");
         Files.writeString(worker, """
-                import {existsSync, writeFileSync} from 'node:fs';
+                import {existsSync, renameSync, writeFileSync} from 'node:fs';
                 import {createInterface} from 'node:readline';
                 const root = process.env.ROOT;
                 const out = x => process.stdout.write(JSON.stringify(x) + '\\n');
                 if (existsSync(root + '/replace')) {
-                  writeFileSync(root + '/replacement-pid', String(process.pid));
+                  // 파일이 보이는 즉시 Java가 PID를 읽으므로 쓰기를 마친 뒤 공개한다.
+                  const pidFile = root + '/replacement-pid';
+                  writeFileSync(pidFile + '.tmp', String(process.pid));
+                  renameSync(pidFile + '.tmp', pidFile);
                   while (!existsSync(root + '/sibling-arrived') || !existsSync(root + '/fail-now'))
                     await new Promise(r => setTimeout(r, 10));
                   out({ready:true,protocol:1,capabilities:['parse','options']});
