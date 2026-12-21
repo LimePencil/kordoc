@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, copyFileSync, readFileSync, readdirSync, rm
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { batchWorkers } from "./helpers/batch-workers.js"
 import JSZip from "jszip"
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
@@ -65,7 +66,7 @@ test("parallel batch validates jobs, destinations and collisions before writing"
   assert.match(collision.stderr, /collision/)
 })
 
-for (const scenario of ["worker crash", "parent interruption"]) {
+for (const scenario of ["worker crash", "parent interruption", "parent interruption with a stopped worker"]) {
   test(`parallel batch cleans up after ${scenario}`, { skip: process.platform !== "linux", timeout: 15000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "kordoc-batch-stop-"))
     const files = ["first", "second"].map(stem => join(dir, `${stem}.hwpx`))
@@ -84,16 +85,15 @@ for (const scenario of ["worker crash", "parent interruption"]) {
     try {
       const deadline = Date.now() + 8000
       while (Date.now() < deadline && pids.length < 2) {
-        try {
-          // tsx 가 띄운 esbuild 서비스(esbuild --service)도 CLI 의 자식일 수 있어 변환 작업 프로세스(__convert-worker)만 센다
-          pids = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8").trim().split(/\s+/).filter(Boolean).map(Number)
-            .filter(pid => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes("__convert-worker") } catch { return false } })
-        } catch { /* process starting or exited */ }
+        pids = batchWorkers(child.pid!)
         await delay()
       }
       assert.equal(pids.length, 2, stderr)
       if (scenario === "worker crash") process.kill(pids[0], "SIGKILL")
-      else child.kill("SIGTERM")
+      else {
+        if (scenario === "parent interruption with a stopped worker") process.kill(pids[0], "SIGSTOP")
+        assert.ok(child.kill("SIGTERM"))
+      }
       assert.equal(await exited, scenario === "worker crash" ? 1 : 143, stderr)
       // 죽은 작업 프로세스의 파일만 실패로 적고 일괄은 끝까지 간다 (52차 리뷰 C4)
       if (scenario === "worker crash") assert.match(stderr, /변환 작업 프로세스가 비정상 종료했습니다\(SIGKILL\)/)

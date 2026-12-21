@@ -39,11 +39,12 @@ function columnIndex(letters: string): number {
 }
 
 /**
- * 칸 범위 목록(공백으로 나눈 cellRangeAddress) → 칸 자리들. 차트 자체 표 하나만 읽으므로 표 이름은 보지 않는다.
+ * 칸 범위 목록(공백으로 나눈 cellRangeAddress) → 칸 글. 차트 자체 표 하나만 읽으므로 표 이름은 보지 않는다.
+ * 좌표 쌍을 따로 쌓지 않고 값을 바로 읽는다. 표 밖의 빈 칸도 뒤의 값이 밀리지 않게 남긴다.
  * 2차원 범위는 행 순서로 펼치고, 전체를 점 상한(MAX_CHART_POINTS)에서 멈춘다. 꼴이 다른 주소(열·행 전체)는 버린다
  */
-function rangeCells(list: string | null): Array<[number, number]> {
-  const out: Array<[number, number]> = []
+function rangeValues(grid: string[][], list: string | null): string[] {
+  const out: string[] = []
   for (const range of (list ?? "").trim().split(/\s+/)) {
     const m = CELL_RANGE_RE.exec(range)
     if (!m) continue
@@ -52,7 +53,7 @@ function rangeCells(list: string | null): Array<[number, number]> {
     for (let r = Math.min(r1, r2); r <= Math.max(r1, r2); r++) {
       for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c++) {
         if (out.length >= MAX_CHART_POINTS) return out
-        out.push([r, c])
+        out.push(grid[r]?.[c] ?? "")
       }
     }
   }
@@ -95,7 +96,6 @@ function readOdfChart(root: Element, warnings: ParseWarning[]): ChartData | null
   const table = chart && child(chart, TABLE, "table")
   if (!chart || !table) return null
   const grid = chartGrid(table)
-  const at = ([r, c]: [number, number]): string => grid[r]?.[c] ?? ""
   const plot = child(chart, CHART, "plot-area")
   // 그림 영역 스타일의 chart:vertical(막대가 가로)·chart:three-dimensional: DrawingML 차트와 같은 "세로 막대형"·"3차원 원형" 낱말로
   const props = plot && plotProperties(root, plot)
@@ -114,12 +114,13 @@ function readOdfChart(root: Element, warnings: ParseWarning[]): ChartData | null
   const series: ChartData["series"] = []
   let cut = 0
   if (plot) {
-    for (const axis of elementChildren(plot)) {
+    const children = elementChildren(plot)
+    for (const axis of children) {
       if (axis.namespaceURI !== CHART || axis.localName !== "axis" || categories.length) continue
       const cats = child(axis, CHART, "categories")
-      if (cats) categories = rangeCells(cats.getAttributeNS(TABLE, "cell-range-address")).map(at)
+      if (cats) categories = rangeValues(grid, cats.getAttributeNS(TABLE, "cell-range-address"))
     }
-    for (const ser of elementChildren(plot)) {
+    for (const ser of children) {
       if (ser.namespaceURI !== CHART || ser.localName !== "series") continue
       const address = ser.getAttributeNS(CHART, "values-cell-range-address")
       // 상한 밖 계열은 범위를 펼치지 않고 세기만 한다: 펼치면 계열 수 × 점 상한을 훑는다(DrawingML 차트도 상한부터 본다)
@@ -127,16 +128,16 @@ function readOdfChart(root: Element, warnings: ParseWarning[]): ChartData | null
         if ((address ?? "").trim().split(/\s+/).some(range => CELL_RANGE_RE.test(range))) cut++
         continue
       }
-      const values = rangeCells(address)
+      const values = rangeValues(grid, address)
       if (!values.length) continue
       const kind = kindOf(ser)
       if (kind && !kinds.includes(kind)) kinds.push(kind)
       if (!categories.length) {
         const domain = child(ser, CHART, "domain")
-        if (domain) categories = rangeCells(domain.getAttributeNS(TABLE, "cell-range-address")).map(at)
+        if (domain) categories = rangeValues(grid, domain.getAttributeNS(TABLE, "cell-range-address"))
       }
-      const name = rangeCells(ser.getAttributeNS(CHART, "label-cell-address")).map(at).filter(Boolean).join(" ")
-      series.push({ name: name || `계열 ${series.length + 1}`, values: values.map(at) })
+      const name = rangeValues(grid, ser.getAttributeNS(CHART, "label-cell-address")).filter(Boolean).join(" ")
+      series.push({ name: name || `계열 ${series.length + 1}`, values })
     }
   }
   // 범위가 없는 차트: 자체 표의 첫 행이 계열 이름, 첫 열이 항목

@@ -14,6 +14,27 @@ const read = (xml: string) => {
 }
 
 describe("XML 파서: 잘 짜인 문서", () => {
+  it("속성 목록을 펼치기 전후 모두 그 요소의 접두사 선언으로 같은 이름의 속성을 구별한다", () => {
+    const doc = new DOMParser().parseFromString(
+      '<r xmlns="urn:default" xmlns:p="urn:outer" xmlns:q="urn:outer"><p:x q:id="A &amp; B" id="원본" p:id="안쪽" p:empty="" xml:lang="ko" xmlns:p="urn:inner"/></r>',
+      "text/xml",
+    )
+    const el = doc.documentElement!.firstChild as Element
+    const values = () => [
+      el.getAttributeNS("urn:inner", "id"), el.getAttributeNS("urn:outer", "id"),
+      el.getAttributeNS(null, "id"), el.getAttributeNS("urn:default", "id"),
+      el.getAttributeNS("urn:inner", "empty"), el.getAttributeNS("urn:inner", "missing"),
+      el.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang"),
+      el.getAttributeNS("http://www.w3.org/2000/xmlns/", "p"),
+    ]
+    const expected = ["안쪽", "A & B", "원본", null, "", null, "ko", "urn:inner"]
+    assert.deepEqual(values(), expected)
+    assert.equal(el.attributes.length, 6)
+    assert.deepEqual(values(), expected)
+    el.setAttribute("p:id", "수정")
+    assert.equal(el.getAttributeNS("urn:inner", "id"), "수정")
+  })
+
   it("알림 없이 읽는다 — 엔티티·CDATA·주석·처리 명령·네임스페이스", () => {
     const r = read(`<?xml version="1.0"?><r xmlns:p="u"><p:a x="1 &amp; 2">a&lt;b<![CDATA[<c>]]><!--n--><?pi d?></p:a></r>`)
     assert.equal(r.xml, `<r xmlns:p="u"><p:a x="1 &amp; 2">a&lt;b<![CDATA[<c>]]><!--n--><?pi d?></p:a></r>`)

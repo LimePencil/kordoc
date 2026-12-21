@@ -34,4 +34,14 @@ describe("render: 행마다 칸 너비 합이 다른 표의 열 경계", () => {
     assert.deepEqual(longestPathBoundaries(c, 2)!.x, [0, 50, 170])
     assert.deepEqual(tableColumnBoundaries(c, 2, 200), [0, 50, 200])
   })
+  it("건너뛴 경계를 거슬러 올라갈 때 먼저 찾은 더 긴 칸과 바로 뒤 경계를 모두 본다", () => {
+    // 두 번째 경계에서 끝까지 24. 첫 경계에서도 폭을 늘리지 않고 그 칸을 탈 수 있다.
+    const c = cells([[[0, 1, 8], [0, 2, 3], [0, 3, 1], [0, 3, 10], [2, 2, 24], [3, 1, 1], [1, 2, 1]]])
+    for (const input of [c, c.slice().reverse()]) {
+      assert.deepEqual(longestPathBoundaries(input, 4), {
+        x: [0, 8, 8, 10, 32], tight: [true, true, true, false, true],
+      })
+    }
+    assert.equal(longestPathBoundaries(c.filter(it => it.b !== 2), 4), null)
+  })
 })

@@ -682,32 +682,35 @@ class LifecycleTest {
         // 그 사이 다른 스레드의 close 도 같이 막혔다. 다른 완료 콜백은 여전히 끝날 때까지 기다려야 한다
         KordocConfig cfg = Support.fault("slow", Map.of("KORDOC_FAULT_DELAY_MS", "200")).maxWorkers(2).closeTimeout(Duration.ofSeconds(4)).build();
         KordocClient client = KordocClient.start(cfg);
+        Thread caller = Thread.currentThread();
         CountDownLatch otherStarted = new CountDownLatch(1);
-        CountDownLatch otherDone = new CountDownLatch(1);
-        client.parseAsync(tmp.resolve("a.docx")).thenRun(() -> {
+        CompletableFuture<Void> other = client.parseAsync(tmp.resolve("a.docx")).thenRun(() -> {
             otherStarted.countDown();
-            sleep(800);
-            otherDone.countDown();
-        });
-        CountDownLatch closing = new CountDownLatch(1);
-        CompletableFuture<long[]> inCallback = client.parseAsync(tmp.resolve("b.docx")).thenApply(r -> {
+            // 두 번째 close 가 실제로 첫 close 를 기다릴 때까지 이 콜백을 끝내지 않는다.
             try {
-                otherStarted.await(5, TimeUnit.SECONDS);
+                awaitDoneOr(caller, Thread.State.WAITING, "KordocClient.close", 5000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            closing.countDown();
+            assertTrue(at(caller, Thread.State.WAITING, "KordocClient.close"), "두 번째 close 가 첫 close 를 기다리지 않는다");
+        });
+        assertTrue(otherStarted.await(5, TimeUnit.SECONDS), "다른 완료 콜백이 돌지 않았다");
+        CompletableFuture<Thread> closing = new CompletableFuture<>();
+        CompletableFuture<Long> inCallback = client.parseAsync(tmp.resolve("b.docx")).thenApply(r -> {
+            closing.complete(Thread.currentThread());
             long t = System.nanoTime();
             client.close();
-            return new long[] {TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t), otherDone.getCount()};
+            assertTrue(other.isDone(), "콜백 안의 close 가 다른 완료 콜백이 끝나기 전에 돌아왔다");
+            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t);
         });
-        assertTrue(closing.await(5, TimeUnit.SECONDS), "완료 콜백이 돌지 않았다");
+        // 콜백이 close 를 부르기 직전에 알림만 보내면 이 스레드가 먼저 닫을 수 있다.
+        awaitCloseWait(closing.get(5, TimeUnit.SECONDS), "java.lang.Object.wait");
         long t = System.nanoTime();
         client.close(); // 콜백 안의 첫 close 를 기다린다
         long second = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t);
-        long[] first = inCallback.get(10, TimeUnit.SECONDS);
-        assertTrue(first[0] < 2500, "콜백 안의 close 가 " + first[0] + "ms 걸렸다(closeTimeout 4s)");
-        assertEquals(0, first[1], "콜백 안의 close 가 다른 완료 콜백이 끝나기 전에 돌아왔다");
+        long first = inCallback.get(10, TimeUnit.SECONDS);
+        other.get(5, TimeUnit.SECONDS);
+        assertTrue(first < 2500, "콜백 안의 close 가 " + first + "ms 걸렸다(closeTimeout 4s)");
         assertTrue(second < 2500, "다른 스레드의 두 번째 close 가 " + second + "ms 걸렸다");
         assertThrows(KordocClosedException.class, () -> client.parse(tmp.resolve("c.docx")));
     }
