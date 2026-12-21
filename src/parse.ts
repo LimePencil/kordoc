@@ -30,6 +30,7 @@ import { dropBlankImages } from "./image/blank.js"
 import { classifyTableTree } from "./table/analyze.js"
 import { blocksToPages } from "./page-markdown.js"
 import { reflowLimitWarning, splitRowPagedTables } from "./hwp-table-page.js"
+import { chartBatch, type ChartBatchOptions } from "./render/chart-batch.js"
 import { MAX_PROBE_PAGES } from "./render/page-probe.js"
 import { attachRowPages } from "./pdf/table-pages.js"
 
@@ -289,7 +290,7 @@ function projectPages(blocks: IRBlock[], options: ParseOptions | undefined, hwpP
 async function withHwpImages(
   buffer: ArrayBuffer,
   doc: InternalParseResult,
-  options: ParseOptions | undefined,
+  options: (ParseOptions & ChartBatchOptions) | undefined,
   budget: PixelBudget,
   inline = false,
 ): Promise<InternalParseResult> {
@@ -306,7 +307,7 @@ async function withHwpImages(
       const { renderChartImages, placeChartImages } = await import("./render/chart-images.js")
       const input = doc.chartRenderBuffer === undefined ? buffer : doc.chartRenderBuffer
       const renderOptions = doc.chartRenderBuffer ? { pages: options.pages, signal: options.signal } : options
-      const charts = await renderChartImages(input, { pageCount, pageMode }, renderOptions, list, doc)
+      const charts = await renderChartImages(input, { pageCount, pageMode }, renderOptions, list, doc, options[chartBatch])
       if (options.dropBlankImages && charts.assets.length) {
         const rendered = charts.assets.map(asset => asset.image)
         if (await dropBlankImages([], rendered, list, budget)) {
@@ -553,7 +554,7 @@ export async function parseXlsx(buffer: ArrayBuffer, options?: ParseOptions): Pr
     const blank = await withoutBlankImages(blocks, qr.markdown, qr.warnings, images, options, budget)
     const webp = await withImageFormat(blocks, blank.markdown, blank.warnings, images, options, budget)
     const md = options?.memos && memos?.length ? webp.markdown + memosMarkdown(memos) : webp.markdown
-    return { success: true, fileType: "xlsx", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }
+    return scriptsOff({ success: true, fileType: "xlsx", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }, options?.scriptTags === false)
   } catch (err) {
     return { success: false, fileType: "xlsx", error: sanitizeError(err), code: classifyError(err) }
   }
@@ -592,7 +593,7 @@ export async function parseXls(buffer: ArrayBuffer, options?: ParseOptions): Pro
     const blank = await withoutBlankImages(blocks, qr.markdown, qr.warnings, images, options, budget)
     const webp = await withImageFormat(blocks, blank.markdown, blank.warnings, images, options, budget)
     const md = options?.memos && memos?.length ? webp.markdown + memosMarkdown(memos) : webp.markdown
-    return { success: true, fileType: "xls", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }
+    return scriptsOff({ success: true, fileType: "xls", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }, options?.scriptTags === false)
   } catch (err) {
     return { success: false, fileType: "xls", error: sanitizeError(err), code: classifyError(err) }
   }

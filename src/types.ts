@@ -368,7 +368,8 @@ export interface ParseOptions {
    *  현재 HWPX 경로 적용. */
   keepEmptyParagraphs?: boolean
   /** 미기입 누름틀 안내문도 마크다운에 낸다 (#92). 기본 false: 종전대로 뺀다(한컴은 화면에만 흐리게 보이고 인쇄하지 않는 글).
-   *  빈 서식 문서에서 "이 칸에 무엇을 적나"(예: "학교명 기재 금지")가 안내문뿐일 때 켠다. HWPX·HWP5 */
+   *  빈 서식 문서에서 "이 칸에 무엇을 적나"(예: "학교명 기재 금지")가 안내문뿐일 때 켠다. HWPX·HWP5,
+   *  DOCX(채우지 않은 콘텐츠 컨트롤 sdtPr > showingPlcHdr 의 안내문)·ODT(text:placeholder) */
   includeFieldPlaceholders?: boolean
   /** 메모(한글 "메모 넣기")를 마크다운 끝에 "메모" 절로 모아 낸다 (#180). 기본 false: 본문만, 메모는 결과 `memos` 로만. HWPX·HWP5·DOCX·XLSX·ODT·PPTX·PPT(슬라이드 메모) */
   memos?: boolean
@@ -961,6 +962,7 @@ export interface InternalParseResult {
   chartRenderProxyPrefix?: string
   /** 조판에서 확인한 본문 OLE의 원본. 섹션·문단·최상위 컨트롤 순번은 0부터 센다. */
   readChartOle?: (section: number, paragraph: number, control: number, warnings: ParseWarning[], cell?: [number, number]) => Promise<Buffer | undefined>
+  completeChartOleRefs?: Map<number, Map<string, number>>
   chartAnchorPages?: Map<number, Map<number, number>>
   /** HWP5 외곽 표 안의 유일한 OLE 쪽: 섹션 → 문단 → 외곽 표 컨트롤 순번 */
   chartTableAnchorPages?: Map<number, Map<number, Map<number, number>>>
