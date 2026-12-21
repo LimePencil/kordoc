@@ -634,6 +634,21 @@ describe("스캔 워터마크 전처리", () => {
     }
   })
 
+  it("보정 PNG에서 사진의 가장자리와 밝은 점이 섞인 표 음영은 그대로 둔다", () => {
+    const tint = [160, 210, 250]
+    const data = sheet(tint)
+    for (let y = 330; y < 480; y++) for (let x = 120; x < 390; x++) {
+      data.set(x + y < 510 ? tint : [74, 126, 175], pos(x, y))
+    }
+    for (let y = 510; y < 534; y++) for (let x = 90; x < 330; x++) {
+      data.set(x % 12 < 3 ? [32, 32, 32] : [220, 220, 220], pos(x, y))
+    }
+    data.set([255, 255, 255], pos(190, 520))
+    const out = new WatermarkFilter().apply(data, side, side, "export")
+    assert.ok(out[pos(200, 256)] > tint[0])
+    assert.ok(out.subarray(pos(0, 330)).every((v, i) => v === data[pos(0, 330) + i]))
+  })
+
   it("보정 PNG에서 사선이 닿아도 괘선 없는 표 머리글의 채움을 남긴다", () => {
     for (const fill of [[220, 220, 220], [198, 198, 230]]) {
       const data = sheet([], 0)

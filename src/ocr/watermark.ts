@@ -177,7 +177,9 @@ export class WatermarkFilter {
       }
       // 성분 면적의 네 배 안에서만 바탕을 검사해 겹치는 사선의 탐색량을 제한한다.
       const compact = w * h <= size * 4
-      if (compact && (exporting || colored) && filledCell(data, width, step, left, top, w, h, tone, exporting)) {
+      // 밝은 유색 면과 긴 회색 띠는 내보낼 때만 획 사이에 바탕이 보이는지도 확인한다.
+      const checkGaps = exporting && isolated && (colored ? colorSum >= (MAX_SHADE - tone) * size : long)
+      if (compact && (exporting || colored) && filledCell(data, width, step, left, top, w, h, tone, exporting, checkGaps)) {
         if (exporting) (fills ??= []).push([left * step, top * step, (right + 1) * step, (bottom + 1) * step, tone])
         keptShade = true
         continue
@@ -277,9 +279,7 @@ function touchesPaper(data: Uint8Array, width: number, step: number, cols: numbe
         if (tones[j] && tones[j] <= tones[i] + TONE_TOLERANCE) break
         const p = ((Math.floor(j / cols) * step + mid) * width + j % cols * step + mid) * 4
         if (data[p + 3] !== 255) break
-        const low = Math.min(data[p], data[p + 1], data[p + 2])
-        if (low <= MAX_SHADE && (low < 192 || low <= tones[i] + TONE_TOLERANCE ||
-            Math.max(data[p], data[p + 1], data[p + 2]) < MIN_WHITE_CHANNEL)) continue
+        if (!paperPixel(data, p, tones[i])) continue
         // 흰 점 하나 때문에 그림 속 음영을 문구로 보지 않도록 바로 옆 픽셀도 본다.
         if (bright(p - 4) || bright(p + 4) || bright(p - width * 4) || bright(p + width * 4)) return true
       }
@@ -326,12 +326,31 @@ function shadedLabelWidth(data: Uint8Array, width: number, step: number, left: n
   return dir * w
 }
 
+function paperPixel(data: Uint8Array, p: number, tone: number) {
+  const low = Math.min(data[p], data[p + 1], data[p + 2])
+  return low > MAX_SHADE || low >= 192 && low > tone + TONE_TOLERANCE &&
+    Math.max(data[p], data[p + 1], data[p + 2]) >= MIN_WHITE_CHANNEL
+}
+
+/** 사진이나 표의 채움에 섞인 밝은 점 하나를 글자 틈으로 보지 않도록 2×2를 확인한다. */
+function paperGap(data: Uint8Array, width: number, x0: number, y0: number, x1: number, y1: number, tone: number) {
+  const paper = (p: number) => paperPixel(data, p, tone)
+  for (let y = y0; y + 1 < y1; y++) {
+    let p = (y * width + x0) * 4
+    for (let x = x0; x + 1 < x1; x++, p += 4) {
+      if (paper(p) && paper(p + 4) && paper(p + width * 4) && paper(p + width * 4 + 4)) return true
+    }
+  }
+  return false
+}
+
 /** 글자로 끊긴 셀은 안쪽에 빈틈이 없다. 보정 PNG에서는 괘선 없는 긴 띠의 채움도 지킨다. */
 function filledCell(data: Uint8Array, width: number, step: number, left: number, top: number,
-  w: number, h: number, tone: number, exporting: boolean) {
+  w: number, h: number, tone: number, exporting: boolean, checkGaps: boolean) {
   const mid = Math.floor(step / 2)
   const x0 = left * step + mid, x1 = (left + w) * step - mid
   const y0 = top * step + mid, y1 = (top + h) * step - mid
+  if (checkGaps && !paperGap(data, width, x0, y0, x1, y1, tone)) return true
   const ruleRow = (y: number) => {
     let p = (y * width + x0) * 4
     for (let x = x0; x < x1; x++, p += 4) {
