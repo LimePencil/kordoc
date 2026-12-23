@@ -91,6 +91,10 @@ export interface MarkdownOptions {
   /** 표 출력 형식 (`ParseOptions.tableFormat`). "gfm": 모든 표를 HTML 없이 GFM 파이프 표로 — 셀 안 표는 부모 뒤 독립 표로 꺼내고
    *  부모·자식 관계를 HTML 주석 표지로 남긴다. 기본(미지정)은 병합·중첩 표를 HTML 로 */
   tableFormat?: "gfm"
+  /** 셀 하이퍼링크의 주소를 출력하지 않고 표시 글만 남긴다. */
+  plain?: boolean
+  htmlTables?: boolean
+  htmlCellLinks?: boolean
 }
 
 interface ListBlock<T> {
@@ -152,12 +156,16 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
     // 헤딩 블록 — escapeGfm 필수: 마스킹 별표("홍**")가 볼드로 소비·삭제되는 것 방지
     if (block.type === "heading" && block.text) {
       const prefix = "#".repeat(Math.min(block.level || 2, 6))
-      const headingText = block.preserveWhitespace ? block.text : sanitizeText(block.text)
+      const headingText = block.preserveWhitespace ? withoutNul(block.text) : sanitizeText(block.text)
       // 헤딩 문단의 각주도 문단과 같은 " (주: …)" — 종전엔 헤딩 경로가 footnoteText 를 버려 개요 문단·
       // 헤딩 감지 문단의 주석이 마크다운에서 사라졌다 (정책연구 "2. 미국76)" 주석 76)
       const noteTable = noteTableMarkdown(block, gfm)
       const note = block.footnoteText && !noteTable ? ` (주: ${block.footnoteText})` : ""
-      if (headingText) lines.push("", escapeBlockStart(`${prefix} ${escapeGfm(headingText + note)}`) + noteTable, "")
+      // 시트명 끝의 " #"도 제목 닫기 표지가 아니라 이름의 일부다.
+      const title = block.literalText
+        ? literalLabel(headingText + note, false).replace(/([ \t])(?=#+$)/, "$1\\").replace(/\n/g, "<br>")
+        : escapeGfm(headingText + note)
+      if (headingText) lines.push("", escapeBlockStart(`${prefix} ${title}`) + noteTable, "")
       continue
     }
 
@@ -216,10 +224,17 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
     }
 
     if (block.type === "paragraph" && (block.text || block.footnoteText)) {
-      let text = block.preserveWhitespace ? block.text ?? "" : sanitizeBlockText(block, block.text ?? "")
+      let text = block.preserveWhitespace ? withoutNul(block.text ?? "") : sanitizeBlockText(block, block.text ?? "")
       if (!text && !block.footnoteText) continue
       // 목록 바로 뒤 문단은 빈 줄로 띄운다 — 붙어 있으면 CommonMark 가 마지막 항목의 이어진 글(lazy continuation)로 읽는다
       if (lines.length && lines[lines.length - 1] !== "") lines.push("")
+
+      // 희소 시트에서 문단으로 나온 값도 칸과 같은 규칙으로 쓴다. "[별표 1]"은 제목이 아니라 표시 글이다.
+      if (block.sourceCell || block.literalText) {
+        const cell = { text, href: block.href, preserveWhitespace: true, rowSpan: 1, colSpan: 1 }
+        lines.push(cellToMarkdown(cell, "\n", options, true), "")
+        continue
+      }
 
       // 별표 패턴 (기존 호환)
       if (/^\[별표\s*\d+/.test(text)) {
@@ -277,7 +292,7 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
       // 표 캡션 — 표 위에 강조 문단으로 출력 (v3.0). 원문에서 표 아래에 있던 캡션(captionBelow)은 표 뒤에
       const caption = captionToMarkdown(block.table, gfm)
       if (!block.table.captionBelow) for (const l of caption) lines.push(l)
-      const tableMd = tableToMarkdown(block.table, gfm)
+      const tableMd = tableToMarkdown(block.table, options)
       if (tableMd) {
         lines.push(tableMd)
         lines.push("")
@@ -292,19 +307,20 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
 /** 표 캡션 → 마크다운 줄. 캡션 안 표(#55 captionBlocks)는 " / " 평탄화 글 대신 표로 낸다 — 종전엔 IR 에만 있고
  *  마크다운에서 표 구조가 사라졌다(issue1891 공사비 6×5). 글 문단은 종전처럼 강조 문단 */
 function captionToMarkdown(table: IRTable, gfm = false): string[] {
+  const format = (text: string) => table.literalText ? literalLabel(text, false).replace(/\n/g, "<br>") : escapeGfm(text)
   if (table.captionBlocks?.length) {
     return table.captionBlocks.flatMap(b => {
       if (b.type === "table" && b.table) {
-        const md = tableToMarkdown(b.table, gfm)
+        const md = tableToMarkdown(b.table, gfm ? { tableFormat: "gfm" } : undefined)
         return [...captionToMarkdown(b.table, gfm), ...(md ? [md, ""] : [])]
       }
       if (b.type === "image" && b.text) return [blocksToMarkdown([b]), ""]
-      const t = (sanitizeBlockText(b, visibleText(b)) + noteSuffix(b)).trim()
-      return t ? [`**${escapeGfm(t)}**`, ""] : []
+      const t = (visibleBlockText(b) + noteSuffix(b)).trim()
+      return t ? [`**${format(t)}**`, ""] : []
     })
   }
   const caption = table.caption ? sanitizeText(table.caption) : ""
-  return caption ? [`**${escapeGfm(caption)}**`, ""] : []
+  return caption ? [`**${format(caption)}**`, ""] : []
 }
 
 /** 표 캡션 → HTML 칸 글 (중첩표 캡션). 캡션 안 표는 표로 */
@@ -386,11 +402,13 @@ export function visibleText(b: IRBlock): string {
 
 function visibleBlockText(block: IRBlock): string {
   const text = visibleText(block)
-  return block.preserveWhitespace ? text : sanitizeBlockText(block, text)
+  return block.preserveWhitespace ? withoutNul(text) : sanitizeBlockText(block, text)
 }
 
+const withoutNul = (text: string): string => text.replace(/\0/g, "")
+
 function visibleCellText(cell: IRCell, softWrap = false): string {
-  if (cell.preserveWhitespace) return cell.text
+  if (cell.preserveWhitespace) return withoutNul(cell.text)
   return sanitizeText(softWrap ? softWrappedText(cell) : cell.text)
 }
 
@@ -406,7 +424,7 @@ export function escapeHtmlCellText(text: string): string {
 }
 
 /** 셀 내부 콘텐츠 → HTML — blocks(중첩표/다중문단) 있으면 구조 보존 재귀 렌더링 */
-function cellInnerHtml(cell: IRCell): string {
+function cellInnerHtml(cell: IRCell, preserveLiteralText = false, options?: MarkdownOptions): string {
   const blocks = cellFlow(cell)
   if (blocks?.length) {
     return blocks
@@ -414,7 +432,7 @@ function cellInnerHtml(cell: IRCell): string {
         if (b.type === "table" && b.table) {
           // 중첩표 캡션도 보존 — 표 위에 텍스트로
           const cap = captionToHtml(b.table)
-          return (cap ? cap + "<br>" : "") + tableToHtml(b.table)
+          return (cap ? cap + "<br>" : "") + tableToHtml(b.table, options)
         }
         if (b.type === "image" && b.text) return `<img src="${escapeHtml(b.text, true)}" alt="image">`
           + (b.alt ? `<br><em>그림: ${escapeHtmlCellText(b.alt)}</em>` : "") + (b.qr ?? []).map(v => "<br>" + escapeHtmlCellText(v).replace(/\r?\n/g, "<br>")).join("")
@@ -425,11 +443,20 @@ function cellInnerHtml(cell: IRCell): string {
       .filter(Boolean)
       .join("<br>")
   }
-  return escapeHtmlCellText(visibleCellText(cell, true)).replace(/\n/g, "<br>")
+  const visible = visibleCellText(cell, true)
+  const literal = preserveLiteralText ? visible.replace(/\\\$/g, "$").replace(/\r\n?/g, "\n") : visible
+  const text = escapeHtmlCellText(literal).replace(/\n/g, "<br>")
+  if (options?.plain && (preserveLiteralText || cell.href)) {
+    return text.replace(/\*|\](?=\()/g, ch => "&#" + ch.charCodeAt(0) + ";")
+  }
+  const href = cell.href && sanitizeHref(cell.href)
+  if (!href) return text
+  if (options?.htmlCellLinks) return `<a href="${escapeHtml(href, true)}">${text}</a>`
+  return `[${text}](${escapeHtml(href)})`
 }
 
 /** 병합 테이블 → HTML <table> 출력 (rowspan/colspan 보존) */
-function tableToHtml(table: IRTable): string {
+function tableToHtml(table: IRTable, options?: MarkdownOptions): string {
   const { cells, rows: numRows, cols: numCols } = table
   const skip = new Set<string>()
   const lines: string[] = ["<table>"]
@@ -450,7 +477,7 @@ function tableToHtml(table: IRTable): string {
         }
       }
 
-      const text = cellInnerHtml(cell)
+      const text = cellInnerHtml(cell, isLiteralCell(table, cell), options)
       const attrs: string[] = []
       if (cell.colSpan > 1) attrs.push(`colspan="${cell.colSpan}"`)
       if (cell.rowSpan > 1) attrs.push(`rowspan="${cell.rowSpan}"`)
@@ -513,11 +540,38 @@ function cellBlockToMarkdown(b: IRBlock, inCell: boolean): string {
     : escapeGfm(visibleBlockText(b) + noteSuffix(b), inCell))
 }
 
+/** 시트명과 저장된 표시 글의 링크·그림·문자 참조 모양도 글자 그대로 보인다. */
+export function literalLabel(text: string, inCell: boolean): string {
+  const entity = (ch: string) => "&#" + ch.charCodeAt(0) + ";"
+  const entityEncodedLabel = text.replace(/\r\n?/g, "\n")
+    .replace(/&|<(?=img\b)|\\(?!\$|<\/?(?:u|sup|sub)>)|[\[\]|]/gi, entity)
+    .replace(/(&#93;\(\s*<?)([a-z0-9/])/gi, (_, prefix, first) => prefix + entity(first))
+  return escapeGfm(entityEncodedLabel, inCell).replaceAll("\\&", "&").replace(/^[^\S\n]|[^\S\n]$/gm, entity)
+}
+
+function isLiteralCell(table: IRTable, cell: IRCell): boolean {
+  return !!table.literalText || (table.sourceRows !== undefined && !!cell.preserveWhitespace)
+}
+
 /** 칸 마크다운. 구분자 "<br>" 은 표 칸 안이고, "\n" 은 1열 표를 글 줄로 풀 때다(줄머리 표지 이스케이프가 필요한 문단 자리) */
-export function cellToMarkdown(cell: IRCell, separator: string): string {
+export function cellToMarkdown(cell: IRCell, separator: string, options?: MarkdownOptions, preserveLiteralText = false): string {
   const inCell = separator === "<br>"
   const blocks = cellFlow(cell)
-  if (!blocks?.some(hasInlineContent)) return escapeGfm(visibleCellText(cell, inCell), inCell)
+  if (!blocks?.some(hasInlineContent)) {
+    const text = visibleCellText(cell, inCell)
+    const href = cell.href && sanitizeHref(cell.href)
+    if (!href && !preserveLiteralText) return escapeGfm(text, inCell)
+    const label = literalLabel(text, inCell)
+    if (!href || options?.plain) {
+      if (inCell) return label
+      // 한 열 시트와 희소 시트는 문단으로 풀린다. 행 경계에서 붙는 밑줄도 제목으로 오인하지 않게 한다.
+      const paragraph = label.split("\n").map(line => escapeItemHead(line.replace(/^(?==+$|-+$)/, "\\"))).join("\n")
+      // 문단 가장자리나 빈 줄은 Markdown에서 사라진다. 일반 줄바꿈은 기존대로 둔다.
+      return paragraph.replace(/^\n|\n$|\n(?=\n)|(?<=\n)\n/g, "<br>")
+    }
+    const target = href.replace(/\\/g, "%5C").replace(/\|/g, "%7C").replace(/&/g, "&amp;")
+    return `[${label.replace(/\n/g, "<br>")}](${target})`
+  }
   return blocks
     .map(b => cellBlockToMarkdown(b, inCell))
     .filter(Boolean)
@@ -529,12 +583,12 @@ export function cellToMarkdown(cell: IRCell, separator: string): string {
  * `<!-- <table parent_id child_id /> -->`, 자식 표 바로 윗줄에 `<!-- <table id parent_id /> -->`.
  * 맨 줄의 HTML 태그는 CommonMark HTML 블록을 열어 뒤 표를 원문으로 남기고, 셀 안 태그는 HTML 파서가 진짜 표로 열어 — 주석으로 감싼다
  */
-function tableToGfm(table: IRTable): string {
+function tableToGfm(table: IRTable, options?: MarkdownOptions): string {
   if (table.rows === 0 || table.cols === 0) return ""
   const nested: { table: IRTable; md: string }[] = []
   const markerless = new Map<IRCell, string>()
   // 세로 병합 칸은 덮인 행마다 같은 값을 채운다 — 행 단위로 잘린 청크도 각 행이 자기 값을 갖게. 표지는 시작 칸에만
-  const md = pipeTable(table, cell => gfmCellText(cell, table.markdownId!, nested, markerless), (cell, text) => markerless.get(cell) ?? text)
+  const md = pipeTable(table, cell => gfmCellText(cell, table, nested, markerless, options), (cell, text) => markerless.get(cell) ?? text)
   if (!md) return ""
   const out = [md]
   for (const child of nested) {
@@ -545,9 +599,9 @@ function tableToGfm(table: IRTable): string {
 
 /** gfm 셀 글 — 셀 안 표는 표지로 바꾸고 nested 에 모은다(셀 안 순서). 구분선은 뺀다. 표지와 글 사이는 공백, 문단 사이는 <br>.
  *  표지를 넣은 칸은 표지를 뺀 글을 markerless 에 남긴다(세로 병합 덮인 행 채움용) */
-function gfmCellText(cell: IRCell, parentId: string, nested: { table: IRTable; md: string }[], markerless: Map<IRCell, string>): string {
+function gfmCellText(cell: IRCell, parent: IRTable, nested: { table: IRTable; md: string }[], markerless: Map<IRCell, string>, options?: MarkdownOptions): string {
   const blocks = cellFlow(cell)
-  if (!blocks?.some(b => (b.type === "table" && b.table) || b.type === "separator")) return cellToMarkdown(cell, "<br>")
+  if (!blocks?.some(b => (b.type === "table" && b.table) || b.type === "separator")) return cellToMarkdown(cell, "<br>", options, isLiteralCell(parent, cell))
   let out = ""
   let text = ""
   let hasMarker = false
@@ -557,10 +611,10 @@ function gfmCellText(cell: IRCell, parentId: string, nested: { table: IRTable; m
     let part: string
     const marker = b.type === "table" && !!b.table
     if (marker) {
-      const md = tableToGfm(b.table!)
+      const md = tableToGfm(b.table!, options)
       if (!md) continue
       nested.push({ table: b.table!, md })
-      part = `<!-- <table parent_id="${parentId}" child_id="${b.table!.markdownId}" /> -->`
+      part = `<!-- <table parent_id="${parent.markdownId}" child_id="${b.table!.markdownId}" /> -->`
     } else {
       part = cellBlockToMarkdown(b, true)
       if (!part) continue
@@ -584,15 +638,16 @@ export function showEmptyColumnTables(blocks: IRBlock[]): void {
   for (const b of blocks) if (b.type === "table" && b.table && isEmptyColumnTable(b.table)) b.table.renderAsTable = true
 }
 
-function tableToMarkdown(table: IRTable, gfm = false): string {
+function tableToMarkdown(table: IRTable, options?: MarkdownOptions): string {
   if (table.rows === 0 || table.cols === 0) return ""
 
   const { cells, rows: numRows, cols: numCols } = table
+  const gfm = options?.tableFormat === "gfm"
 
   // tableFormat "gfm": 아래에서 HTML 로 가는 표(구조 콘텐츠·renderAsTable·병합)도 파이프 표로.
   // 자식 표가 있는 루트 표는 바로 윗줄에 부모 없는 id 표지 — 셀 표지의 parent_id 가 가리키는 표가 어느 것인지 드러낸다
   if (gfm && (hasStructuredCellContent(table) || table.renderAsTable || hasMergedCells(table))) {
-    const md = tableToGfm(table)
+    const md = tableToGfm(table, options)
     return md && hasNestedTables(table) ? `<!-- <table id="${table.markdownId}" /> -->\n${md}` : md
   }
 
@@ -601,15 +656,14 @@ function tableToMarkdown(table: IRTable, gfm = false): string {
   // 통째로 사라졌다 (issue1949 3×1 틀 안 중첩표 13개 → 표 0개). 병합 칸이 있는 표도 수식과 무관하게 HTML — GFM 은 병합을
   // 빈 칸으로 펴 열이 밀린다(대기환경보전법 별표 17열 부과계수 표·결재 대장). HTML 칸 안의 $...$ 를 수식으로 그리지 않는
   // 렌더러가 있어도 LaTeX 원문은 남는다
-  if (hasStructuredCellContent(table)) return tableToHtml(table)
-  if (table.renderAsTable) return tableToHtml(table)
-  if (hasMergedCells(table)) return tableToHtml(table)
+  if (hasStructuredCellContent(table) || table.renderAsTable || hasMergedCells(table)) return tableToHtml(table, options)
+  if (!gfm && options?.htmlTables && cells.some(row => row.some(cell => cell.href || isLiteralCell(table, cell)))) return tableToHtml(table, options)
 
   // 1열·1칸 표는 문단 줄로 풀리니 줄을 다 이은 뒤 문단과 같은 블록 표지 이스케이프를 건다(setext 밑줄은 윗줄을 봐야 안다). 종전엔 빠져
   // "비고" 아래 "-"(해당 없음) 칸이 사라지고 "비고" 가 제목이 됐다. 패치의 재현(roundtrip replicateColumnTable·oneCellLines)도 같다
   // 칸 문단·그림은 폭을 접어 1열이 되어도 원래 블록 순서와 표시 글을 유지한다.
-  if (numCols === 1 && cells.some(row => row[0] && hasInlineCellBlocks(row[0]))) {
-    return escapeBlockStart(cells.map(row => cellToMarkdown(row[0], "\n")).filter(Boolean).join("\n"))
+  if (numCols === 1 && cells.some(row => row[0] && (row[0].href || isLiteralCell(table, row[0]) || hasInlineCellBlocks(row[0])))) {
+    return escapeBlockStart(cells.map(row => cellToMarkdown(row[0], "\n", options, isLiteralCell(table, row[0]))).filter(Boolean).join("\n"))
   }
 
   // 1행 1열 → 구조화된 텍스트 (빈 셀이면 스킵)
@@ -639,7 +693,7 @@ function tableToMarkdown(table: IRTable, gfm = false): string {
       .join("\n"))
   }
 
-  return pipeTable(table, cell => cellToMarkdown(cell, "<br>"))
+  return pipeTable(table, cell => cellToMarkdown(cell, "<br>", options, isLiteralCell(table, cell)))
 }
 
 /** 파이프 표 — 병합 칸은 시작 칸에만 값, 덮인 칸은 빈 칸. rowSpanFill 을 주면 세로 병합의 덮인 행(시작 열)에

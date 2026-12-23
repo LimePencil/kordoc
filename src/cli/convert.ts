@@ -15,6 +15,7 @@ import { toHtmlTables } from "../html-tables.js"
 import { htmlCellLinks } from "../html-cell-links.js"
 import { chartBatch, ChartLayoutBatch, type ChartBatchOptions } from "../render/chart-batch.js"
 import { createOutputGuard } from "./output-path.js"
+import { writeParseWarnings } from "./parse-warnings.js"
 
 export const ocrModes = new Map<string, boolean | "force" | undefined>([
   ["auto", undefined],
@@ -115,7 +116,7 @@ async function convertSequentially(
       if (format === "hwpx") { const zip = await detectZipFormat(arrayBuffer); if (zip !== "unknown") format = zip }
       else if (format === "hwp") {
         const ole = inspectOle2Format(arrayBuffer)
-        if (ole === "hwp" || ole === "xls" || ole === "ppt") format = ole
+        if (ole === "hwp" || ole === "xls" || ole === "cell" || ole === "ppt") format = ole
         else shown = UNSUPPORTED_OLE2_LABEL[ole]
       }
       detectedFormat = format
@@ -126,7 +127,8 @@ async function convertSequentially(
 
       const parseOptions: ParseOptions & ChartBatchOptions = { filePath: absPath }
       if (batch) parseOptions[chartBatch] = batch
-      if (opts.pages) parseOptions.pages = opts.pages as string
+      // Cell8은 명시한 빈 범위와 옵션 생략을 구별한다. 생략하면 숨긴 시트까지 모두 읽는다.
+      if (opts.pages || (opts.pages === "" && format === "cell")) parseOptions.pages = opts.pages as string
       if (opts.headerFooter === false) parseOptions.removeHeaderFooter = false
       if (opts.tables === false) parseOptions.tables = false
       if (opts.formulaOcr) parseOptions.formulaOcr = true
@@ -232,11 +234,12 @@ async function convertSequentially(
           ? (await import("../image/transcode.js")).createImageInliner(result.images)
           : linkImages
         const splitByPage = result.images?.some(image => image.filename.startsWith("image_chart_"))
-        const chunks = blocksToChunks(result.blocks, { tableFormat: parseOptions.tableFormat, splitByPage }).map(c => {
+        const literal = result.fileType === "cell"
+        const chunks = blocksToChunks(result.blocks, { ...parseOptions, splitByPage }).map(c => {
           let text = c.text
-          if (opts.plain) text = toPlainMarkdown(text)
-          if (opts.htmlTables) text = toHtmlTables(text)
-          if (opts.htmlCellLinks) text = htmlCellLinks(text)
+          if (opts.plain) text = toPlainMarkdown(text, literal)
+          if (opts.htmlTables) text = toHtmlTables(text, literal)
+          if (opts.htmlCellLinks && !(literal && opts.plain)) text = htmlCellLinks(text, literal)
           return { ...c, text: formatChunkImages(text) }
         })
         output = JSON.stringify(chunks, null, 2)
@@ -248,15 +251,11 @@ async function convertSequentially(
       if (showProgress) process.stderr.write(` OK\n`)
       if (refsNote) writeDiagnostic(refsNote)
       // 마크다운 출력에는 경고를 실을 자리가 없어 stderr 에 한 줄씩(JSON 은 warnings 로 실린다). 쪽 범위 불일치·잘린 표가 조용한 성공이었다
-      const warnings = opts.format === "json" || opts.format === "chunks"
+      const warnings = opts.format === "json" || (opts.format === "chunks" && result.fileType !== "cell")
         ? opts.chartImages && result.warnings?.filter(w => w.code === "SKIPPED_IMAGE")
         : result.warnings
       if (!opts.silent && warnings?.length) {
-        const SHOWN = 20
-        for (const w of warnings.slice(0, SHOWN)) {
-          writeDiagnostic(`[kordoc] ⚠️ ${fileName}${w.page ? ` ${w.page}쪽` : ""}: ${w.message.replace(/\s+/g, " ")} (${w.code})\n`)
-        }
-        if (warnings.length > SHOWN) writeDiagnostic(`[kordoc] ⚠️ ${fileName}: 경고 ${warnings.length - SHOWN}건 더 (--format json 의 warnings 에 전부)\n`)
+        writeParseWarnings(fileName, warnings, "[kordoc]", writeDiagnostic)
       }
 
       // 이미지 저장 (--out-dir 또는 --output 시) — 실제 인라인된 경우(HWP5)에만 미저장, 그 외엔 저장 유지

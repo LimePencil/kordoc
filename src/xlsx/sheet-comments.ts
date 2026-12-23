@@ -3,6 +3,7 @@
  * `memos` 옵션의 끝 "메모" 절을 같이 쓴다. 붙은 글은 그 칸 글(없으면 칸 주소), 문단도 칸 글.
  */
 import type JSZip from "jszip"
+import { a1ToZeroBasedCell } from "./sheet-blocks.js"
 import { DOMParser } from "../xml/dom.js"
 import { localName } from "../shared/xml.js"
 import { readZipEntry } from "../hwpx/parser-shared.js"
@@ -10,15 +11,6 @@ import { stripDtd } from "../utils.js"
 import { firstRead, readRels, resolvePart, type SheetPartReads } from "./sheet-charts.js"
 import { decodeXstring } from "./xstring.js"
 import type { MemoNote } from "../types.js"
-
-/** "B12" → [행, 열] (0부터) */
-function cellRef(ref: string): [number, number] | null {
-  const m = /^([A-Z]{1,3})(\d+)$/.exec(ref.toUpperCase())
-  if (!m) return null
-  let col = 0
-  for (const ch of m[1]) col = col * 26 + (ch.charCodeAt(0) - 64)
-  return [Number(m[2]) - 1, col - 1]
-}
 
 const textOf = (el: Element): string => {
   // 메모 글 = 모든 t 이음(r 마다 서식만 다른 조각). rPh(읽기 표기)는 뺀다
@@ -50,7 +42,8 @@ export async function sheetComments(zip: JSZip, sheetPath: string, rows: Map<num
       const body = [...c.childNodes].find(n => n.nodeType === 1 && localName(n as Element) === "text") as Element | undefined
       const text = body ? textOf(body) : ""
       if (!text) continue
-      const at = cellRef(ref)
+      const address = ref.toUpperCase()
+      const at = /^[A-Z]{1,3}\d+$/.test(address) ? a1ToZeroBasedCell(address) : null
       const cell = at ? (rows.get(at[0])?.[at[1]] ?? "").trim() : ""
       const author = authors[Number(c.getAttribute("authorId") ?? -1)]
       // 엑셀 옛 메모는 글 첫 줄에 작성자 이름("작성자:")을 굵게 넣는다 — 작성자는 따로 있으니 뗀다

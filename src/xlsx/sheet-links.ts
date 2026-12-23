@@ -4,16 +4,9 @@
  * HYPERLINK("주소", 글) 수식 칸도 같은 꼴로: 주소는 <hyperlinks> 가 아니라 수식에만 있어 종전엔 글만 남고 주소가 빠졌다
  */
 import type JSZip from "jszip"
+import { a1ToZeroBasedCell } from "./sheet-blocks.js"
 import { readRels } from "./sheet-charts.js"
 import { escapeLinkLabel, sanitizeHref } from "../utils.js"
-
-const cellAt = (ref: string): [number, number] | null => {
-  const m = /^([A-Z]{1,3})(\d+)/.exec(ref.toUpperCase())
-  if (!m) return null
-  let col = 0
-  for (const ch of m[1]) col = col * 26 + (ch.charCodeAt(0) - 64)
-  return [Number(m[2]) - 1, col - 1]
-}
 
 /** 수식 글의 at 자리에서 시작하는 문자열 상수("…", 안의 큰따옴표는 "" 로)를 읽는다. 문자열이 아니거나 닫히지 않으면 null */
 function stringLiteral(f: string, at: number): { text: string; end: number } | null {
@@ -60,7 +53,8 @@ export async function applySheetLinks(
     const ref = /\bref="([^"]+)"/.exec(m[1])?.[1]
     const rid = /\br:id="([^"]+)"/.exec(m[1])?.[1] ?? /\b\w+:id="([^"]+)"/.exec(m[1])?.[1]
     const target = rid ? rels.get(rid)?.target : undefined
-    const at = ref ? cellAt(ref) : null
+    const first = ref && /^[A-Z]{1,3}\d+/.exec(ref.toUpperCase())?.[0]
+    const at = first ? a1ToZeroBasedCell(first) : null
     // r:id 와 함께 든 location 은 그 대상 문서 안 위치다(ECMA-376 §18.3.1.47). location 만 있는 링크는 이 문서 안이라 그대로 둔다
     const location = /\blocation="([^"]+)"/.exec(m[1])?.[1]
     if (target && at) found.push({ row: at[0], col: at[1], target: target.replace(/&amp;/g, "&"), ...(location ? { location: location.replace(/&amp;/g, "&") } : {}) })
