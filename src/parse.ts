@@ -639,6 +639,9 @@ export async function parseXls(buffer: ArrayBuffer, options?: ParseOptions): Pro
 export async function parseCell(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
   const optionError = rejectedOptions(options)
   if (optionError) return { success: false, fileType: "cell", error: optionError }
+  if (inspectOle2Format(buffer) !== "cell") {
+    return { success: false, fileType: "cell", error: "지원하지 않는 한셀 파일 형식입니다", code: "UNSUPPORTED_FORMAT" }
+  }
   const { plain: _plain, htmlTables: _htmlTables, htmlCellLinks: _htmlCellLinks, ...parserOptions } = options ?? {}
   return parseCellResult(buffer, parserOptions)
 }
