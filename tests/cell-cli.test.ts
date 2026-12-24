@@ -17,6 +17,24 @@ function run(file: string, ...args: string[]) {
   return result
 }
 
+test("Cell8 변환에서 -o로 지정한 다른 .cell 장부를 덮어쓰지 않는다", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kordoc-cell-output-"))
+  const input = fileURLToPath(new URL("./fixtures/cell/ledger-native.cell", import.meta.url))
+  const ledger = new URL("./fixtures/cell/partial-native.cell", import.meta.url)
+  try {
+    for (const ext of [".cell", ".CELL"]) {
+      const output = join(dir, "other" + ext)
+      copyFileSync(ledger, output)
+      const result = spawnSync(process.execPath, ["--import", "tsx", cli, input, "-o", output], { encoding: "utf8", timeout: 60_000 })
+      assert.equal(result.status, 1, result.stderr)
+      assert.ok(result.stderr.includes(`-o 확장자(${ext})`))
+      assert.deepEqual(readFileSync(output), readFileSync(ledger))
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("Cell8 청크는 JSON 배열을 유지하고 부분 파싱 경고만 stderr에 보낸다", () => {
   const args = ["cell/partial-native.cell", "--format", "chunks"] as const
   const chunks = run(...args)

@@ -233,6 +233,29 @@ test("Cell8 HTML auto-links bare URLs without rewriting adjacent literal link sy
   }
 })
 
+test("Cell8 bare URLs keep query parameters and display text when rendered as HTML", async () => {
+  const url = "https://example.org/search?q=tax&year=2025&item[sort]=abc&item[0][abc]=42"
+  const literal = "[판매](https://shop.example/1?a=1&b=2) ![사진](A.jpg) &amp; &#91; A\\|B"
+  const input = syntheticCell8([savedLabel(0, 0, url), savedLabel(0, 1, literal)])
+  const { escapeHtml } = new MarkdownIt().utils
+  const modes: ParseOptions[] = [{}, { tableFormat: "gfm" }, { plain: true }, { htmlTables: true, htmlCellLinks: true }]
+  for (const options of modes) {
+    const result = await parse(input, options)
+    if (!result.success) assert.fail(result.error)
+    for (const markdown of [result.markdown, result.pages?.[0].markdown ?? ""]) {
+      const html = renderHtml(markdown)
+      const links = [...html.matchAll(/<a href="([^"]+)">(.*?)<\/a>/g)]
+      assert.equal(links.length, 1)
+      const target = new URL(links[0][1].replaceAll("&amp;", "&"))
+      assert.equal(target.searchParams.get("year"), "2025")
+      assert.equal(target.searchParams.get("item[sort]"), "abc", markdown)
+      assert.equal(target.searchParams.get("item[0][abc]"), "42", markdown)
+      assert.equal(links[0][2], escapeHtml(url))
+      assert.ok(html.includes(escapeHtml(literal)), html)
+    }
+  }
+})
+
 test("Cell8 single-column and sparse values keep signs and separators as text", async () => {
   const labels = ["사과", "-----", "1. 항목", "> 30%", "+ 입금", "- 환불", "계정", "===", "줄바꿈\n- 환불"]
   const renderer = new MarkdownIt({ html: true })
@@ -624,6 +647,22 @@ test("Cell8 applies the shared grid budget after dropping empty rows and columns
   assert.equal(table?.cells[349][0].text, "350")
 })
 
+test("Cell8 keeps the last saved row when the full grid exceeds the table budget", async () => {
+  const { MAX_TABLE_CELLS, SPARSE_GRID_RATIO } = await import("../src/table/builder.js")
+  const rowCap = Math.floor(MAX_TABLE_CELLS / SPARSE_GRID_RATIO)
+  const records = Array.from({ length: rowCap }, (_, row) => savedLabel(row, row % SPARSE_GRID_RATIO, "x"))
+  const lastRow = rowCap + 10
+  records.push(savedLabel(lastRow, 1, "TOTAL"))
+  const result = await parse(syntheticCell8(records))
+  if (!result.success) assert.fail(result.error)
+  const values = result.blocks.filter(b => b.type === "paragraph")
+  assert.equal(values.length, rowCap + 1)
+  assert.equal(values.at(-1)?.text, "TOTAL")
+  assert.deepEqual(values.at(-1)?.sourceCell, { row: lastRow, col: 1 })
+  assert.match(result.markdown, /TOTAL/)
+  assert.ok(result.warnings?.some(w => w.code === "TRUNCATED_TABLE" && w.page === 1))
+})
+
 test("Cell8 sparse sheet paragraphs preserve unlinked labels and source coordinates", async () => {
   const input = syntheticCell8([savedLabel(4, 99, "[별표 1] Terms"), savedLabel(6, 99, "(제1조 관련)")])
   const result = await parse(input, { keepTrailingEmptyCols: true })
@@ -704,13 +743,65 @@ test("Cell8 numeric page zero behaves like an out-of-range page without returnin
   }
 })
 
-test("Cell8 range hyperlinks cover populated cells even with a blank upper-left cell", async () => {
+async function ledgerLinkPayload(): Promise<Buffer> {
   const ledger = CFB.read(await readFile(fixture("ledger")), { type: "buffer" })
   const stream = Buffer.from(CFB.find(ledger, "Workbook").content)
-  // B14 링크의 대상은 그대로 두고 적용 범위만 A1:B3으로 바꾼다.
   const start = stream.indexOf(Buffer.from("b80194000d0000000d00000001000100", "hex"))
   assert.ok(start >= 0)
-  const payload = Buffer.from(stream.subarray(start + 4, start + 4 + 148))
+  return Buffer.from(stream.subarray(start + 4, start + 4 + 148))
+}
+
+test("Cell8 uses a single hyperlink's display only when its cell has no value", async () => {
+  const link = cellRecord(0x01b8, await ledgerLinkPayload())
+  for (const label of [undefined, "", "제목"]) {
+    const input = syntheticCell8(label === undefined ? [link] : [savedLabel(13, 1, label), link])
+    const result = await parse(input)
+    if (!result.success) assert.fail(result.error)
+    const table = result.blocks.find(b => b.table)?.table
+    const shown = label || "Example link"
+    assert.equal(table?.cells[0][0].text, shown)
+    assert.equal(table?.cells[0][0].href, "https://example.invalid/untack")
+    assert.deepEqual(table?.sourceRows, [13])
+    assert.deepEqual(table?.sourceCols, [1])
+    assert.ok(result.markdown.includes(`[${shown}](https://example.invalid/untack)`))
+  }
+})
+
+test("Cell8 keeps a link-only column and its memo beyond the last saved value", async () => {
+  const payload = await ledgerLinkPayload()
+  const label = " <u>$2</u>  "
+  const start = payload.indexOf(Buffer.from("Example link", "utf16le"))
+  assert.ok(start >= 0)
+  payload.write(label, start, "utf16le")
+  const input = syntheticCell8([savedLabel(0, 0, "제목"), cellRecord(0x01b8, payload), ...savedComment(13, 1)])
+  const result = await parse(input, { keepTrailingEmptyCols: true, memos: true })
+  if (!result.success) assert.fail(result.error)
+  const table = result.blocks.find(b => b.table)?.table
+  assert.deepEqual(table?.sourceCols, [0, 1])
+  assert.equal(table?.cells[1][1].href, "https://example.invalid/untack")
+  assert.equal(result.memos?.[0].anchor, label.trim())
+  assert.equal(result.memos?.[0].paragraph, label.trim())
+  assert.deepEqual(result.memos?.[0].sourceCell, { sheetNumber: 1, address: "B14" })
+})
+
+test("Cell8 merged cells prefer saved text over a link display and retain the head link", async () => {
+  const link = cellRecord(0x01b8, await ledgerLinkPayload())
+  const merge = cellRecord(0x00e5, Buffer.from("01000d0000000d00000001000400", "hex")) // B14:E14
+  for (const saved of [[savedLabel(13, 2, "SAVED_TOTAL")], []]) {
+    const result = await parse(syntheticCell8([...saved, link, merge]))
+    if (!result.success) assert.fail(result.error)
+    const table = result.blocks.find(b => b.table)?.table
+    const shown = saved.length ? "SAVED_TOTAL" : "Example link"
+    assert.equal(table?.cells[0][0].text, shown)
+    assert.equal(table?.cells[0][0].href, "https://example.invalid/untack")
+    assert.deepEqual(table?.sourceCols, [1])
+    assert.ok(result.markdown.includes(`[${shown}](https://example.invalid/untack)`), result.markdown)
+  }
+})
+
+test("Cell8 range hyperlinks cover populated cells even with a blank upper-left cell", async () => {
+  // B14 링크의 대상은 그대로 두고 적용 범위만 A1:B3으로 바꾼다.
+  const payload = await ledgerLinkPayload()
   payload.writeUInt32LE(0, 0)
   payload.writeUInt32LE(2, 4)
   payload.writeUInt16LE(0, 8)
@@ -780,6 +871,8 @@ test("Cell8 memo anchors use saved text and point to the exact sparse cell on ea
     for (const [i, memo] of result.memos!.entries()) {
       assert.equal(memo.text, "확인")
       assert.equal(memo.author, "김")
+      assert.deepEqual(memo.sourceCell, { sheetNumber: i ? 3 : 1, address: "GR5" })
+      assert.ok(result.markdown.includes(`시트 ${i ? 3 : 1} GR5`))
       const block = result.blocks[memo.blockIndex ?? -1]
       assert.equal(block?.pageNumber, i ? 3 : 1)
       if (keepTrailingEmptyCols) assert.deepEqual(block.sourceCell, { row: 4, col: 199 })
@@ -788,6 +881,21 @@ test("Cell8 memo anchors use saved text and point to the exact sparse cell on ea
       assert.equal(memo.paragraph, value)
     }
   }
+})
+
+test("Cell8 memo locations distinguish blank cells on selected sheets without a table", async () => {
+  const input = syntheticCell8(savedComment(3, 2), ["A", "B", "C"])
+  const result = await parse(input, { pages: "1,3", memos: true })
+  if (!result.success) assert.fail(result.error)
+  assert.deepEqual(result.memos?.map(m => m.sourceCell), [
+    { sheetNumber: 1, address: "C4" }, { sheetNumber: 3, address: "C4" },
+  ])
+  for (const memo of result.memos!) {
+    assert.equal(memo.anchor, "C4")
+    assert.equal(memo.paragraph, "")
+    assert.equal(memo.blockIndex, undefined)
+  }
+  assert.match(result.markdown, /시트 1 C4.*확인[\s\S]*시트 3 C4.*확인/)
 })
 
 test("Cell8 memo context respects the shared length limit without truncating the cell", async () => {
