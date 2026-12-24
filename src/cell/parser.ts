@@ -86,7 +86,9 @@ function cellLinks(sheet: Cell8Sheet, rows: Map<number, string[]>, budget: { vis
   return links
 }
 
-function cellMemos(sheet: Cell8Sheet, blocks: IRBlock[], firstBlock: number, budget: MemoBudget): MemoNote[] {
+function cellMemos(
+  sheet: Cell8Sheet, linkLabels: Map<number, string[]>, blocks: IRBlock[], firstBlock: number, budget: MemoBudget,
+): MemoNote[] {
   if (!sheet.comments.length) return []
   const tableIndex = blocks.findIndex(block => block.type === "table")
   const table = blocks[tableIndex]?.table
@@ -98,7 +100,7 @@ function cellMemos(sheet: Cell8Sheet, blocks: IRBlock[], firstBlock: number, bud
   for (const comment of sheet.comments) {
     const [row, col] = a1ToZeroBasedCell(comment.address)
     targets.set(key(row, col), {
-      paragraph: "",
+      paragraph: linkLabels.get(row)?.[col] ?? "",
       ...(sourceRows.has(row) && sourceCols.has(col) ? { blockIndex: firstBlock + tableIndex } : {}),
     })
   }
@@ -123,6 +125,7 @@ function cellMemos(sheet: Cell8Sheet, blocks: IRBlock[], firstBlock: number, bud
     const clipped = claimMemo({ text, anchor: paragraph || comment.address, paragraph, offset: 0 }, budget)
     if (clipped) memos.push({
       text, ...clipped,
+      sourceCell: { sheetNumber: sheet.order + 1, address: comment.address },
       ...(author ? { author } : {}),
       ...(blockIndex !== undefined ? { blockIndex } : {}),
     })
@@ -195,7 +198,7 @@ export async function parseCellDocument(buffer: ArrayBuffer, options?: ParseOpti
   }
 
   // Charts and worksheet tables share the workbook's total cell budget.
-  const budget = { left: MAX_SHEET_TEXT, cells: newTableCellBudget() }
+  const budget = { left: MAX_SHEET_TEXT, cells: newTableCellBudget(), rowOverflow: "paragraphs" as const }
   const notes = memoBudget()
   const linkBudget = { visits: MAX_TABLE_CELLS, text: MAX_SHEET_TEXT }
 
@@ -216,15 +219,28 @@ export async function parseCellDocument(buffer: ArrayBuffer, options?: ParseOpti
 
     const rows = new Map<number, string[]>()
     let maxCol = -1
-    // Untack supplies the saved display, including the result stored in a formula cache.
-    for (const [sourceRow, sourceCol, display] of sheet.cells) {
-      if (!display) continue
-      const row = sourceRow - 1
-      const col = sourceCol - 1
+    function put(row: number, col: number, display: string) {
       let cells = rows.get(row)
       if (!cells) rows.set(row, cells = [])
       cells[col] = literalText(display)
       maxCol = Math.max(maxCol, col)
+    }
+    // Untack supplies the saved display, including the result stored in a formula cache.
+    for (const [row, col, display] of sheet.cells) {
+      if (display) put(row - 1, col - 1, display)
+    }
+    // 단일 셀의 링크에만 표시 글이 저장되기도 한다.
+    const linkLabels = new Map<number, string[]>()
+    for (const link of sheet.hyperlinks) {
+      if (!link.display || link.range.includes(":")) continue
+      const [row, col] = a1ToZeroBasedCell(link.range)
+      if (rows.get(row)?.[col]) continue
+      put(row, col, link.display)
+      if (sheet.comments.length || sheet.merges.length) {
+        let labels = linkLabels.get(row)
+        if (!labels) linkLabels.set(row, labels = [])
+        labels[col] = link.display.trim()
+      }
     }
     const keepEmptyCols = options?.keepTrailingEmptyCols
     if (keepEmptyCols && sheet.observed_bounds) {
@@ -239,10 +255,10 @@ export async function parseCellDocument(buffer: ArrayBuffer, options?: ParseOpti
       return { r1, c1, r2, c2 }
     })
     const sheetBlocks = sheetToBlocks(literalText(sheet.name), rows, maxCol, merges, sheet.order, warnings, keepEmptyCols, budget, {
-      preserveWhitespace: true, links: cellLinks(sheet, rows, linkBudget),
+      preserveWhitespace: true, links: cellLinks(sheet, rows, linkBudget), linkLabels,
     })
     // A sparse sheet can produce one paragraph per populated cell, above the argument limit.
-    for (const memo of cellMemos(sheet, sheetBlocks, blocks.length, notes)) memos.push(memo)
+    for (const memo of cellMemos(sheet, linkLabels, sheetBlocks, blocks.length, notes)) memos.push(memo)
     for (const block of sheetBlocks) blocks.push(block)
     if (charts) appendCharts(sheet, blocks, budget.cells, warnings)
     for (const drawing of sheet.drawing_text) {

@@ -86,7 +86,7 @@ async function convertSequentially(
   // 종전엔 마크다운을 그 이름으로 쓰고 exit 0 이었다. 그 밖의 확장자는 글 파일 이름으로 보고 종전대로 쓴다
   const single = files.length === 1 && opts.output ? String(opts.output) : ""
   const toHwpx = /\.hwpx$/i.test(single) && opts.format !== "json" && opts.format !== "chunks"
-  const docExt = toHwpx ? undefined : /\.(?:hwpx?|hml|docx?|pdf|xlsx?|pptx?)$/i.exec(single)?.[0]
+  const docExt = toHwpx ? undefined : /\.(?:hwpx?|hml|docx?|pdf|xlsx?|cell|pptx?)$/i.exec(single)?.[0]
   for (let fi = 0; fi < files.length; fi++) {
     const filePath = files[fi]
     const absPath = resolve(filePath)

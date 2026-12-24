@@ -645,6 +645,8 @@ export interface MemoNote {
   offset: number
   /** 메모가 붙은 문단이 든 블록의 `blocks` 순번 (표 칸 안이면 그 표 블록) — 못 찾으면 없음 */
   blockIndex?: number
+  /** Cell8 메모가 붙은 원본 시트 번호(1부터)와 A1 형식의 셀 주소 */
+  sourceCell?: { sheetNumber: number; address: string }
   /** 작성자 */
   author?: string
   /** 만든 시각 (ISO 8601) */

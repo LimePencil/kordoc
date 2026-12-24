@@ -1,7 +1,7 @@
 /** IRBlock[] → Markdown 변환과 표 → GFM·HTML 표. builder.ts 에서 나눔 */
 
 import type { IRBlock, IRCell, IRSpan, IRTable } from "../types.js"
-import { sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
+import { BRACKET_QUERY_KEY, sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
 import { softWrappedText } from "./soft-wraps.js"
 import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizePua, sanitizeText, sanitizeBlockText } from "./md-escape.js"
 
@@ -540,11 +540,14 @@ function cellBlockToMarkdown(b: IRBlock, inCell: boolean): string {
     : escapeGfm(visibleBlockText(b) + noteSuffix(b), inCell))
 }
 
+// 자동 링크는 문자 참조의 #부터 URL 조각으로 읽는다. 쿼리 구분자 &와 item[sort]= 같은 키의 괄호는 그대로 둔다.
+const LITERAL_ESCAPE = new RegExp(String.raw`(${BRACKET_QUERY_KEY})|&(?=#?[a-z0-9]+;)|<(?=img\b)|\\(?!\$|<\/?(?:u|sup|sub)>)|[\[\]|]`, "gi")
+
 /** 시트명과 저장된 표시 글의 링크·그림·문자 참조 모양도 글자 그대로 보인다. */
 export function literalLabel(text: string, inCell: boolean): string {
   const entity = (ch: string) => "&#" + ch.charCodeAt(0) + ";"
   const entityEncodedLabel = text.replace(/\r\n?/g, "\n")
-    .replace(/&|<(?=img\b)|\\(?!\$|<\/?(?:u|sup|sub)>)|[\[\]|]/gi, entity)
+    .replace(LITERAL_ESCAPE, (token, key) => key ?? entity(token))
     .replace(/(&#93;\(\s*<?)([a-z0-9/])/gi, (_, prefix, first) => prefix + entity(first))
   return escapeGfm(entityEncodedLabel, inCell).replaceAll("\\&", "&").replace(/^[^\S\n]|[^\S\n]$/gm, entity)
 }

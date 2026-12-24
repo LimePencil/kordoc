@@ -173,8 +173,11 @@ export function memosMarkdown(memos: MemoNote[], render = (text: string) => esca
   const one = (s: string): string => render(s.replace(/\s*\n\s*/g, " / "))
   const lines = memos.map((m, i) => {
     const when = m.createdAt?.replace("T", " ").replace(/(:\d\d)?Z?$/, "")
-    const who = [m.author, when].filter(Boolean).join(", ")
-    return `${i + 1}. ${who ? `(${one(who)}) ` : ""}「${one(m.anchor)}」 — ${one(m.text)}`
+    const cell = m.sourceCell
+    const location = cell && `시트 ${cell.sheetNumber} ${cell.address}`
+    const details = [m.author, when, location].filter(Boolean).join(", ")
+    const anchor = cell && !m.paragraph ? "" : `「${one(m.anchor)}」 `
+    return `${i + 1}. ${details ? `(${one(details)}) ` : ""}${anchor}— ${one(m.text)}`
   })
   return `\n\n---\n\n**메모**\n\n${lines.join("\n")}\n`
 }
