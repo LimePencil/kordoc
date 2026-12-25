@@ -790,6 +790,52 @@ test("Cell8 merged cells prefer saved text over a link display and retain the he
   }
 })
 
+test("Cell8 uses a range link display once only for an exact merge without a saved value", async () => {
+  const payload = await ledgerLinkPayload()
+  payload.writeUInt16LE(4, 10) // B14:E14
+  const link = cellRecord(0x01b8, payload)
+  for (const column of [undefined, 1, 2]) {
+    const saved = column === undefined ? [] : [savedLabel(13, column, "합계")]
+    const result = await parse(syntheticCell8([...saved, mergeB14E14, link]), { keepTrailingEmptyCols: true })
+    if (!result.success) assert.fail(result.error)
+    const table = result.blocks.find(b => b.table)?.table
+    const shown = column === undefined ? "Example link" : "합계"
+    assert.deepEqual(table?.sourceRows, [13])
+    assert.equal(table?.cells[0][1].colSpan, 4)
+    assert.equal(table?.cells[0][1].text, shown)
+    assert.equal(table?.cells[0][1].href, "https://example.invalid/untack")
+    assert.equal(result.markdown.split(`[${shown}](https://example.invalid/untack)`).length, 2)
+    if (column !== undefined) assert.doesNotMatch(result.markdown, /Example link/)
+  }
+  payload.writeUInt16LE(5, 10) // B14:F14
+  const wider = await parse(syntheticCell8([mergeB14E14, cellRecord(0x01b8, payload)]))
+  if (!wider.success) assert.fail(wider.error)
+  assert.ok(!wider.blocks.some(b => b.table))
+})
+
+test("Cell8 location-only hyperlinks remain local in IR, Markdown and HTML", async () => {
+  const payload = (await ledgerLinkPayload()).subarray(0, 66) // 주소 개체 없이 표시 글과 위치만
+  payload.writeUInt32LE(0x1c, 32)
+  const modes: ParseOptions[] = [{}, { tableFormat: "gfm" }, { htmlTables: true, htmlCellLinks: true }]
+  for (const location of ["Ledger!B4", "#Ledger!B4", "Plan (A)!B4"]) {
+    const length = Buffer.alloc(4)
+    length.writeUInt32LE(location.length + 1)
+    const link = cellRecord(0x01b8, Buffer.concat([payload, length, Buffer.from(location + "\0", "utf16le")]))
+    const input = syntheticCell8([savedLabel(13, 0, "1"), savedLabel(13, 1, "참조"), link])
+    const href = location.startsWith("Plan") ? "#Plan%20%28A%29!B4" : "#Ledger!B4"
+    for (const mode of modes) for (const plain of [false, true]) {
+      const result = await parse(input, { ...mode, plain })
+      if (!result.success) assert.fail(result.error)
+      assert.equal(result.blocks.find(b => b.table)?.table?.cells[0][1].href, href)
+      for (const md of [result.markdown, result.pages?.[0].markdown ?? ""]) {
+        assert.ok(md.includes("참조"), md)
+        if (plain) assert.ok(!md.includes(href), md)
+        else assert.ok(renderHtml(md).includes(`<a href="${href}">참조</a>`), md)
+      }
+    }
+  }
+})
+
 test("Cell8 external links preserve a separate location in IR and rendered links", async () => {
   for (const location of ["section3", "#Budget!B14"]) {
     const payload = await ledgerLinkPayload()

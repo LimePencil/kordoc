@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
-import { parse } from "../src/index.js"
+import { parse, parseXls } from "../src/index.js"
+import { toArrayBuffer } from "../src/utils.js"
 import { registerParseTools } from "../src/mcp/tools-parse.js"
 import { SUPPORTED_EXTENSIONS } from "../src/watch.js"
 import { label, makeXls, mergeCells } from "./review51-xls.js"
@@ -98,9 +99,42 @@ test("watch는 .nxl을 받아들이고 CLI는 기존 .NXL 파일에 마크다운
   assert.deepEqual(await readFile(output), workbook)
 })
 
+const nexcel = fileURLToPath(new URL("./fixtures/cell/mixed-nexcel.nxl", import.meta.url))
+
+test("넥셀 BIFF8은 떨어진 시트를 고르면 사이에 빈 쪽을 넣지 않는다", async () => {
+  const bytes = await readFile(nexcel)
+  const all = await parse(bytes)
+  if (!all.success) assert.fail(all.error)
+  assert.ok(all.pages)
+  assert.deepEqual(all.pages.map(page => page.pageNumber), [1, 2, 3, 4])
+
+  const selected = await parse(nexcel, { pages: "1,4" })
+  if (!selected.success) assert.fail(selected.error)
+  assert.equal(selected.pageCount, 4)
+  assert.deepEqual(selected.pages, [all.pages[0], all.pages[3]])
+  assert.deepEqual(await parse(bytes, { pages: "1,4" }), selected)
+})
+
+for (const pages of ["", 0]) {
+  test(`넥셀 BIFF8은 pages: ${JSON.stringify(pages)}를 지정하면 시트를 읽지 않고 경고한다`, async () => {
+    const bytes = await readFile(nexcel)
+    const result = await parse(nexcel, { pages })
+    if (!result.success) assert.fail(result.error)
+    assert.equal(result.pageCount, 4)
+    assert.deepEqual(result.blocks, [])
+    assert.equal(result.markdown, "")
+    assert.ok(result.warnings?.some(w => w.code === "PARTIAL_PARSE" && w.message.includes("겹치지 않습니다")))
+    assert.deepEqual(await parse(bytes, { pages }), result)
+    const direct = await parseXls(toArrayBuffer(bytes), { pages })
+    if (!direct.success) assert.fail(direct.error)
+    assert.equal(direct.pageCount, 4)
+    assert.deepEqual(direct.blocks, [])
+    assert.equal(direct.markdown, "")
+  })
+}
+
 test("넥셀 BIFF8은 빈 열을 줄여도 원래 시트 번호와 병합 범위를 보존한다", async () => {
-  const path = fileURLToPath(new URL("./fixtures/cell/mixed-nexcel.nxl", import.meta.url))
-  const result = await parse(path, { pages: "4" })
+  const result = await parse(nexcel, { pages: "4" })
   if (!result.success) assert.fail(result.error)
   assert.equal(result.fileType, "xls")
   assert.equal(result.pageCount, 4)

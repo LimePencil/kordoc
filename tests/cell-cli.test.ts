@@ -90,8 +90,21 @@ test("Cell8의 빈 --pages는 숨긴 시트를 포함한 전체 데이터를 반
   assert.ok(json.warnings.some((w: { message: string }) => w.message.includes("겹치지 않습니다")))
 })
 
+test("XLS·NXL 병렬 변환에서도 빈 --pages는 빈 결과와 경고를 낸다", t => {
+  const out = mkdtempSync(join(tmpdir(), "kordoc-nxl-batch-"))
+  t.after(() => rmSync(out, { recursive: true, force: true }))
+  const xls = fileURLToPath(new URL("./fixtures/xls/budget.xls", import.meta.url))
+  run("cell/mixed-nexcel.nxl", xls, "--jobs", "2", "--format", "json", "-d", out, "--pages", "")
+  for (const name of ["budget", "mixed-nexcel"]) {
+    const json = JSON.parse(readFileSync(join(out, name + ".json"), "utf8"))
+    assert.equal(json.markdown, "")
+    assert.deepEqual(json.blocks, [])
+    assert.ok(json.warnings.some((w: { message: string }) => w.message.includes("겹치지 않습니다")))
+  }
+})
+
 test("Cell8 감시 변환에서 빈 마크다운이 나온 이유를 기록한다", () => checkWatchedSelection("3"))
-test("감시 변환의 빈 --pages는 Cell8에만 빈 선택으로 적용한다", () => checkWatchedSelection(""))
+test("감시 변환의 빈 --pages는 Cell8·XLS·NXL 모두 빈 선택으로 적용한다", () => checkWatchedSelection(""))
 test("Cell8 감시 변환에서 빈 청크의 이유는 --silent 없이만 기록한다", async () => {
   await checkWatchedSelection("3", "chunks")
   await checkWatchedSelection("3", "chunks", true)
@@ -123,8 +136,10 @@ async function checkWatchedSelection(pages: string, format: "markdown" | "chunks
     copyFileSync(cellFixture("ledger"), join(input, "ledger.cell"))
     if (pages === "") {
       copyFileSync(new URL("./fixtures/xls/budget.xls", import.meta.url), join(input, "budget.xls"))
-      await wait(() => logs.includes("완료: budget.xls"))
-      assert.match(readFileSync(join(output, "budget.md"), "utf8"), /12500000000/)
+      copyFileSync(new URL("./fixtures/cell/mixed-nexcel.nxl", import.meta.url), join(input, "mixed.nxl"))
+      await wait(() => logs.includes("완료: budget.xls") && logs.includes("완료: mixed.nxl"))
+      assert.equal(readFileSync(join(output, "budget.md"), "utf8"), "")
+      assert.equal(readFileSync(join(output, "mixed.md"), "utf8"), "")
     }
     const path = join(output, format === "markdown" ? "ledger.md" : format === "chunks" ? "ledger.chunks.json" : "ledger.json")
     await wait(() => silent ? existsSync(path) : logs.includes("완료: ledger.cell"))
