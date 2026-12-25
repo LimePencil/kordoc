@@ -9,6 +9,7 @@ import { detectFormat, detectZipFormat, inspectOle2Format, UNSUPPORTED_OLE2_LABE
 import type { ParseOptions } from "../types.js"
 import type { OcrEngineOptions } from "../ocr/options.js"
 import { toArrayBuffer, classifyError, KordocError } from "../utils.js"
+import { forPlainMarkdown } from "../table/builder.js"
 import { toPlainMarkdown } from "../plain-markdown.js"
 import { toHtmlTables } from "../html-tables.js"
 import { htmlCellLinks } from "../html-cell-links.js"
@@ -232,7 +233,7 @@ async function convertSequentially(
           : linkImages
         const splitByPage = result.images?.some(image => image.filename.startsWith("image_chart_"))
         const literal = result.fileType === "cell"
-        const chunks = blocksToChunks(result.blocks, { ...parseOptions, splitByPage }).map(c => {
+        const chunks = blocksToChunks(result.blocks, forPlainMarkdown({ ...parseOptions, splitByPage })).map(c => {
           let text = c.text
           if (opts.plain) text = toPlainMarkdown(text, literal)
           if (opts.htmlTables) text = toHtmlTables(text, literal)

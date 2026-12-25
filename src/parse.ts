@@ -22,7 +22,7 @@ import { parsePptxDocument } from "./pptx/parser.js"
 import { parseHwpmlDocument } from "./hwpml/parser.js"
 import type { ParseResult, ParseSuccess, ParseOptions, IRBlock, OcrPageLines, ParseWarning, ExtractedImage, InternalParseResult, DocumentMetadata } from "./types.js"
 import { classifyError, KordocError, sanitizeError, toArrayBuffer } from "./utils.js"
-import { blocksToMarkdown } from "./table/builder.js"
+import { forPlainMarkdown, blocksToMarkdown } from "./table/builder.js"
 import { readImageQrCodes } from "./qr.js"
 import { ocrEmbeddedImages } from "./ocr/embedded-image-ocr.js"
 import { validateOcrOptions } from "./ocr/options.js"
@@ -294,7 +294,7 @@ async function withImageFormat(
 
 /** 블록에서 마크다운을 다시 만든다 — 그림 인라인은 `images` 를 넘길 때만 다시 건다 */
 function blocksMarkdown(blocks: IRBlock[], options: ParseOptions | undefined, images: ParseSuccess["images"], budget: PixelBudget): string {
-  const md = blocksToMarkdown(blocks, { tableFormat: options?.tableFormat, plain: options?.plain })
+  const md = blocksToMarkdown(blocks, forPlainMarkdown({ tableFormat: options?.tableFormat, plain: options?.plain }))
   if (!(options?.inlineImages && options.images !== false && images?.length)) return md
   try { return inlineImagesIntoMarkdown(md, images, { compress: true, budget }) } catch { return md /* 파서 경로와 같이 원본 참조로 둔다 */ }
 }
@@ -302,7 +302,8 @@ function blocksMarkdown(blocks: IRBlock[], options: ParseOptions | undefined, im
 /** 쪽별 마크다운(#68): HWP·HWPX 조판 쪽에서는 표를 행이 놓인 쪽마다 갈라 싣는다(#369). */
 function projectPages(blocks: IRBlock[], options: ParseOptions | undefined, hwpPageMode: DocumentMetadata["pageMode"]) {
   const paged = hwpPageMode === "layout" || hwpPageMode === "reflow" ? splitRowPagedTables(blocks) : blocks
-  return blocksToPages(paged, bs => blocksToMarkdown(bs, options))
+  const render = forPlainMarkdown(options ?? {})
+  return blocksToPages(paged, bs => blocksToMarkdown(bs, render))
 }
 
 async function withHwpImages(

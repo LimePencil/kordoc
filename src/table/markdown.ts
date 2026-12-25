@@ -5,6 +5,12 @@ import { BARE_URL, gfmUrlEnd, isGfmUrl, sanitizeHref, escapeHtml, escapeLinkLabe
 import { softWrappedText } from "./soft-wraps.js"
 import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizePua, sanitizeText, sanitizeBlockText } from "./md-escape.js"
 
+// 링크를 걷기 전에 서식 경계를 없애면 서로 다른 글 조각이 링크로 합쳐진다. toPlainMarkdown을 거칠 때만 경계를 남긴다.
+const plainSpanBoundaries = Symbol("plainSpanBoundaries")
+export function forPlainMarkdown<T extends MarkdownOptions>(options: T): T {
+  return options.plain ? { ...options, [plainSpanBoundaries]: true } : options
+}
+
 /**
  * 왕복 채널 run-span → 강조 마커 재방출. 마커는 텍스트에 밀착해야 유효하므로
  * span 가장자리 공백은 마커 밖으로 옮긴다. 코드 span 내부는 이스케이프 없이 원문.
@@ -22,7 +28,8 @@ function spansToMarkdown(spans: IRSpan[], options?: MarkdownOptions, inCell = fa
     let marker = s.code ? "`" : bold && s.italic ? "***" : bold ? "**" : s.italic ? "*" : ""
     if (s.strike && !s.code) marker = `~~${marker}` // 닫힘은 아래 close 에서 역순 조합 (~~**…**~~)
     const uWrap = !!s.underline && !s.code // 밑줄은 태그 쌍이라 역순 조합 불가 — 별도 최외곽 래핑
-    if (!marker && !uWrap) {
+    const strongWrap = s.bold && !s.code && options && plainSpanBoundaries in options
+    if (!marker && !uWrap && !strongWrap) {
       out += escapeGfm(text, inCell, label)
       continue
     }
@@ -42,6 +49,7 @@ function spansToMarkdown(spans: IRSpan[], options?: MarkdownOptions, inCell = fa
       open = "`".repeat(run + 1) + pad
       close = pad + "`".repeat(run + 1)
     }
+    if (strongWrap) { open = "<strong>" + open; close += "</strong>" }
     if (uWrap) { open = "<u>" + open; close = close + "</u>" } // <u>~~**…**~~</u>
     out += lead + open + (s.code ? core : escapeGfm(core, inCell, label)) + close + tail
   }
