@@ -104,3 +104,26 @@ it("uses HWPX run boundaries for plain URL masks, adjacent bold text and table c
     for (const line of expected) assert.ok(text.includes(line), text)
   }
 })
+
+it("keeps literal bracketed text next to a parenthesized URL in HWP and HWPX", async () => {
+  const { parse } = await import("../src/parse.js")
+  const { markdownToHwpx } = await import("../src/hwpx/generator.js")
+  const { packHwp5 } = await import("./review48-hwp5.js")
+  const { paraHeader, paraText, charShape, docCharShape, docParaShape } = await import("./fixtures/hwp5-records.js")
+  const parts = ["접수처 ", "[정부24]", "(https://www.gov.kr) 방문"]
+  const hwpx = await markdownToHwpx(`${parts[0]}**${parts[1]}**${parts[2]}`)
+  const hwp = packHwp5([[
+    paraHeader(0), paraText(1, parts), charShape(1, [[0, 0], [parts[0].length, 1], [parts[0].length + parts[1].length, 0]]),
+  ]], { compressed: true, docInfo: [docCharShape(), docCharShape({ bold: true }), docParaShape()] })
+  for (const bytes of [hwpx, hwp]) {
+    const result = await parse(bytes, { plain: true })
+    if (!result.success) assert.fail(result.error)
+    assert.equal(result.markdown, parts.join(""))
+  }
+})
+
+it("removes bold span tags after unlinking but preserves escaped literal tags", () => {
+  assert.equal(toPlainMarkdown("<strong>[목록]</strong>(https://example.org)"), "[목록](https://example.org)")
+  assert.equal(toPlainMarkdown("<strong>경로 C:\\\\</strong>"), "경로 C:\\\\")
+  assert.equal(toPlainMarkdown("\\<strong>글\\</strong>"), "\\<strong>글\\</strong>")
+})
