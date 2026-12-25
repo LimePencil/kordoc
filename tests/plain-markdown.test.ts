@@ -30,3 +30,11 @@ it("keeps masking stars inside bare spreadsheet URLs and strips surrounding bold
   }
   assert.equal(toPlainMarkdown(`**참조 ${url}** **끝**`), `참조 ${url} 끝`)
 })
+
+it("keeps URL masks at the end of a value and before punctuation", () => {
+  const url = "https://example.org/q?고객[번호]=123456******"
+  assert.equal(toPlainMarkdown(`| ${url} | 비고 |`), `| ${url} | 비고 |`)
+  assert.equal(toPlainMarkdown(`${url}. **끝**`), `${url}. 끝`)
+  assert.equal(toPlainMarkdown(`**참조 ${url}**. **끝**`), `참조 ${url}. 끝`)
+  assert.equal(toPlainMarkdown(`**참조 ${url}.**`), `참조 ${url}.`)
+})

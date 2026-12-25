@@ -10,10 +10,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import CFB from "cfb"
 import JSZip from "jszip"
 import MarkdownIt from "markdown-it"
-import { blocksToChunks, detectOle2Format, parse, parseCell, renderHtml, type ParseOptions } from "../src/index.js"
+import { blocksToChunks, detectOle2Format, markdownToHwpx, parse, parseCell, renderHtml, type ParseOptions } from "../src/index.js"
 import { MAX_SHEETS, workerReply } from "../src/cell/projection.js"
 import { registerParseTools } from "../src/mcp/tools-parse.js"
 import { toArrayBuffer } from "../src/utils.js"
+import { DOMParser } from "../src/xml/dom.js"
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/cell/${name}-native.cell`, import.meta.url))
 
@@ -856,6 +857,31 @@ for (const display of [true, false]) {
   })
 }
 
+test("Cell8 sparse merge memos follow each saved paragraph and use the merge value for blank cells", async () => {
+  const merge = cellRecord(0x00e5, Buffer.from("01000d0000001000000001000100", "hex")) // B14:B17
+  const head = "1분기 합계", detail = "3월분 $5 <u>"
+  const link = cellRecord(0x01b8, await ledgerLinkPayload())
+  for (const links of [[], [link]]) {
+    const input = syntheticCell8([
+      savedLabel(13, 1, head), savedLabel(15, 1, detail), savedLabel(100, 16383, "끝"), ...links, merge,
+      ...savedComment(13, 1), ...savedComment(15, 1, 2), ...savedComment(16, 1, 3),
+    ])
+    for (const keepTrailingEmptyCols of [false, true]) {
+      const result = await parse(input, { memos: true, keepTrailingEmptyCols })
+      if (!result.success) assert.fail(result.error)
+      assert.deepEqual(result.memos?.map(m => m.sourceCell?.address).sort(), ["B14", "B16", "B17"])
+      for (const memo of result.memos!) {
+        const own = keepTrailingEmptyCols && memo.sourceCell?.address === "B16"
+        const block = result.blocks[memo.blockIndex ?? -1]
+        if (keepTrailingEmptyCols) assert.deepEqual(block?.sourceCell, { row: own ? 15 : 13, col: 1 })
+        else assert.equal(block?.table?.cells[0][0].text, head)
+        assert.equal(memo.anchor, own ? detail : head)
+        assert.equal(memo.paragraph, own ? detail : head)
+      }
+    }
+  }
+})
+
 test("Cell8 range hyperlinks cover populated cells even with a blank upper-left cell", async () => {
   // B14 링크의 대상은 그대로 두고 적용 범위만 A1:B3으로 바꾼다.
   const payload = await ledgerLinkPayload()
@@ -1025,4 +1051,24 @@ test("Cell8 leaves line padding outside URLs and preserves an explicit target on
   assert.deepEqual([...html.matchAll(/<a href="([^"]+)">/g)].map(m => m[1]), [url, "https://example.invalid/untack"])
   assert.ok(html.includes(`${url}</a> <br>=[값](https://example.com)`), result.markdown)
   assert.ok(html.includes(`>${url} </a>`), result.markdown)
+})
+
+test("Cell8 linked labels with brackets retain their text and saved HWPX target", async () => {
+  const labels = ["금액=[금액]", "https://example.org/search?filter[지역]=seoul&year=2025", "https://example.org/doc?item[]=A|B"]
+  const payload = await ledgerLinkPayload()
+  const input = syntheticCell8(labels.flatMap((label, i) => {
+    const link = Buffer.from(payload)
+    link.writeUInt32LE(i)
+    link.writeUInt32LE(i, 4)
+    return [savedLabel(i, 1, label), savedLabel(i, 2, String(i)), cellRecord(0x01b8, link)]
+  }))
+  const result = await parse(input)
+  if (!result.success) assert.fail(result.error)
+  const zip = await JSZip.loadAsync(await markdownToHwpx(result.markdown))
+  const xml = await zip.file("Contents/section0.xml")!.async("string")
+  const doc = new DOMParser().parseFromString(xml, "text/xml")
+  const cells = Array.from(doc.getElementsByTagName("hp:tr"), row => row.getElementsByTagName("hp:tc")[0])
+  assert.deepEqual(cells.map(cell => Array.from(cell.getElementsByTagName("hp:stringParam"))
+    .filter(p => p.getAttribute("name") === "Path").map(p => p.textContent)), labels.map(() => ["https://example.invalid/untack"]))
+  assert.deepEqual(cells.map(cell => Array.from(cell.getElementsByTagName("hp:t"), t => t.textContent).join("")), labels)
 })
