@@ -133,7 +133,7 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
   const literal = out.fileType === "cell"
   // plain: 그림 자리 표시·링크 URL·밑줄/굵게 표기를 걷은 글 위주 Markdown (블록 IR 은 그대로)
   if (out.success && opts?.plain) {
-    out = { ...out, markdown: toPlainMarkdown(out.markdown, literal), ...(out.pages ? { pages: out.pages.map(p => ({ ...p, markdown: toPlainMarkdown(p.markdown, literal) })) } : {}) }
+    out = { ...out, markdown: toPlainMarkdown(out.markdown, out.fileType), ...(out.pages ? { pages: out.pages.map(p => ({ ...p, markdown: toPlainMarkdown(p.markdown, out.fileType) })) } : {}) }
   }
   // joinSpacedLabels: 폭을 맞추려고 띄어 친 이름표("성 명"·"○ 사 업 비 :")를 붙인다 (블록 IR 은 그대로, 모든 형식이 같은 함수)
   if (out.success && opts?.joinSpacedLabels) {

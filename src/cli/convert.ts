@@ -234,7 +234,7 @@ async function convertSequentially(
         const literal = result.fileType === "cell"
         const chunks = blocksToChunks(result.blocks, { ...parseOptions, splitByPage }).map(c => {
           let text = c.text
-          if (opts.plain) text = toPlainMarkdown(text, literal)
+          if (opts.plain) text = toPlainMarkdown(text, result.fileType)
           if (opts.htmlTables) text = toHtmlTables(text, literal)
           if (opts.htmlCellLinks && !(literal && opts.plain)) text = htmlCellLinks(text, literal)
           return { ...c, text: formatChunkImages(text) }
