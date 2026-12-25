@@ -454,7 +454,7 @@ function cellInnerHtml(cell: IRCell, preserveLiteralText = false, options?: Mark
   const href = cell.href && sanitizeHref(cell.href)
   if (!href) return text
   if (options?.htmlCellLinks) return `<a href="${escapeHtml(href, true)}">${text}</a>`
-  return `[${text}](${escapeHtml(href)})`
+  return `[${escapeLinkLabel(text)}](${escapeHtml(href)})`
 }
 
 /** 병합 테이블 → HTML <table> 출력 (rowspan/colspan 보존) */
@@ -560,7 +560,7 @@ export function literalLabel(text: string, inCell: boolean, linked = false): str
   }
   const entityEncodedLabel = (encoded + encode(normalized.slice(last)))
     .replace(/(&#93;\(\s*<?)([a-z0-9/])/gi, (_, prefix, first) => prefix + entity(first))
-  const label = escapeGfm(entityEncodedLabel, inCell).replaceAll("\\&", "&")
+  const label = escapeGfm(entityEncodedLabel, inCell, linked).replaceAll("\\&", "&")
   // 줄 끝 공백의 &#32;가 주소에 붙어 #부터 조각 식별자가 되지 않게 자동 링크 경계를 표시한다.
   const padded = linked || !/[^\S\n]$/m.test(label) ? label : label.replace(LITERAL_URL, (url, at) => {
     const end = at + url.length

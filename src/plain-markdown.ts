@@ -58,21 +58,33 @@ function unlinkUrls(s: string): string {
 
 const URL_IN_TEXT = new RegExp(BARE_URL, "gi")
 
-/** /(?<!\\)\*\*(?=\S)([^\n]*?\S)(?<!\\)\*\*\/g → "$1": 여는 ** 뒤 같은 줄에서 가장 가까운, 빈칸·역슬래시 아닌 글자 뒤 ** 까지 */
-function unbold(s: string): string {
-  if (!s.includes("**")) return s
-  // URL 후보의 별표는 강조를 열지 않는다. GFM이 주소에서 뺀 꼬리의 마지막 **만 앞선 강조를 닫을 수 있다.
-  const literal = 1, closeOnly = 2
+const literal = 1, closeOnly = 2, ambiguous = 3
+
+function classifyUrlStars(s: string): Uint8Array | undefined {
   let protectedStars: Uint8Array | undefined
   for (const m of s.matchAll(URL_IN_TEXT)) {
     const last = m[0].lastIndexOf("**")
     if (last < 0) continue
     protectedStars ??= new Uint8Array(s.length)
     protectedStars.fill(literal, m.index, m.index + m[0].length)
-    if (last >= gfmUrlEnd(m[0])) protectedStars[m.index + last] = closeOnly
+    protectedStars[m.index + last] = last >= gfmUrlEnd(m[0]) ? closeOnly : ambiguous
   }
+  return protectedStars
+}
+
+function unbold(s: string): string {
+  if (!s.includes("**")) return s
+  const protectedStars = classifyUrlStars(s)
   const newline = charStop(s, /\n/)
-  const closer = stopFinder(s.length, e => protectedStars?.[e] !== literal && s[e] === "*" && s[e + 1] === "*" && e > 0 && s[e - 1] !== "\\" && /\S/.test(s[e - 1]))
+  const pair = (i: number) => s[i] === "*" && s[i + 1] === "*" && s[i - 1] !== "\\"
+  const next = stopFinder(s.length, i => s[i] === "\n" || (pair(i) && (!protectedStars?.[i] || protectedStars[i] === closeOnly)))
+  const closer = stopFinder(s.length, e => {
+    if (!pair(e) || e === 0 || /\s/.test(s[e - 1]) || protectedStars?.[e] === literal) return false
+    if (protectedStars?.[e] !== ambiguous) return true
+    // 주소 뒤에 글이 붙으면 GFM이 닫는 **까지 삼킨다. 같은 줄의 다음 표지가 닫을 수 있으면 주소 속 가림 별표를 보존한다.
+    const j = next(e + 2)
+    return j === s.length || s[j] === "\n" || /\s/.test(s[j - 1])
+  })
   return replaceEach(s, /(?<!\\)\*\*(?=\S)/g, i => {
     if (protectedStars?.[i]) return -1
     const e = closer(i + 3)

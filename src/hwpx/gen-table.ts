@@ -10,6 +10,7 @@
  */
 
 import { parseHtmlTable, htmlCellInnerToLines, splitCellByTopLevelTables, splitHtmlCaption, htmlTablesToText, type HtmlCellRow, type HtmlRowInfo } from "../roundtrip/markdown-units.js"
+import { unescapeLinkLabel } from "../utils.js"
 import { MAX_COLS, MAX_ROWS } from "../table/builder.js"
 import { CELL_BR } from "../table/md-escape.js"
 import { closeAtBreaks } from "../table/break-marks.js"
@@ -139,12 +140,22 @@ const cellPicW = (cellW: number): number => Math.max(cellW - 1020, 100)
 const HTML_CELL_LINK = /(?<!!)(\[[^[\]\n]*\]\((?:https?:|mailto:|tel:|#)[^)\s]*\))/gi
 const escapeMarkdown = (s: string): string => s.replace(/[\\`*_{}[\]()#+\-.!|~<>$]/g, "\\$&")
 
+function protectLiteralLinkEntities(html: string): string {
+  if (!html.includes("&amp;#")) return html
+  const protect = (label: string) => label.replace(/&amp;(?=#(?:91|93|38);)/g, "&#38;")
+  return html.replace(/(<a href="[^"]*">)([^<]*)(?=<\/a>)|(?<!!)\[[^[\]\n]*(?=\]\((?:https?:|mailto:|tel:|#))/gi,
+    (match, open, label) => open ? open + protect(label) : protect(match))
+}
+
 /** HTML 칸 줄 → 런. 칸 글은 마크다운이 아니라 링크는 하이퍼링크로, 첨자(markHtmlScripts 센티널)는 첨자 글자 모양으로, 나머지는 글 그대로 */
 function htmlCellRuns(text: string, charPr: number): string {
   const parts = text.split(HTML_CELL_LINK)
   if (parts.length === 1 && stripScriptMarks(text) === text) return `<hp:run charPrIDRef="${charPr}"><hp:t>${escapeTextXml(text)}</hp:t></hp:run>`
   const md = parts.map((p, i) => i % 2
-    ? p.replace(/^\[([^\]]*)\]\((.*)\)$/, (_, label: string, href: string) => `[${escapeMarkdown(label)}](${href.replaceAll("&", "&amp;")})`)
+    ? p.replace(/^\[([^\]]*)\]\((.*)\)$/, (_, label: string, href: string) => {
+      const text = unescapeLinkLabel(label).replaceAll("&#38;", "&")
+      return `[${escapeMarkdown(text)}](${href.replaceAll("&", "&amp;")})`
+    })
     : escapeMarkdown(p)).join("")
   return generateRuns(scriptMarksToTags(md), charPr)
 }
@@ -688,7 +699,7 @@ export function generateHtmlTableXml(rawHtml: string, theme: ResolvedTheme, tota
       }
       return nestedXml
     })
-    const segRows = segTexts.map((t) => htmlCellInnerToLines(t).rows)
+    const segRows = segTexts.map((t) => htmlCellInnerToLines(protectLiteralLinkEntities(t)).rows)
     // 셀폭 기준 줄바꿈 수 — <br> 분리 각 줄이 폭을 넘으면 추가로 접힌다
     const usable = Math.max(spanW(cell) - CELL_PAD, 1000)
     let wrapLines = 0

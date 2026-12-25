@@ -82,7 +82,7 @@ export function escapeGfm(text: string, inCell = false, label = false): string {
   // 원문 NUL 은 가림 표지와 섞여 "가␀0␀나" 가 "가undefined나" 가 됐다(각주처럼 sanitizeText 를 거치지 않는 글). 원문 NUL 하나하나를
   // NUL 한 글자를 담은 스팬 표지로 먼저 바꿔, 남은 NUL 이 모두 표지가 되게 한다. 표지 양 끝이 NUL 이라 아래 규칙이 보는 이웃 글자는 원문 NUL 과 같다
   const src = text.includes(NUL) ? text.replace(/\u0000/g, () => NUL + (spans.push(NUL) - 1) + NUL) : text
-  const masked = maskProtected(src, spans, NUL) // 보호 스팬 찾기는 table/gfm-protect.ts (한 번 훑기)
+  const masked = maskProtected(src, spans, NUL, label)
   let ruleLineEnd = -1, ruleLine = false // 아래 _ 묶음이 든 줄의 끝과 그 줄이 밑줄뿐인가
   // 가린 링크 주소 "](…)" 앞의 라벨 구간("[" 다음부터 표지 앞까지). 문자 참조를 볼 때 처음 한 번만 찾고, 왼쪽부터 차례로 견준다
   let labels: Array<[number, number]> | null = null, labelAt = 0

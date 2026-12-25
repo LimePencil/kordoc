@@ -41,7 +41,7 @@ function inlineMathEnd(text: string, i: number): number {
  * 보호 스팬을 `nul 번호 nul` 로 가리고 spans 에 담는다. 수식 스팬은 breakMathMarkup 을 한 번 더 건다: 파서가 낸 스팬(mathSpan)엔
  * 그대로지만, 앞 글이 역슬래시로 끝나 여는 $ 가 \$ 로 읽히면 닫는 $ 부터 다음 수식까지의 본문이 수식 스팬으로 잡혀 이스케이프 없이 나갔다
  */
-export function maskProtected(text: string, spans: string[], nul: string): string {
+export function maskProtected(text: string, spans: string[], nul: string, label: boolean): string {
   const imgText = charStop(text, /[\]<>\n]/), imgDest = charStop(text, /[)\s<>"'\x60:]/), linkDest = charStop(text, /[)\s<>"'\x60]/)
   let out = "", last = 0
   PROTECT_OPEN.lastIndex = 0
@@ -60,6 +60,7 @@ export function maskProtected(text: string, spans: string[], nul: string): strin
     } else if (c === "$") {
       if (text[i - 1] !== "\\") end = text[i + 1] === "$" ? displayMathEnd(text, i) : inlineMathEnd(text, i)
     } else {
+      if (label) continue // 명시적 링크 글 안에는 자동 링크가 생기지 않는다
       BARE_URL_AT.lastIndex = i
       const u = BARE_URL_AT.exec(text)
       if (u) { end = i + u[0].length; url = true }

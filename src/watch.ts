@@ -263,7 +263,7 @@ export async function watchDirectory(options: WatchOptions): Promise<void> {
         return body({ file: fileName, format: result.fileType === "cell" ? "cell" : detectFormat(arrayBuffer), success: false, error: result.error })
       }
 
-      if (!silent && format === "markdown" && result.fileType === "cell" && result.warnings?.length) {
+      if (!silent && format !== "json" && result.fileType === "cell" && result.warnings?.length) {
         writeParseWarnings(fileName, result.warnings, "[kordoc watch]")
       }
 
