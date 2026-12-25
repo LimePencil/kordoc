@@ -460,9 +460,7 @@ function cellInnerHtml(cell: IRCell, preserveLiteralText = false, options?: Mark
   const visible = visibleCellText(cell, true)
   const literal = preserveLiteralText ? visible.replace(/\\\$/g, "$").replace(/\r\n?/g, "\n") : visible
   const text = escapeHtmlCellText(literal).replace(/\n/g, "<br>")
-  if (options?.plain && (preserveLiteralText || cell.href)) {
-    return text.replace(/\*|\](?=\()/g, ch => "&#" + ch.charCodeAt(0) + ";")
-  }
+  if (options?.plain && (preserveLiteralText || cell.href)) return text.replaceAll("](", "&#93;(")
   const href = cell.href && sanitizeHref(cell.href)
   if (!href) return text
   if (options?.htmlCellLinks) return `<a href="${escapeHtml(href, true)}">${text}</a>`

@@ -629,7 +629,7 @@ export function parseHtmlTable(raw: string): HtmlRowInfo[] | null {
         if (/\sdata-kordoc-literal(?:\s|$)/.test(attrs)) cellInfo.literalText = true
       } else if (cellStart >= 0 && cellInfo && currentRow) {
         cellInfo.inner = raw.slice(cellStart, m.index)
-        if (cellInfo.literalText) cellInfo.inner = cellInfo.inner.replaceAll("&#93;", "]").replaceAll("&#42;", "*")
+        if (cellInfo.literalText) cellInfo.inner = cellInfo.inner.replaceAll("&#93;", "]")
         currentRow.push(cellInfo)
         cellStart = -1
         cellInfo = null
