@@ -496,10 +496,8 @@ function tableToHtml(table: IRTable, options?: MarkdownOptions): string {
       const attrs: string[] = []
       if (cell.colSpan > 1) attrs.push(`colspan="${cell.colSpan}"`)
       if (cell.rowSpan > 1) attrs.push(`rowspan="${cell.rowSpan}"`)
-      const needsLiteralText = literal && (options?.plain
-        ? /&#(?:42|93);/.test(text)
-        : cell.text.includes("](") && (!cell.href || !sanitizeHref(cell.href)))
-      if (needsLiteralText) attrs.push("data-kordoc-literal")
+      const literalLink = literal && cell.text.includes("](") && (options?.plain || !cell.href || !sanitizeHref(cell.href))
+      if (literalLink) attrs.push("data-kordoc-literal")
       const attrStr = attrs.length ? " " + attrs.join(" ") : ""
       rowHtml.push(`<${tag}${attrStr}>${text}</${tag}>`)
     }
