@@ -108,15 +108,16 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
     else if ((result.fileType === "hwp" || result.fileType === "hwpx") && (result.metadata?.pageMode === "layout" || result.metadata?.pageMode === "reflow")) attachRowPages(result.blocks, "layout", result.warnings)
   }
   let out = result
+  const sheetSelection = result.fileType === "cell" || result.fileType === "xls"
   // 문서 쪽과 겹치지 않는 쪽 범위("abc"·"99") — 빈 결과를 조용히 성공으로 내던 것을 경고로 알린다
-  if (result.success && opts?.pages !== undefined && (opts.pages || result.fileType === "cell")
+  if (result.success && opts?.pages !== undefined && (opts.pages || sheetSelection)
     && result.pageCount && !hasRequestedPagesAfter(opts.pages, 0, result.pageCount)) {
     out = { ...result, warnings: [...(result.warnings ?? []), { code: "PARTIAL_PARSE", message: `요청한 쪽 범위(${opts.pages})가 문서 쪽(1~${result.pageCount})과 겹치지 않습니다` }] }
   }
   if (withPages && out.success && !out.pages) {
     const hwpPageMode = format === "hwp" || format === "hwpx" ? out.metadata?.pageMode : undefined
     const pages = projectPages(out.blocks, opts, hwpPageMode)
-    if (pages && out.fileType === "cell" && opts?.pages !== undefined) {
+    if (pages && sheetSelection && opts?.pages !== undefined) {
       // 여러 쪽에 걸친 표 때문에 blocksToPages가 채운 중간 빈 쪽은 시트 선택에 포함되지 않는다.
       const selected = parsePageRange(opts.pages, MAX_SHEETS)
       out = { ...out, pages: pages.filter(page => selected.has(page.pageNumber)) }

@@ -132,8 +132,8 @@ async function convertSequentially(
 
       const parseOptions: ParseOptions & ChartBatchOptions = { filePath: absPath }
       if (batch) parseOptions[chartBatch] = batch
-      // Cell8은 명시한 빈 범위와 옵션 생략을 구별한다. 생략하면 숨긴 시트까지 모두 읽는다.
-      if (opts.pages || (opts.pages === "" && format === "cell")) parseOptions.pages = opts.pages as string
+      // Cell8·BIFF8은 명시한 빈 범위와 옵션 생략을 구별한다. 생략하면 숨긴 시트까지 모두 읽는다.
+      if (opts.pages || (opts.pages === "" && (format === "cell" || format === "xls"))) parseOptions.pages = opts.pages as string
       if (opts.headerFooter === false) parseOptions.removeHeaderFooter = false
       if (opts.tables === false) parseOptions.tables = false
       if (opts.formulaOcr) parseOptions.formulaOcr = true

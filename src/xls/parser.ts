@@ -408,10 +408,7 @@ export function parseXlsDocumentSync(
   const totalSheets = Math.min(globals.sheets.length, MAX_SHEETS)
   const capWarning = sheetCapWarning(globals.sheets.length)
   if (capWarning) warnings.push(capWarning)
-  let pageFilter: Set<number> | null = null
-  if (options?.pages) {
-    pageFilter = parsePageRange(options.pages, totalSheets)
-  }
+  const pageFilter = options?.pages !== undefined ? parsePageRange(options.pages, totalSheets) : null
 
   // 6. 각 시트 처리
   const allBlocks: IRBlock[] = []

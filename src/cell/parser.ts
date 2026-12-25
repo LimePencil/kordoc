@@ -85,9 +85,15 @@ function sheetValues(sheet: Cell8Sheet, merges: SheetMerge[], budget: { visits: 
     targets.set(key(row, col), { row, col, paragraph: "" })
     mark(row, col)
   }
+  // 범위 전체가 병합 한 칸일 때만 머리 칸에 표시 글을 둔다. 저장된 값이 있으면 아래 병합 처리에서 그 값을 우선한다.
+  let mergedRanges: Set<string> | undefined
   for (const link of sheet.hyperlinks) {
-    if (link.range.includes(":")) continue
-    const [row, col] = a1ToZeroBasedCell(link.range)
+    const [from, to] = link.range.split(":")
+    if (to) {
+      mergedRanges ??= new Set(sheet.merges)
+      if (!mergedRanges.has(link.range)) continue
+    }
+    const [row, col] = a1ToZeroBasedCell(from)
     mark(row, col)
     if (!link.display || rows.get(row)?.[col]) continue
     put(row, col, link.display)
@@ -102,8 +108,7 @@ function sheetValues(sheet: Cell8Sheet, merges: SheetMerge[], budget: { visits: 
     perRow.set(col, href)
   }
   for (const { target, location, range } of sheet.hyperlinks) {
-    if (!target) continue
-    const href = sheetLinkHref(target, location)
+    const href = sheetLinkHref(target ?? "", location)
     if (!href) continue
     const [from, to] = range.split(":")
     const [r1, c1] = a1ToZeroBasedCell(from)

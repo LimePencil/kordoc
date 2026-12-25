@@ -254,8 +254,9 @@ export async function watchDirectory(options: WatchOptions): Promise<void> {
       const arrayBuffer = toArrayBuffer(buffer)
       // filePath 전달 — 배포용 HWP의 COM fallback에 필요 (CLI와 동일)
       const parseOptions: ParseOptions = { filePath: opened.real }
-      // 빈 범위를 명시한 경우에만 Cell8 여부를 확인한다. 확장자가 .cell인 XLSX도 있다.
-      if (pages || (pages === "" && detectOle2Format(arrayBuffer) === "cell")) parseOptions.pages = pages
+      // 빈 범위를 명시한 경우에만 Cell8·BIFF8 여부를 확인한다. 확장자가 .cell인 XLSX도 있다.
+      const ole = pages === "" ? detectOle2Format(arrayBuffer) : undefined
+      if (pages || ole === "cell" || ole === "xls") parseOptions.pages = pages
       const result = await parse(arrayBuffer, parseOptions)
 
       if (!result.success) {
