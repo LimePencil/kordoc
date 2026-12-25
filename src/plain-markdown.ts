@@ -8,6 +8,9 @@
 import { plainScripts } from "./script-tags.js"
 import { BARE_URL, charStop, gfmUrlEnd, stopFinder } from "./utils.js"
 
+// 평문 직렬화 중에만 쓰는 경계. 코드 안의 <strong> 같은 원문 글자와 구분한다.
+export const PLAIN_BOLD_BOUNDARY = "\0bold\0"
+
 /**
  * 정규식 replace(전역)와 같은 결과를 한 번 훑기로: open 이 찾은 여는 자리마다 end(i) 가 일치 끝(없으면 -1)을 주면 to 로 바꾸고
  * 그 뒤부터, 없으면 다음 글자부터 다시 찾는다. 아래 네 정규식은 여는 표지마다 같은 꼬리를 줄 끝까지 다시 훑어
@@ -115,7 +118,7 @@ function outsideHtmlTables(s: string, f: (part: string) => string): string {
 
 export function toPlainMarkdown(md: string, preserveCellBreaks = false): string {
   const unlinked = unlinkUrls(dropImgTags(dropImageRefs(plainScripts(md))))
-  const text = outsideHtmlTables(unlinked.replace(/(?<!\\)((?:\\\\)*)<\/?(?:u|strong)>/g, "$1"), unbold)
+  const text = outsideHtmlTables(unlinked.replace(/(?<!\\)<\/?u>/g, "").replaceAll(PLAIN_BOLD_BOUNDARY, ""), unbold)
   // 한셀의 줄바꿈과 공백은 저장된 값이다. $/m은 셀 안 U+2028·U+2029 앞의 공백까지 지운다.
   const cleaned = preserveCellBreaks ? text : text
     // 묶음 머리에서만 시도한다(묶음 안 자리마다 끝까지 다시 세어 빈칸 10만 개에 19초였다)

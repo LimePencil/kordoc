@@ -2,6 +2,7 @@
 
 import type { IRBlock, IRCell, IRSpan, IRTable } from "../types.js"
 import { BARE_URL, gfmUrlEnd, isGfmUrl, sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
+import { PLAIN_BOLD_BOUNDARY } from "../plain-markdown.js"
 import { softWrappedText } from "./soft-wraps.js"
 import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizePua, sanitizeText, sanitizeBlockText } from "./md-escape.js"
 
@@ -49,7 +50,7 @@ function spansToMarkdown(spans: IRSpan[], options?: MarkdownOptions, inCell = fa
       open = "`".repeat(run + 1) + pad
       close = pad + "`".repeat(run + 1)
     }
-    if (strongWrap) { open = "<strong>" + open; close += "</strong>" }
+    if (strongWrap) { open = PLAIN_BOLD_BOUNDARY + open; close += PLAIN_BOLD_BOUNDARY }
     if (uWrap) { open = "<u>" + open; close = close + "</u>" } // <u>~~**…**~~</u>
     out += lead + open + (s.code ? core : escapeGfm(core, inCell, label)) + close + tail
   }
