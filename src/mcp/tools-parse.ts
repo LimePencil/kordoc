@@ -9,15 +9,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { inspectOle2Format, inspectZipFormat, UNSUPPORTED_OLE2_LABEL } from "../detect.js"
 import { flattenStructuredListItems } from "../table/builder.js"
 import { cellChangeLines, changedExcerpts } from "../diff/excerpt.js"
-import type { IRBlock, ParseWarning } from "../types.js"
+import type { IRBlock, ParseSuccess, ParseWarning } from "../types.js"
 import { PARSE_EXTENSIONS, READ_DOCUMENT_EXTENSIONS, MAX_FILE_SIZE, safePath, describeError, capResponseText, MAX_RESPONSE_CHARS, MAX_METADATA_FILE_SIZE, readValidatedFile, detectFormatFromHeader, withPasswordHints } from "./shared.js"
 import { heavyTool } from "./limits.js"
 
 const MAX_CELL_WARNING_CHARS = MAX_RESPONSE_CHARS / 4
-
-function warningText(warnings?: ParseWarning[]): string {
-  return warnings?.length ? `\n⚠️ 경고:\n${warnings.map(w => `- [p${w.page || "?"}] ${w.message}`).join("\n")}` : ""
-}
 
 function cellWarnings(warnings: ParseWarning[]) {
   let remaining = MAX_CELL_WARNING_CHARS
@@ -28,10 +24,13 @@ function cellWarnings(warnings: ParseWarning[]) {
   return { warnings }
 }
 
-function cellWarningText(warnings?: ParseWarning[]): string {
-  if (!warnings?.length) return ""
-  const bounded = cellWarnings(warnings)
-  return warningText(bounded.warnings) + (bounded.warningsTruncated ? "\n일부 경고는 응답 크기 상한으로 생략했습니다" : "")
+function warningText({ fileType, warnings }: ParseSuccess, formats: "all" | "cell" = "cell"): string {
+  if (!warnings?.length || (formats === "cell" && fileType !== "cell")) return ""
+  const { warnings: displayed, warningsTruncated } = fileType === "cell"
+    ? cellWarnings(warnings)
+    : { warnings, warningsTruncated: false }
+  const text = displayed.length ? `\n⚠️ 경고:\n${displayed.map(w => `- [p${w.page || "?"}] ${w.message}`).join("\n")}` : ""
+  return text + (warningsTruncated ? "\n일부 경고는 응답 크기 상한으로 생략했습니다" : "")
 }
 
 /**
@@ -212,7 +211,7 @@ export function registerParseTools(mcp: McpServer): void {
           parts.push(`\n📑 문서 구조:\n${outlineText}`)
         }
 
-        parts.push(result.fileType === "cell" ? cellWarningText(result.warnings) : warningText(result.warnings))
+        parts.push(warningText(result, "all"))
 
         if (from) parts.push(`\n(본문 ${from.toLocaleString()}자 다음부터)`)
         parts.push(`\n\n`)
@@ -406,7 +405,7 @@ export function registerParseTools(mcp: McpServer): void {
           unpaged ? "쪽 정보 없음: 범위를 적용하지 못해 문서 전체 (길면 parse_document 의 char_offset 로 나눠 읽기)" : null,
         ].filter(Boolean).join(" | ")
 
-        const warnings = result.fileType === "cell" ? cellWarningText(result.warnings) : ""
+        const warnings = warningText(result)
         const head = `[${meta}]${warnings}\n\n`
         return {
           content: [{ type: "text", text: capResponseText(head + result.markdown, undefined, unpaged ? { from: 0, head: head.length } : undefined) }],
@@ -451,7 +450,7 @@ export function registerParseTools(mcp: McpServer): void {
           }
         }
 
-        const warnings = result.fileType === "cell" ? cellWarningText(result.warnings) : ""
+        const warnings = warningText(result)
         const tableBlocks = flattenStructuredListItems(result.blocks).filter(b => b.type === "table" && b.table)
         if (tableBlocks.length === 0) {
           return {

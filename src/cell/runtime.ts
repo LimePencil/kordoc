@@ -5,9 +5,10 @@ import { MAX_SHEETS, type Cell8Workbook, workerReply } from "./projection.js"
 
 const MAX_WORKERS = 2
 const MAX_JOBS = 8
+const MiB = 1024 * 1024
 const MAX_INPUT_MIB = 64
-const MAX_ADMITTED_BYTES = 128 * 1024 * 1024
-const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+const MAX_OUTPUT_MIB = 16
+const MAX_ADMITTED_BYTES = 128 * MiB
 const JOB_TIMEOUT_MS = 40_000
 const IDLE_TIMEOUT_MS = 30_000
 
@@ -31,7 +32,7 @@ let admittedBytes = 0
 
 export async function readCell8(buffer: ArrayBuffer, options: ReadOptions): Promise<Cell8Workbook> {
   const size = buffer.byteLength
-  if (size > MAX_INPUT_MIB * 1024 * 1024) throw new KordocError(`한셀 파일의 입력 크기 상한(${MAX_INPUT_MIB} MiB)을 초과했습니다`)
+  if (size > MAX_INPUT_MIB * MiB) throw new KordocError(`한셀 파일의 입력 크기 상한(${MAX_INPUT_MIB} MiB)을 초과했습니다`)
   if (jobs >= MAX_JOBS || admittedBytes + size > MAX_ADMITTED_BYTES) {
     throw new KordocError("한셀 파싱 작업이 처리 한도를 초과했습니다. 완료 후 다시 시도하세요")
   }
@@ -69,7 +70,7 @@ function dispatch(): void {
 
 const runtimeErrors = new Map<string, [ErrorCode, string]>([
   ["encrypted", ["ENCRYPTED", "암호화된 한셀 파일은 파싱할 수 없습니다"]],
-  ["output_limit", ["OUTPUT_TOO_LARGE", "한셀 결과 크기 상한(16 MiB)을 초과했습니다. 페이지 범위를 줄여 다시 시도하세요"]],
+  ["output_limit", ["OUTPUT_TOO_LARGE", `한셀 결과 크기 상한(${MAX_OUTPUT_MIB} MiB)을 초과했습니다. 페이지 범위를 줄여 다시 시도하세요`]],
   ["resource_limit", ["PARSE_ERROR", "한셀 파일의 처리 한도를 초과했습니다"]],
   ["unsupported", ["UNSUPPORTED_FORMAT", "지원하지 않는 한셀 파일 형식입니다"]],
   ["invalid_workbook", ["CORRUPTED", "한셀 파일의 통합 문서를 읽을 수 없습니다"]],
@@ -116,7 +117,7 @@ class Cell8Worker {
       this.thread.postMessage({
         bytes: job.bytes,
         options: { ...job.options, sheetLimit: MAX_SHEETS },
-        maxOutputBytes: MAX_OUTPUT_BYTES,
+        maxOutputBytes: MAX_OUTPUT_MIB * MiB,
       }, [job.bytes.buffer])
     } catch {
       this.retire(workerError())

@@ -2,6 +2,7 @@ import { claimMemo, memoBudget, noteDropped, type MemoBudget } from "../memo-not
 import { hasRequestedPagesAfter, parsePageRange } from "../page-range.js"
 import { escapeLiteralTags } from "../script-tags.js"
 import { budgetedChartBlocks } from "../shared/chart-budget.js"
+import { lowerBound } from "../shared/lower-bound.js"
 import { blocksToMarkdown, escapeLiteralDollar, literalLabel, MAX_COLS, MAX_ROWS, MAX_TABLE_CELLS, newTableCellBudget, type TableCellBudget } from "../table/builder.js"
 import type { DocumentMetadata, InternalParseResult, IRBlock, MemoNote, ParseOptions, ParseWarning } from "../types.js"
 import { KordocError } from "../utils.js"
@@ -31,16 +32,6 @@ export async function extractCellMetadataOnly(buffer: ArrayBuffer) {
   const limit = workbook.diagnostics.find(diagnostic => diagnostic.code === "sheet_limit_reached")
   const warnings: ParseWarning[] = limit ? [{ code: "PARTIAL_PARSE", message: limit.message }] : []
   return { metadata: metadataOf(workbook), warnings }
-}
-
-function lowerBound(sorted: number[], value: number): number {
-  let lo = 0, hi = sorted.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (sorted[mid] < value) lo = mid + 1
-    else hi = mid
-  }
-  return lo
 }
 
 type Position = { row: number; col: number }
