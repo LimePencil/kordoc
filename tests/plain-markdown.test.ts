@@ -122,8 +122,14 @@ it("keeps literal bracketed text next to a parenthesized URL in HWP and HWPX", a
   }
 })
 
-it("removes bold span tags after unlinking but preserves escaped literal tags", () => {
-  assert.equal(toPlainMarkdown("<strong>[목록]</strong>(https://example.org)"), "[목록](https://example.org)")
-  assert.equal(toPlainMarkdown("<strong>경로 C:\\\\</strong>"), "경로 C:\\\\")
-  assert.equal(toPlainMarkdown("\\<strong>글\\</strong>"), "\\<strong>글\\</strong>")
+it("preserves HWPX code, literal HTML tags and a bold path ending in a backslash", async () => {
+  const { parse } = await import("../src/parse.js")
+  const { markdownToHwpx } = await import("../src/hwpx/generator.js")
+  const code = "강조 태그는 `<strong>`입니다.\n\n예시 `<strong>안내</strong>` 확인"
+  const bytes = await markdownToHwpx(code + "\n\n원문 <strong>내용</strong>\n\n문서 **경로 C:\\\\** 끝")
+  const result = await parse(bytes, { plain: true })
+  if (!result.success) assert.fail(result.error)
+  const expected = code + "\n\n원문 \\<strong>내용\\</strong>\n\n문서 경로 C:\\\\ 끝"
+  assert.equal(result.markdown, expected)
+  assert.equal(result.pages?.[0].markdown, expected)
 })
