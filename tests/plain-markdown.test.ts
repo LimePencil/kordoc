@@ -66,3 +66,41 @@ it("strips adjacent bold runs even when a bare URL spans their separators", asyn
   if (!result.success) assert.fail(result.error)
   assert.equal(result.markdown, `신청은 ${url}(온라인)으로 하세요.\n\n신청은 ${url},방문 둘 다 가능합니다.\n\n참고 ${url}/${help}`)
 })
+
+it("keeps bare HWPX URL masks literal between bold spans", async () => {
+  const { parse } = await import("../src/parse.js")
+  const { markdownToHwpx } = await import("../src/hwpx/generator.js")
+  const urls = ["123456******7890", "12**34**56"].map(id => `https://example.org/q?items[]=${id}&year=2026`)
+  const hwpx = await markdownToHwpx(`**조회** ${urls.join(" ")} **끝**`)
+  const result = await parse(hwpx, { plain: true })
+  if (!result.success) assert.fail(result.error)
+  assert.equal(result.markdown, `조회 ${urls.join(" ")} 끝`)
+})
+
+it("uses HWPX run boundaries for plain URL masks, adjacent bold text and table cells", async () => {
+  const { parse, parseHwpx } = await import("../src/parse.js")
+  const { markdownToHwpx } = await import("../src/hwpx/generator.js")
+  const { blocksToChunks } = await import("../src/chunks.js")
+  const { default: JSZip } = await import("jszip")
+  const url = "https://example.org/q?items[]=12**34**56"
+  const md = "**URL** ( **온라인** )입니다.\n\n문의 URL **신청** 입니다.\n\n| 주소 | 참고 |\n| --- | --- |\n| **URL** | 끝 |"
+  const zip = await JSZip.loadAsync(await markdownToHwpx(md))
+  const path = "Contents/section0.xml"
+  const xml = await zip.file(path)!.async("string")
+  zip.file(path, xml.replaceAll("URL", url).replaceAll(" </hp:t>", "</hp:t>").replaceAll("<hp:t> ", "<hp:t>"))
+  const bytes = await zip.generateAsync({ type: "arraybuffer" })
+  const direct = await parseHwpx(bytes, { plain: true })
+  const normal = await parse(bytes)
+  const plain = await parse(bytes, { plain: true })
+  if (!direct.success || !normal.success || !plain.success) assert.fail("HWPX parsing failed")
+  assert.equal(direct.markdown, normal.markdown)
+  assert.ok(normal.markdown.includes(`**${url}**(**온라인**)`), normal.markdown)
+  assert.ok(normal.markdown.includes(`| **${url}** | 끝 |`), normal.markdown)
+  assert.deepEqual(plain.blocks, normal.blocks)
+  const expected = [`${url}(온라인)입니다.`, `문의 ${url}신청입니다.`, `| ${url} | 끝 |`]
+  const pages = plain.pages?.map(p => p.markdown).join("\n") ?? ""
+  const chunks = blocksToChunks(plain.blocks, { plain: true }).map(c => c.text).join("\n")
+  for (const text of [plain.markdown, pages, chunks]) {
+    for (const line of expected) assert.ok(text.includes(line), text)
+  }
+})
