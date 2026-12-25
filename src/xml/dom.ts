@@ -34,11 +34,15 @@ let engine: Engine | null | undefined
  *  남아서, 곧바로 다시 파싱하면(가리기가 원본과 결과를 읽는다) 33MB 구역에서 새 인스턴스가 메모리를 또 잡았다.
  *  그래서 버린 큰 인스턴스는 약한 참조로 두어, GC 가 아직 거두지 않았으면(메모리가 아직 남아 있으면) 다음 파싱이 이어 쓴다 */
 const ENGINE_MEMORY_CAP = 32 * 1024 * 1024
+/** 이보다 큰 메모리는 약한 참조로도 두지 않는다: WeakRef 는 만든 일(동기 실행 한 토막)이 끝날 때까지 대상을 붙잡는데, 호출자는 DOM 을 받은
+ *  그 토막에서 구역을 다 걷는다. 69MB 구역의 wasm 메모리 200MB 남짓이 걷는 내내 남아 최고 RSS 에 얹혔다 */
+const ENGINE_LINGER_CAP = 128 * 1024 * 1024
 let lingering: WeakRef<Engine> | undefined
 function releaseBigEngine(w: Engine): void {
-  if (w.memory.buffer.byteLength <= ENGINE_MEMORY_CAP) return
+  const size = w.memory.buffer.byteLength
+  if (size <= ENGINE_MEMORY_CAP) return
   engine = undefined
-  lingering = new WeakRef(w)
+  lingering = size <= ENGINE_LINGER_CAP ? new WeakRef(w) : undefined
 }
 function wasm(): Engine | null {
   if (engine === undefined) {
@@ -58,6 +62,7 @@ function wasm(): Engine | null {
 const XMLNS_NS = "http://www.w3.org/2000/xmlns/"
 const XML_NS = "http://www.w3.org/XML/1998/namespace"
 const EMPTY: XNode[] = []
+const EMPTY_DECL: readonly string[] = []
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -181,17 +186,50 @@ class XAttr {
 
 type NamedNodeMap = XAttr[] & { getNamedItem(name: string): XAttr | null; getNamedItemNS(ns: string | null, local: string): XAttr | null; item(i: number): XAttr | null }
 
-/** 파싱한 문서의 연산 열과 문자열: 요소 속성을 문자열로 짓지 않고 여기서 바로 읽는다 */
-interface AttrSource { ops: Uint32Array; text: string; owned: string }
+/** 파싱한 문서의 연산 열과 문자열: 요소 속성을 문자열로 짓지 않고 여기서 바로 읽는다.
+ *  bytes 가 있으면 원문은 UTF-8 바이트이고(parseFromBytes) 원문 조각의 (시작, 길이)는 바이트 단위다. text 는 "" */
+interface AttrSource { ops: Uint32Array; text: string; owned: string; bytes?: Utf8Bytes }
+
+/** Node Buffer 가운데 쓰는 것 (UTF-8 바이트 원문) */
+export type Utf8Bytes = Uint8Array & { toString(encoding: "utf8", start: number, end: number): string }
+
+/** Node 의 Buffer (없는 환경은 parseFromBytes 를 쓰지 못한다) */
+const NodeBuffer = (globalThis as { Buffer?: { from(buffer: ArrayBufferLike, byteOffset: number, length: number): Utf8Bytes } }).Buffer
+
+const ASCII_CHARS = Array.from({ length: 128 }, (_, c) => String.fromCharCode(c))
+/** UTF-8 바이트 구간 → 문자열. 짧은 ASCII(속성 값 "0"·"BREAK")는 JS 에서 바로 잇는다(조각마다 Buffer 를 부르면 호출 값이 더 든다) */
+function bytesStr(u8: Utf8Bytes, a: number, len: number): string {
+  if (len > 12) return u8.toString("utf8", a, a + len)
+  let out = ""
+  for (let i = a, e = a + len; i < e; i++) {
+    const c = u8[i]!
+    if (c > 127) return u8.toString("utf8", a, a + len)
+    out += ASCII_CHARS[c]!
+  }
+  return out
+}
+/** UTF-8 바이트 구간이 name 과 같은가. ASCII 가 아닌 글자를 만나면 풀어서 견준다 */
+function bytesIs(u8: Utf8Bytes, a: number, len: number, name: string): boolean {
+  const n = name.length
+  // UTF-8 바이트 수는 UTF-16 단위 수보다 적지 않다. 같으면 모두 ASCII 일 때만 같은 글이다
+  if (len < n) return false
+  for (let j = 0; j < n; j++) {
+    const c = name.charCodeAt(j)
+    if (c > 127) return u8.toString("utf8", a, a + len) === name
+    if (c !== u8[a + j]) return false
+  }
+  return len === n
+}
 
 /** 문자열 참조 (시작, 길이): 길이 맨 위 비트가 서면 바꾼 문자열 버퍼, 아니면 원문 조각 */
-const refStr = (s: AttrSource, a: number, b: number): string => own(b & 0x80000000 ? s.owned.slice(a, a + (b & 0x7fffffff)) : s.text.slice(a, a + b))
+const refStr = (s: AttrSource, a: number, b: number): string =>
+  b & 0x80000000 ? own(s.owned.slice(a, a + (b & 0x7fffffff))) : s.bytes ? bytesStr(s.bytes, a, b) : own(s.text.slice(a, a + b))
 /** 원문을 가리키지 않는 사본. V8 은 13자 이상 slice 를 원문 조각(원문 참조)으로 만든다: 파싱 결과 블록에 든 칸 글 조각 1만 5천 개가
  *  DOM 을 버린 뒤에도 33MB 구역 원문(66MB)을 쥐고 있었다. 앞에 한 글자를 붙여(이은 문자열) 자르면 slice 가 이은 문자열을 새로 펴므로 원문과 끊긴다 */
 const own = (s: string): string => s.length < 13 ? s : (" " + s).slice(1)
 /** 문자열 참조가 name 과 같은가 (새 문자열을 만들지 않는다) */
 const refIs = (s: AttrSource, a: number, b: number, name: string): boolean =>
-  b & 0x80000000 ? (b & 0x7fffffff) === name.length && s.owned.startsWith(name, a) : b === name.length && s.text.startsWith(name, a)
+  b & 0x80000000 ? (b & 0x7fffffff) === name.length && s.owned.startsWith(name, a) : s.bytes ? bytesIs(s.bytes, a, b, name) : b === name.length && s.text.startsWith(name, a)
 
 class XElement extends XNode {
   /** 속성 [이름, 값, 이름, 값, …]. 파싱한 요소는 읽기만 하는 동안 짓지 않는다(_at): 33MB 구역(요소 55만·속성 180만)에서
@@ -333,25 +371,37 @@ function utf8Length(s: string): number {
   return n
 }
 
-/** wasm 으로 읽어 DOM 을 짓는다. issues 가 없으면 엄격 모드 — 잘 짜인 문서가 아니면 null. 있으면 복구 모드 — 늘 문서를 내고 고친 곳을 issues 에 */
-function build(w: Engine, text: string, issues?: Issue[]): XDocument | null {
-  // 원문을 wasm 메모리에 바로 UTF-8 로 쓴다 (중간 사본 없이). UTF-8 길이를 먼저 세어 딱 그만큼 잡는다: 문자열 길이만큼 잡고
-  // 모자라면 3배로 늘리던 것은 한글 섞인 33MB 구역에서 wasm 메모리를 140MB 로 키웠다(UTF-8 은 40MB)
-  const cap = utf8Length(text)
-  const p = w.alloc(cap)
-  const { written } = encoder.encodeInto(text, new Uint8Array(w.memory.buffer, p, cap))
-  // 모두 ASCII 면(바이트 수 = 문자열 길이) wasm 이 UTF-16 위치를 세지 않는다
-  const code = w.parse(p, written, (written === text.length ? ASCII : 0) | (issues ? RECOVER : 0))
-  w.dealloc(p, cap)
+/** wasm 으로 읽어 DOM 을 짓는다. issues 가 없으면 엄격 모드 — 잘 짜인 문서가 아니면 null. 있으면 복구 모드 — 늘 문서를 내고 고친 곳을 issues 에.
+ *  bytes 를 주면(올바른 UTF-8, 엄격 모드만) text 대신 그 바이트를 읽고 원문 조각을 바이트 자리로 든다 */
+function build(w: Engine, text: string, issues?: Issue[], bytes?: Utf8Bytes): XDocument | null {
+  let code: number
+  /** 바이트 길: wasm 메모리 안에 둔 원문 자리 */
+  let at = 0
+  if (bytes) {
+    // 바이트를 그대로 옮긴다. ASCII 표시를 주면 wasm 이 원문 조각 자리를 바이트 단위로 낸다(UTF-16 자리로 바꾸지 않는다)
+    at = w.alloc(bytes.length)
+    new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes)
+    code = w.parse(at, bytes.length, ASCII)
+  } else {
+    // 원문을 wasm 메모리에 바로 UTF-8 로 쓴다 (중간 사본 없이). UTF-8 길이를 먼저 세어 딱 그만큼 잡는다: 문자열 길이만큼 잡고
+    // 모자라면 3배로 늘리던 것은 한글 섞인 33MB 구역에서 wasm 메모리를 140MB 로 키웠다(UTF-8 은 40MB)
+    const cap = utf8Length(text)
+    const p = w.alloc(cap)
+    const { written } = encoder.encodeInto(text, new Uint8Array(w.memory.buffer, p, cap))
+    // 모두 ASCII 면(바이트 수 = 문자열 길이) wasm 이 UTF-16 위치를 세지 않는다
+    code = w.parse(p, written, (written === text.length ? ASCII : 0) | (issues ? RECOVER : 0))
+    w.dealloc(p, cap)
+  }
   if (code !== 0) {
-    w.reset()
-    releaseBigEngine(w)
+    if (!bytes) { w.reset(); releaseBigEngine(w) }
     return null
   }
-  const ops = new Uint32Array(w.memory.buffer, w.ops_ptr(), w.ops_len()).slice()
+  // 바이트 길은 이 문서만 쓰는 인스턴스다: 연산 열과 원문을 wasm 메모리에 둔 채로 읽는다(꺼내 두면 같은 것을 두 벌 든다). 인스턴스를 다시 부르지
+  // 않으므로 메모리가 늘거나 바뀌지 않고, DOM 을 놓으면 메모리도 놓인다
+  const ops = bytes ? new Uint32Array(w.memory.buffer, w.ops_ptr(), w.ops_len()) : new Uint32Array(w.memory.buffer, w.ops_ptr(), w.ops_len()).slice()
   const owned = decoder.decode(new Uint8Array(w.memory.buffer, w.strs_ptr(), w.strs_len()))
-  w.reset()
-  releaseBigEngine(w)
+  if (bytes) bytes = NodeBuffer!.from(w.memory.buffer, at, bytes.length)
+  else { w.reset(); releaseBigEngine(w) }
   // 노드 수 상한: 짓기 전에 연산 열만 세어 본다. 요소마다 자식 수도 센다(자식 배열을 딱 맞게 잡으려고: 빈 배열에 넣으면 V8 이
   // 자식 하나에도 17칸을 잡아 55만 요소 구역에서 자식 배열만 50MB 였다)
   let nodes = 0
@@ -376,7 +426,7 @@ function build(w: Engine, text: string, issues?: Issue[]): XDocument | null {
     else if (op === 5) i += 4
     else i += 2
   }
-  const src: AttrSource = { ops, text, owned }
+  const src: AttrSource = bytes ? { ops, text: "", owned, bytes } : { ops, text, owned }
   /** 문자열 참조 (시작, 길이) — 길이 맨 위 비트가 서면 바꾼 문자열 버퍼, 아니면 원문 조각(복사하지 않는다) */
   const str = (a: number, b: number): string => refStr(src, a, b)
   /** 요소 이름은 같은 문자열 하나를 함께 쓴다 (요소마다 짧은 이름 사본이 남지 않게). 길이별로 이미 본 이름과 원문 자리를 바로
@@ -405,7 +455,10 @@ function build(w: Engine, text: string, issues?: Issue[]): XDocument | null {
   // 선언된 접두사 — 선언 안 된 접두사는 엄격 모드면 거절, 복구 모드면 네임스페이스 없이 두고 알린다
   let unboundSeen = false
   const bound = new Map<string, number>()
-  const declared: string[][] = []
+  const unbound = (pf: string | null) => pf !== null && pf !== "xml" && pf !== "xmlns" && !bound.get(pf)
+  /** 열린 요소마다 그 요소가 선언한 접두사 목록. 선언이 없는 요소(거의 모두)는 빈 목록 하나(EMPTY_DECL)를 함께 쓴다:
+   *  요소마다 빈 배열 둘과 판정 함수 하나를 새로 만들어 요소 60만 개 구역(1만 행 표)에서 DOM 짓기의 할당이 294MB 였다(지금 76MB) */
+  const declared: Array<readonly string[]> = []
   /** 열린 요소마다 채운 자식 수 (문서 자식은 넣기만 한다: 루트 뒤 글을 버리므로 센 수와 다를 수 있다) */
   const fill: number[] = []
   let element = 0
@@ -426,25 +479,27 @@ function build(w: Engine, text: string, issues?: Issue[]): XDocument | null {
       i += 2
       const at = i
       const n = ops[i++]!
-      const decl: string[] = []
-      const unbound = (pf: string | null) => pf !== null && pf !== "xml" && pf !== "xmlns" && !bound.get(pf)
+      let decl: string[] | undefined
       // 속성 이름은 xmlns: 선언이거나 접두사가 있을 때만 문자열로 꺼낸다
-      const keys: string[] = []
+      let keys: string[] | undefined
       for (let k = 0; k < n; k++, i += 4) {
         const ka = ops[i]!, kb = ops[i + 1]!
         const len = kb & 0x7fffffff
-        const s = kb & 0x80000000 ? owned : text
         let colon = false
-        for (let j = ka; j < ka + len && !colon; j++) colon = s.charCodeAt(j) === 58
+        if (bytes && !(kb & 0x80000000)) for (let j = ka; j < ka + len && !colon; j++) colon = bytes[j] === 58
+        else {
+          const s = kb & 0x80000000 ? owned : text
+          for (let j = ka; j < ka + len && !colon; j++) colon = s.charCodeAt(j) === 58
+        }
         if (!colon) continue
         const key = str(ka, kb)
-        keys.push(key)
-        if (key.startsWith("xmlns:")) { const pf = key.slice(6); decl.push(pf); bound.set(pf, (bound.get(pf) ?? 0) + 1) }
+        ;(keys ??= []).push(key)
+        if (key.startsWith("xmlns:")) { const pf = key.slice(6); (decl ??= []).push(pf); bound.set(pf, (bound.get(pf) ?? 0) + 1) }
       }
       let bad = unbound(prefixOf(name))
-      for (let k = 0; k < keys.length && !bad; k++) bad = unbound(prefixOf(keys[k]!))
+      if (keys) for (let k = 0; k < keys.length && !bad; k++) bad = unbound(prefixOf(keys[k]!))
       if (bad) { if (!issues) return null; unboundSeen = true }
-      declared.push(decl)
+      declared.push(decl ?? EMPTY_DECL)
       const el = new XElement(doc, name, null, at)
       add(cur, el)
       // 자식 수만큼 잡은 배열 (아주 많으면 V8 이 느린 사전 배열로 만들므로 넣으며 늘린다)
@@ -453,7 +508,8 @@ function build(w: Engine, text: string, issues?: Issue[]): XDocument | null {
       fill.push(0)
       cur = el
     } else if (op === 1) {
-      for (const pf of declared.pop() ?? []) bound.set(pf, bound.get(pf)! - 1)
+      const decl = declared.pop()
+      if (decl && decl.length) for (const pf of decl) bound.set(pf, bound.get(pf)! - 1)
       fill.pop()
       cur = cur.parentNode!
     } else if (op === 2) {
@@ -497,6 +553,18 @@ export class DOMParser {
       throw new Error("XML 파싱 실패: 루트 요소가 없음")
     }
     return doc as unknown as Document
+  }
+  /**
+   * UTF-8 바이트째 읽는다(큰 구역용, Node): 원문을 UTF-16 문자열로 풀지 않는다. 한글이 섞인 69MB 구역은 문자열이 131MB 이고 DOM 이 사는 동안 함께 살았다.
+   * 바이트는 파서가 제 메모리로 옮겨 든다: 부른 쪽은 돌려받은 뒤 바이트를 놓아도 된다.
+   * 부르는 쪽이 지킬 것: 올바른 UTF-8 이고, 맨 앞 BOM·\r·U+FFFD 가 없다(parseFromString 이 고치거나 알리는 것들). 결과 DOM 은 그 바이트를
+   * 풀어 parseFromString 에 준 것과 같다. 엄격 모드로 읽히지 않으면 null: 부르는 쪽이 글로 풀어 parseFromString 으로 다시 읽는다
+   */
+  parseFromBytes(bytes: Utf8Bytes): Document | null {
+    if (!wasm() || !NodeBuffer) throw new Error("XML 파서(wasm)를 띄울 수 없습니다 — WebAssembly 를 쓸 수 없는 환경")
+    // 이 문서만 쓰는 인스턴스: 원문과 연산 열을 그 메모리에 둔 채 DOM 이 읽는다(build)
+    const doc = build(new WebAssembly.Instance(compiled!).exports as unknown as Engine, "", undefined, bytes)
+    return doc?.documentElement ? doc as unknown as Document : null
   }
 }
 

@@ -2,14 +2,15 @@
 
 import { z } from "zod"
 import { parse, detectFormat, detectZipFormat, blocksToMarkdown, compare } from "../index.js"
-import { KordocError } from "../utils.js"
+import { KordocError, cutIndex } from "../utils.js"
 import { extractHwp5MetadataOnly } from "../hwp5/parser.js"
 import { extractHwpxMetadataOnly } from "../hwpx/parser.js"
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { inspectOle2Format, inspectZipFormat, UNSUPPORTED_OLE2_LABEL } from "../detect.js"
 import { flattenStructuredListItems } from "../table/builder.js"
-import type { ParseWarning } from "../types.js"
-import { PARSE_EXTENSIONS, READ_DOCUMENT_EXTENSIONS, MAX_FILE_SIZE, safePath, describeError, capResponseText, MAX_METADATA_FILE_SIZE, MAX_RESPONSE_CHARS, readValidatedFile, detectFormatFromHeader, withPasswordHints } from "./shared.js"
+import { cellChangeLines, changedExcerpts } from "../diff/excerpt.js"
+import type { IRBlock, ParseWarning } from "../types.js"
+import { PARSE_EXTENSIONS, READ_DOCUMENT_EXTENSIONS, MAX_FILE_SIZE, safePath, describeError, capResponseText, MAX_RESPONSE_CHARS, MAX_METADATA_FILE_SIZE, readValidatedFile, detectFormatFromHeader, withPasswordHints } from "./shared.js"
 import { heavyTool } from "./limits.js"
 
 const MAX_CELL_WARNING_CHARS = MAX_RESPONSE_CHARS / 4
@@ -72,8 +73,15 @@ export function chunkPage<T extends { text: string }>(chunks: T[], offset: numbe
     if ((table?.cells || table?.rowPages) && page([one], next).length - maxChars > c.text.length) {
       one = { ...one, table: { rows: table.rows, cols: table.cols }, ...(table.cells ? { cells_truncated: true } : {}), ...(table.rowPages ? { row_pages_truncated: true } : {}) }
     }
-    const over = page([one], next).length - maxChars
-    return over > 0 ? page([{ ...one, text: c.text.slice(0, Math.max(0, c.text.length - over - 64)), text_truncated: true }], next) : page([one], next)
+    if (page([one], next).length <= maxChars) return page([one], next)
+    // 상한 안에 드는 가장 긴 앞부분을 JSON 글 길이로 찾는다. 종전엔 넘친 JSON 길이를 글 길이에서 빼서, 줄바꿈("\n" 두 자)이 많은 청크는 글이 ""였다
+    const cut = (n: number) => page([{ ...one, text: c.text.slice(0, cutIndex(c.text, n)), text_truncated: true }], next)
+    let fits = 0
+    for (let lo = 0, hi = Math.min(c.text.length, maxChars); lo <= hi;) {
+      const mid = (lo + hi) >> 1
+      if (cut(mid).length <= maxChars) { fits = mid; lo = mid + 1 } else hi = mid - 1
+    }
+    return cut(fits)
   }
   let out = page(chunks.slice(from, end), end < chunks.length ? end : undefined)
   while (out.length > maxChars && end > from + 1) out = page(chunks.slice(from, --end), end)
@@ -287,7 +295,7 @@ export function registerParseTools(mcp: McpServer): void {
         let effectiveFormat: ReturnType<typeof detectFormat> = format
         if (format === "hwpx") {
           const zipFormat = await inspectZipFormat(buffer)
-          if (zipFormat !== "unknown") effectiveFormat = zipFormat === "unsupported-odf" ? "unknown" : zipFormat
+          if (zipFormat !== "unknown") effectiveFormat = zipFormat === "unsupported-odf" || zipFormat === "unsupported-ooxml" ? "unknown" : zipFormat
         } else if (format === "hwp") {
           const ole2Format = inspectOle2Format(buffer)
           if (ole2Format === "xls" || ole2Format === "cell" || ole2Format === "ppt") effectiveFormat = ole2Format
@@ -478,7 +486,7 @@ export function registerParseTools(mcp: McpServer): void {
 
   server.tool(
     "compare_documents",
-    "두 한국 문서 파일을 비교하여 추가/삭제/변경된 블록을 표시합니다. 신구대조표 생성에 활용됩니다. 크로스 포맷(HWP↔HWPX) 비교 가능.",
+    "두 한국 문서 파일을 비교하여 추가/삭제/변경된 블록을 표시합니다(변경은 이후 글 아래 이전 글, 표는 바뀐 칸마다 이전 → 이후). 신구대조표 생성에 활용됩니다. 크로스 포맷(HWP↔HWPX) 비교 가능.",
     {
       file_path_a: z.string().min(1).describe("비교 원본 문서의 절대 경로"),
       file_path_b: z.string().min(1).describe("비교 대상 문서의 절대 경로"),
@@ -491,24 +499,37 @@ export function registerParseTools(mcp: McpServer): void {
         const result = await compare(bufA, bufB)
         const { stats, diffs } = result
 
-        const lines: string[] = [
-          `## 문서 비교 결과`,
-          `추가: ${stats.added} | 삭제: ${stats.removed} | 변경: ${stats.modified} | 동일: ${stats.unchanged}`,
-          "",
-        ]
-
-        for (const d of diffs) {
-          const prefix = d.type === "added" ? "+" : d.type === "removed" ? "-" : d.type === "modified" ? "~" : " "
-          const block = d.after ?? d.before
-          const text = block?.type === "list" && block.listMarker !== undefined
-            ? blocksToMarkdown([block]).replace(/\s+/g, " ")
-            : d.after?.text || d.before?.text || (d.after?.table ? "[테이블]" : d.before?.table ? "[테이블]" : "")
-          const sim = d.similarity !== undefined ? ` (${(d.similarity * 100).toFixed(0)}%)` : ""
-          lines.push(`${prefix} ${text.substring(0, 200)}${sim}`)
+        const textOf = (block: IRBlock | undefined): string => block?.type === "list" && block.listMarker !== undefined
+          ? blocksToMarkdown([block]).replace(/\s+/g, " ")
+          : block?.text || (block?.table ? "[테이블]" : "")
+        /** withSame 이 아니면 같은 블록 줄을 뺀다 */
+        const report = (withSame: boolean): string => {
+          const lines = [
+            `## 문서 비교 결과`,
+            `추가: ${stats.added} | 삭제: ${stats.removed} | 변경: ${stats.modified} | 동일: ${stats.unchanged}`,
+            ...(withSame ? [] : [`(응답 상한을 넘어 같은 블록 ${stats.unchanged.toLocaleString()}개는 줄에서 뺐습니다)`]),
+            "",
+          ]
+          for (const d of diffs) {
+            if (d.type === "modified") {
+              // 신구대조에는 이전 글과 바뀐 자리가 있어야 한다. 종전엔 이후 글의 앞 200자만 냈다
+              const [before, after] = changedExcerpts(textOf(d.before).replace(/\s+/g, " "), textOf(d.after).replace(/\s+/g, " "), 200)
+              lines.push(`~ ${after}${d.similarity !== undefined ? ` (${Math.min(99, Math.round(d.similarity * 100))}%)` : ""}`)
+              const cells = d.cellDiffs ? cellChangeLines(d.cellDiffs) : []
+              if (before !== after) lines.push(`  이전: ${before}`)
+              else if (!cells.length) lines.push("  (글은 같고 단계·링크·각주·강조·합친 칸 같은 꾸밈이 바뀜)")
+              lines.push(...cells.map(line => `  ${line}`))
+            } else if (withSame || d.type !== "unchanged") {
+              const text = textOf(d.after ?? d.before)
+              lines.push(`${d.type === "added" ? "+" : d.type === "removed" ? "-" : " "} ${text.slice(0, cutIndex(text, 200))}${d.similarity !== undefined ? ` (${(d.similarity * 100).toFixed(0)}%)` : ""}`)
+            }
+          }
+          return lines.join("\n")
         }
+        const full = report(true)
 
         return {
-          content: [{ type: "text", text: capResponseText(lines.join("\n")) }],
+          content: [{ type: "text", text: full.length <= MAX_RESPONSE_CHARS ? full : capResponseText(report(false), undefined, "문서를 나눠 비교하거나 CLI kordoc compare --json 으로 전부 받으세요") }],
         }
       } catch (err) {
         return {
@@ -523,7 +544,7 @@ export function registerParseTools(mcp: McpServer): void {
 
   server.tool(
     "parse_chunks",
-    "문서를 RAG용 구조 청크 JSON으로 파싱합니다. 헤딩·개조식 위계(□○- / 1.·가.·1))가 breadcrumb 경로로 보존되고 표는 독립 청크로 나옵니다. 임베딩·인덱싱 전처리용. 자르기(토큰 상한·오버랩)는 소비자 몫입니다. 응답이 200,000자를 넘거나 chunk_offset 을 주면 청크 경계에서 끊은 { total, offset, next_offset, chunks } 객체로 답합니다: next_offset 을 chunk_offset 에 넣어 이어 받으세요.",
+    "문서를 RAG용 구조 청크 JSON으로 파싱합니다. 헤딩·개조식 위계(□○- / 1.·가.·1))가 breadcrumb 경로로 보존되고 표는 독립 청크로 나옵니다. 임베딩·인덱싱 전처리용. 자르기(토큰 상한·오버랩)는 소비자 몫입니다. 응답이 200,000자를 넘거나 chunk_offset 을 주면 청크 경계에서 끊은 { total, offset, next_offset, chunks } 객체로 답합니다: next_offset 을 chunk_offset 에 넣어 이어 받으세요. 청크 하나가 상한보다 크면 앞부분만 싣고 text_truncated 를 답니다(제목 없는 긴 문서): granularity: \"block\" 으로 나눠 받으세요.",
     {
       file_path: z.string().min(1).describe("대상 문서의 절대 경로 (HWP/HWPX/PDF/XLSX/CELL/DOCX/ODT)"),
       granularity: z.enum(["section", "block"]).default("section").describe("section=같은 breadcrumb 아래 연속 텍스트 병합(기본), block=IRBlock 1개=청크 1개"),

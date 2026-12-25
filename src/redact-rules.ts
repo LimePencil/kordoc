@@ -4,6 +4,7 @@
  */
 
 import type { RedactRule } from "./redact.js"
+import { localPhoneOk } from "./redact-local-phone.js"
 import { ADDRESS_VARIANTS, NAME_VARIANTS } from "./redact-name-address.js"
 
 /**
@@ -136,6 +137,8 @@ export interface Match {
   header: () => string | undefined
   /** 이 매치 앞에서 가장 가까이 끝난 탐지 — 인명 나열("A, B, C 등") 잇기 */
   prev: () => { rule: RedactRule; start: number; end: number } | undefined
+  /** 이 자리에서 끝난 탐지의 룰 — 앞 번호에 이은 나열("02-353-1234, 352-1234")을 걸린 곳 수와 무관하게 찾는다 */
+  endedAt: (pos: number) => RedactRule | undefined
 }
 
 export interface Variant {
@@ -183,10 +186,12 @@ const lineAround = (x: Match, n: number): { before: string; line: string } => {
   const s = x.m.input!
   const start = x.m.index as number
   const end = start + x.m[0].length
-  const from = Math.max(s.lastIndexOf("\n", start - 1) + 1, start - n)
-  const nl = s.indexOf("\n", end)
-  const to = Math.min(nl < 0 ? s.length : nl, end + n)
-  return { before: s.slice(from, start), line: s.slice(from, start) + s.slice(end, to) }
+  // 앞뒤 n자 안에서만 줄 끝을 찾는다: 줄바꿈 없는 긴 글에서 값마다 글 끝까지 훑지 않게
+  const pre = s.slice(Math.max(0, start - n), start)
+  const post = s.slice(end, end + n)
+  const nl = post.indexOf("\n")
+  const before = pre.slice(pre.lastIndexOf("\n") + 1)
+  return { before, line: before + (nl < 0 ? post : post.slice(0, nl)) }
 }
 
 /**
@@ -215,6 +220,12 @@ function rrnLooseOk(x: Match): boolean {
   return true
 }
 const LONG_NO_RE = /(?<!\d)\d{12,}(?!\d)/g
+/** 붙여 쓴 16자리 바로 앞의 다른 번호 이름표 — 라벨 사전에 없는 말까지 ("송장번호"·"거래 ID"·"문서확인번호 :"·"접수증"·"측정값"·"해시") */
+const LONG_ID_BEFORE_RE = /(?:번\s?호|코\s?드|주\s?문|송\s?장|거\s?래|승\s?인|접\s?수|납\s?부|등\s?기|증|값|키|해\s?시|(?<![A-Za-z])(?:ID|No|S\/N|key|hash|value))[^0-9A-Za-z가-힣\n]{0,6}$/i
+/** 누리집 주소 안의 번호 ("https://…/posts/4532…"·"?fbid=4532…") */
+const IN_URL_RE = /(?:\/\/|www\.)[^\s|<>"']*$|[?&]\w+=$/i
+/** 잘못 적은 전화 꼴("82-2-…"·"O2-…")이 다른 번호인 자리 ("제82-2-949-2318"·"품번 O2-7863-1310"). "매일경제 82-2-…" 의 "제" 는 낱말의 끝이다 */
+const PART_NO_BEFORE_RE = /(?:(?<![가-힣])제|품\s?번|규\s?격|도\s?면|문\s?서|형\s?식)[\s:：(]{0,3}$/
 
 // 공통 경계 — 숫자·영문·@·하이픈에 붙은 번호(더 긴 코드의 일부)는 제외. 밑줄은 경계다: 기입란("연락처: ____010-…____")과 첨부 이름
 // ("동의서_홍길동_010-….pdf")이 그렇다. 밑줄로 영숫자와 이은 구분자 없는 번호(NCS "0212340201_20v1")는 detect 가 이름표 있을 때만 받는다
@@ -227,6 +238,12 @@ const PHONE_AREA = "0(?:1[016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70|80|50[2-8])"
 const PHONE_SEP = "(?: {0,2}- {0,2}| {1,3}|[.·/~])"
 /** 전화번호 끝 경계 — 영숫자·@·하이픈이 붙으면 더 긴 코드(예산과목 064-1100-1131-301-210) */
 const PHONE_END = "(?![0-9A-Za-z@-])"
+
+/**
+ * 범위 꼬리가 붙은 끝 — "02-2345-7521-3"(7521~7523번), "(02)2345-7521-3". 하이픈 뒤 한두 자리에서 번호가 끝날 때만 받는다
+ * (예산과목 "064-1100-1131-301-210" 은 마디가 더 이어진다). 꼬리 숫자는 걸림·가림 밖에 둔다(rangeTailOk)
+ */
+const PHONE_END_OR_TAIL = `(?:${PHONE_END}|(?=-\\d{1,2}(?![0-9A-Za-z@-])))`
 
 /** 영문 전화 이름표에 바로 붙은 번호의 앞 경계 ("TEL02-450-1234", "H.P010-…") */
 const PHONE_LABEL_BEFORE = "(?<=(?<![A-Za-z])(?:[Tt]el|TEL|[Ff]ax|FAX|[Hh]\\.?[Pp]|[Mm]obile|[Pp]hone)\\.?)"
@@ -252,6 +269,19 @@ function phoneDigitsOk(pre: string, mid: string, last: string, bare: boolean): b
   return !bare || !/^0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4])$/.test(pre) || mid[0] !== "0"
 }
 
+/**
+ * 하이픈 범위 꼬리("7521-3")를 받을지. 꼬리는 끝자리보다 커야 하고(7521~7523), 휴대전화(잇달은 번호가 없다)·붙여 쓴 번호·계좌 이름표나 은행 이름 뒤
+ * ("농협 031-1234-5678-09")·다른 번호 이름표 뒤(예산과목·코드)는 종전대로 받지 않는다. 하이픈으로만 이은 꼴(dashed)은 계좌와 모양이 같아,
+ * 이름표가 없으면 열 번호를 넘는 꼬리("031-1234-5612-34")를 계좌로 둔다(끝 마디만 남겨 더 많이 가린다)
+ */
+function rangeTailOk(x: Match, mobile: boolean, bare: boolean, dashed = false): boolean {
+  const t = /^-(\d{1,2})/.exec(after(x, 3))
+  if (!t) return true
+  if (mobile || bare || has(x, "account") || BANK_BEFORE.test(before(x, 24)) || (has(x, "other") && !has(x, "phone"))) return false
+  const run = Number(t[1]) - Number(g(x, "last").slice(-t[1].length))
+  return run > 0 && (!dashed || run <= 10 || has(x, "phone"))
+}
+
 /** 손으로 친 하이픈 (앞뒤 빈칸 0~2칸). 주민번호·전화 규칙과 같은 폭 */
 const HYPHEN = " {0,2}- {0,2}"
 /** 띄운 하이픈 계좌 모양 안의 연-월-일 */
@@ -261,7 +291,13 @@ const SPACED_DATE_RE = /(?<!\d)(?:19|20)\d\d *- *(?:0?[1-9]|1[0-2]) *- *(?:0?[1-
  *  않는다. 글머리·강조 가림표 뒤(*hong@…, ●hong@…)와 문장 부호 뒤(.hong@…)는 허용. 첫 글자가 영숫자인 자리에서만 뒤를 본다: 가림표가
  *  길게 이어진 글에서 별표 자리마다 앞쪽 별표를 다 되짚어 글자 수의 제곱이었다(별표 4만 자 3.7초). 로컬파트 길이(100자)도 같은 까닭의 상한 */
 const EMAIL_START = "(?=[A-Za-z0-9])(?<![0-9A-Za-z%+])(?<![0-9A-Za-z][._\\-])(?<![A-Za-z0-9][*●○◯×#]+)"
-const EMAIL_DOMAIN = "(?<domain>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.(?<tld>[A-Za-z]{2,24}))(?![0-9A-Za-z-])"
+/**
+ * 도메인 마디 — 한글 도메인("hong@가온시.kr"·"hong@가온.한국")도. 최상위는 영문이거나 "한국" 이라 뒤에 붙은 조사("…kr로")는 넘지 않는다.
+ * 한 마디는 영문·숫자이거나 한글·숫자다: 섞어 받으면 조사가 붙은 주소 뒤의 마침표를 넘어("hong@korea.kr입니다.pdf" 의 "kr입니다" 가 한 마디)
+ * 파일 확장자 꼴 최상위로 읽혀 걸림이 통째로 빠졌다
+ */
+const EMAIL_LABEL = "(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?|[가-힣0-9](?:[가-힣0-9-]*[가-힣0-9])?)"
+const EMAIL_DOMAIN = `(?<domain>${EMAIL_LABEL}(?:\\.${EMAIL_LABEL})*\\.(?<tld>[A-Za-z]{2,24}|한국))(?![0-9A-Za-z-])`
 const FILE_EXT_TLD = /^(?:png|jpe?g|gif|bmp|svg|webp|tiff?|hwpx?|hwp|pdf|docx?|xlsx?|pptx?|txt|zip|csv|json|xml|html?|js|css|mp[34]|wav|avi|exe)$/i
 
 /**
@@ -379,6 +415,21 @@ export const RULES: Record<RedactRule, readonly Variant[]> = {
       ok: (x) => { const d = digitsOf(x.m[0]); return luhnValid(d) && !allSameDigit(d) },
       mask: ["mid"],
     },
+    { // 이름표 없는 붙여 쓴 16자리 — 룬 검사에 맞고 첫 자리가 카드 발급 머리(3·4·5·6·9)인 것. 아무 16자리나 열에 하나는 룬 검사에 맞으므로 좁게:
+      // 앞에 다른 번호 이름표("송장번호"·"거래 ID")가 없고, 누리집 주소 안이 아니고, 칸 하나를 다 차지한 값(번호 열)이 아니고, 가까이에 카드 꼴이 아닌 긴 숫자가 없을 때만.
+      // 코퍼스 한글 문서 3,913건의 맨 16자리는 4곳: 룬 검사에 맞는 3곳이 모두 카드번호(조회문 예시), 나머지 1곳은 같은 숫자 반복
+      re: /(?<![0-9A-Za-z@.-])(?<!\d,)(?<g1>\d{4})(?<mid>\d{8})(?<g4>\d{4})(?![0-9A-Za-z@-])(?![.,]\d)/dg,
+      ok: (x) => {
+        const d = x.m[0]
+        const near = before(x, 40), start = x.m.index as number
+        // 이름표만 본다: 앞 값이 주민번호·전화였다는 것(ctx)은 16자리에 문맥이 아니다
+        if (!/^[34569]/.test(d) || !luhnValid(d) || allSameDigit(d) || [...labelsBefore(x.m.input!, start)].some((c) => c !== "card") || (x.header() ?? "").trim() !== "") return false
+        if ((LONG_ID_BEFORE_RE.test(near) && !/card|카\s?드/i.test(near.slice(-20))) || /(?:\||<t[dh][^>]*>)\s*$/.test(near) || OTHER_AFTER_RE.test(after(x)) || /^\s?(?:건|원|개|번|[A-Za-z])/.test(after(x, 2)) || IN_URL_RE.test(before(x, 200))) return false
+        for (const m of x.m.input!.slice(Math.max(0, start - 200), start + 216).matchAll(LONG_NO_RE)) if (m[0].length !== 16 || !luhnValid(m[0])) return false
+        return true
+      },
+      mask: ["mid"],
+    },
   ],
   // 사업자등록번호 3-2-5 — 체크섬 유효 또는 사업자 라벨. 뒤 5자리(일련·검증번호) 마스크
   brn: [
@@ -408,10 +459,11 @@ export const RULES: Record<RedactRule, readonly Variant[]> = {
   // 뒤에 "-"가 붙으면 더 긴 코드(예산과목 064-1100-1131-301-210)의 일부라 제외.
   phone: [
     { // 국내 일반: 휴대폰·지역·070/080/060·050x 안심번호. 구분자 -·공백·온점(PHONE_SEP) 또는 무구분
-      re: new RegExp(`(?:(?<![0-9A-Za-z@+-])|${PHONE_LABEL_BEFORE})(?<pre>${PHONE_PREFIX})(?<s1>${PHONE_SEP}?)(?<mid>\\d{3,4})(?<s2>${PHONE_SEP}?)(?<last>\\d{4})${PHONE_END}`, "dg"),
+      re: new RegExp(`(?:(?<![0-9A-Za-z@+-])|${PHONE_LABEL_BEFORE})(?<pre>${PHONE_PREFIX})(?<s1>${PHONE_SEP}?)(?<mid>\\d{3,4})(?<s2>${PHONE_SEP}?)(?<last>\\d{4})${PHONE_END_OR_TAIL}`, "dg"),
       ok: (x) => {
         const pre = g(x, "pre")
         const bare = g(x, "s1") === ""
+        if (!rangeTailOk(x, pre.startsWith("01"), g(x, "s2") === "", true)) return false
         if (!phoneSepsOk(x, g(x, "s1"), g(x, "s2"), pre.startsWith("01"))) return false
         if (!phoneDigitsOk(pre, g(x, "mid"), g(x, "last"), bare)) return false
         if (serialBefore(x)) return false
@@ -424,18 +476,36 @@ export const RULES: Record<RedactRule, readonly Variant[]> = {
       mask: ["mid"],
     },
     { // 괄호 지역번호: (02) 123-4567, (042)481-6300
-      re: new RegExp(`(?<![0-9A-Za-z@])\\((?<pre>${PHONE_AREA})\\) ?(?<mid>\\d{3,4})(?<s2>${PHONE_SEP}?)(?<last>\\d{4})${PHONE_END}`, "dg"),
-      ok: (x) => phoneDigitsOk(g(x, "pre"), g(x, "mid"), g(x, "last"), false) && (g(x, "s2") !== "." || !/^\.\d/.test(after(x, 2))),
+      re: new RegExp(`(?<![0-9A-Za-z@])\\((?<pre>${PHONE_AREA})\\) ?(?<mid>\\d{3,4})(?<s2>${PHONE_SEP}?)(?<last>\\d{4})${PHONE_END_OR_TAIL}`, "dg"),
+      ok: (x) => phoneDigitsOk(g(x, "pre"), g(x, "mid"), g(x, "last"), false) && (g(x, "s2") !== "." || !/^\.\d/.test(after(x, 2)))
+        && rangeTailOk(x, false, g(x, "s2") === ""),
       mask: ["mid"],
     },
     { // 지역번호 뒤 닫는 괄호: 02)450-1234
-      re: new RegExp(`(?<![0-9A-Za-z@(+-])(?<!\\d\\.)(?<pre>${PHONE_AREA})\\) ?(?<mid>\\d{3,4})(?<s2>${PHONE_SEP})(?<last>\\d{4})${PHONE_END}`, "dg"),
-      ok: (x) => phoneDigitsOk(g(x, "pre"), g(x, "mid"), g(x, "last"), false) && (g(x, "s2") !== "." || !/^\.\d/.test(after(x, 2))),
+      re: new RegExp(`(?<![0-9A-Za-z@(+-])(?<!\\d\\.)(?<pre>${PHONE_AREA})\\) ?(?<mid>\\d{3,4})(?<s2>${PHONE_SEP})(?<last>\\d{4})${PHONE_END_OR_TAIL}`, "dg"),
+      ok: (x) => phoneDigitsOk(g(x, "pre"), g(x, "mid"), g(x, "last"), false) && (g(x, "s2") !== "." || !/^\.\d/.test(after(x, 2)))
+        && rangeTailOk(x, false, false),
       mask: ["mid"],
     },
-    { // 국제 표기: +82 10-1234-5678, +82-2-123-4567, +82 (0)10 1234 5678, +821012345678
-      re: new RegExp(`(?<![0-9A-Za-z@+])(?<cc>\\+82|\\(\\+82\\))(?<s0>[-. ]?)(?:\\(0\\) ?)?(?<pre>1[016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70|80)(?<s1>${PHONE_SEP}?)(?<mid>\\d{3,4})(?<s2>${PHONE_SEP}?)(?<last>\\d{4})${PHONE_END}`, "dg"),
+    { // 국제 표기: +82 10-1234-5678, +82-2-123-4567, +82 (0)10 1234 5678, +821012345678, 지역번호를 괄호에 넣은 +82 (2) 345-3137
+      re: new RegExp(`(?<![0-9A-Za-z@+])(?<cc>\\+82|\\(\\+82\\))(?<s0>[-. ]?)(?:\\(0\\) ?)?\\(?(?<pre>1[016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70|80)\\)?(?<s1>${PHONE_SEP}?)(?<mid>\\d{3,4})(?<s2>${PHONE_SEP}?)(?<last>\\d{4})${PHONE_END}`, "dg"),
       ok: (x) => phoneSepsOk(x, g(x, "s1"), g(x, "s2"), g(x, "pre")[0] === "1") && phoneDigitsOk("0" + g(x, "pre"), g(x, "mid"), g(x, "last"), g(x, "s1") === ""),
+      mask: ["mid"],
+    },
+    { // + 없이 적은 국제 번호 — "82-2-3456-1060"(하이픈으로 이은 것), 전화 라벨이 있으면 "82 (2) 3456-1060" 도. 휴대전화는 계좌 모양이라 라벨이 있을 때만
+      re: new RegExp(`(?<![0-9A-Za-z@+.-])(?<cc>82)(?<s0> ?- ?| ?(?=\\())\\(?(?<pre>1[016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70|80)(?<s1>\\) ?-? ?|-)(?<mid>\\d{3,4})-(?<last>\\d{4})${PHONE_END}`, "dg"),
+      ok: (x) => phoneDigitsOk("0" + g(x, "pre"), g(x, "mid"), g(x, "last"), false)
+        && (has(x, "phone") || (x.ctx().size === 0 && g(x, "s0") === "-" && g(x, "s1") === "-" && g(x, "pre")[0] !== "1" && !PART_NO_BEFORE_RE.test(before(x, 8)))),
+      mask: ["mid"],
+    },
+    { // 0 을 영문 O 로 친 번호 — "O2-6345-3473"·"O1O-1234-5678"
+      re: new RegExp(`(?<![0-9A-Za-z@+.-])(?<pre>[Oo](?:1[Oo016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70|80)|01[Oo])-(?<mid>\\d{3,4})-(?<last>\\d{4})${PHONE_END}`, "dg"),
+      ok: (x) => !/^0+$/.test(g(x, "mid") + g(x, "last")) && !serialBefore(x) && (has(x, "phone") || (!has(x, "other") && !PART_NO_BEFORE_RE.test(before(x, 8)))),
+      mask: ["mid"],
+    },
+    { // 자리를 잘못 나눈 번호 — "전화 052-4560-789"(052-456-0789). 전화 이름표 바로 뒤에서만
+      re: new RegExp(`(?<![0-9A-Za-z@+-])(?<pre>0(?:3[1-3]|4[1-4]|5[1-5]|6[1-4]|2))-(?<mid>\\d{4})-(?<last>\\d{3})${PHONE_END}`, "dg"),
+      ok: (x) => /(?:전\s?화|전\s?송|팩\s?스|연\s?락\s?처|☎|☏|(?<![A-Za-z])(?:tel|fax))[^0-9A-Za-z가-힣]{0,6}$/i.test(before(x, 24)),
       mask: ["mid"],
     },
     { // 82 를 붙여 쓴 국제 번호(821023456789). + 없이는 다른 숫자와 같아 전화 라벨이 있을 때만
@@ -590,3 +660,20 @@ export const RULES: Record<RedactRule, readonly Variant[]> = {
   address: ADDRESS_VARIANTS,
   name: NAME_VARIANTS,
 }
+
+/**
+ * 지역번호 없는 전화("☎2345-6789"·"이가온 과장(2345-1450)") — 전화로 쓰인 자리인지는 localPhoneOk. 국번은 2~9 로 시작한다("1200-1500"·"0900-1800"·
+ * 쪽 범위 "1298-1326" 은 아님). 뒤에 하이픈이 붙으면 범위 꼬리("7521-3")까지만. 지역번호 있는 번호처럼 국번을 가린다
+ */
+const LOCAL_PHONE: readonly Variant[] = [{
+  re: new RegExp(`(?:(?<![0-9A-Za-z@+-])(?<!\\d\\.)(?<!(?<![\\d-])\\d{1,3},)|${PHONE_LABEL_BEFORE})(?<mid>[2-9]\\d{2,3})-(?<last>\\d{4})(?![0-9A-Za-z@])(?!-[A-Za-z-]|-\\d{1,2}[0-9A-Za-z@-])`, "dg"),
+  ok: localPhoneOk,
+  mask: ["mid"],
+}]
+
+/**
+ * 탐지 차례 — RULE_PRIORITY 그대로이되 지역번호 없는 전화는 주소 뒤에 돈다. 전화 열이나 "연락처" 뒤에 적은 주소의 동-호("자양로 117, 302-1502")가
+ * 전화로 먼저 잡히면 그 주소가 통째로 빠진다
+ */
+export const DETECT_STEPS: ReadonlyArray<readonly [RedactRule, readonly Variant[]]> = RULE_PRIORITY.flatMap((r): Array<readonly [RedactRule, readonly Variant[]]> =>
+  r === "address" ? [[r, RULES[r]], ["phone", LOCAL_PHONE]] : [[r, RULES[r]]])

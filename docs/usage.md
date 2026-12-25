@@ -26,7 +26,7 @@ npx -y kordoc setup
 ```
 
 Codex: `codex plugin marketplace add chrisryugj/kordoc` 후 `codex plugin add kordoc@kordoc`.
-플러그인에는 `kordoc` 스킬이 들어 있으며 MCP 서버(`npx -y kordoc mcp`)를 등록합니다.
+Claude 플러그인은 [KorDoc 스킬](../plugins/kordoc/README.md)만 제공합니다. Codex 플러그인은 스킬과 로컬 MCP 서버를 함께 등록합니다.
 `.hwp`/`.hwpx` 파일이나 공문서 작성 요청에 스킬이 자동으로 켜집니다.
 
 ### 라이브러리 · CLI
@@ -97,6 +97,7 @@ if (result.success) {
 | `scriptTags` | `--script-tags` · `--no-script-tags` | 위·아래첨자를 `<sup>`·`<sub>` 로("10⁴ m²" 가 "104 m2" 로 펴지지 않게). 기본: HWPX·HWP·DOCX·PPTX·PPT·ODT·XLSX(서식 있는 칸 글 run 의 vertAlign)·XLS(공유 문자열 서식 run 글꼴의 위·아래첨자) 켬, PDF 끔(논문·수식 PDF 는 `true` 권장) |
 | `images` | `--no-images` | `false` 면 이미지 바이트를 싣지 않음(그림 자리 표시는 남김, PDF 는 큰 그림을 디코딩하지 않아 깨진 그림에도 자리 표시가 남음) |
 | `plain` | `--plain` | 그림 자리 표시·링크 URL·밑줄·굵게 없이 글 위주 Markdown(제목·목록·표 구조 유지, `blocks` 는 그대로). 첨자 `<sup>`·`<sub>` 는 `10^4`·`H_2O` 로 |
+| `joinSpacedLabels` | — | 폭을 맞추려고 한 글자씩 띄어 친 이름표를 Markdown 에서 붙임(`성 명` → `성명`, `○ 사 업 비 : 3억원` → `○ 사업비 : 3억원`). 붙이는 자리는 둘: 표 칸(칸 안 줄) 전부가 한 글자씩 띄운 한글 2~6자, 줄 머리(글머리표·번호 뒤)의 그런 무리 바로 뒤가 쌍점. 문장 속 한 글자 낱말(`할 수`·`일 때`)과 기입 빈칸(`년 월 일`·`제 호`)은 그대로. 기본 꺼짐(원문 빈칸 그대로), 모든 형식 같은 규칙, `blocks` IR 은 그대로 |
 | `htmlTables` | `--html-tables` | 모든 표를 HTML 로, 태그마다 한 줄씩 들여써서(첫 행 `<th>`) |
 | `htmlCellLinks` | `--html-cell-links` | HTML 표 셀의 `[텍스트](URL)`·URL 을 `<a href>` 로(뷰어에서 클릭). 기본 꺼짐 — LLM·RAG 에는 주소를 두 번 싣는 표기 |
 | `tableFormat` | `--table-format gfm` | `"gfm"`: 모든 표를 HTML 없이 GFM 파이프 표로(세로 병합 칸은 덮인 행마다 같은 값, 가로 병합 칸은 시작 칸에만 값). 셀 안 표는 부모 표 뒤 독립 표로 꺼내고 관계를 `<!-- <table id="t2" parent_id="t1" /> -->` 표지로 남김(RAG 색인용, `htmlTables: true` 와 함께 못 씀). 다른 값은 `success: false` 로 거절 |
@@ -107,7 +108,7 @@ if (result.success) {
 | `keepTrailingEmptyCols` | `--keep-empty-cols` | 표 오른쪽 끝 빈 열(서식 입력란) 보존. HWPX·HWP 5.x 는 통째로 빈 한 칸 입력 상자(1열 표)도 HTML 표로 낸다 — `patch` 는 편집본이 이 추출에서 나왔는지 표 모양으로 알아서 맞춘다 |
 | `keepEmptyParagraphs` | `--keep-empty-paragraphs` | 빈 문단 보존 — 원문 문단 수 = 줄 수(HWPX) |
 | `includeFieldPlaceholders` | `--include-field-placeholders` | 미기입 누름틀 안내문도 출력(HWPX·HWP5). DOCX 는 아직 채우지 않은 콘텐츠 컨트롤(`w:showingPlcHdr`)의 안내문("텍스트를 입력하려면 여기를 클릭하세요." 등), ODT 는 채울 자리 표지 `text:placeholder` 의 글 |
-| `memos` | `--memos` | 메모(한글 메모 넣기)를 문서 끝 "메모" 절로. 메모 목록은 옵션 없이도 결과 `memos`(메모 글·붙은 글·문단·작성자·시각·블록 순번, HWPX·HWP5·DOCX 메모·XLSX·CELL 칸 메모·ODT 메모·PPTX·PPT 슬라이드 메모) |
+| `memos` | `--memos` | 메모(한글 메모 넣기)를 문서 끝 "메모" 절로. 메모 목록은 옵션 없이도 결과 `memos`(메모 글·붙은 글·문단·작성자·시각·블록 순번, HWPX·HWP5·DOCX 메모·CELL 칸 메모·XLSX 칸 메모와 스레드 댓글(답글마다 하나)·ODT 메모·PPTX·PPT 슬라이드 메모) |
 | `dedupeRunningHeaders` | `--dedupe-headers` | HWP5 레이아웃 표의 쪽마다 반복된 러닝 헤더 제거(붙임별 재번호도 지울 수 있어 opt-in) |
 | `inlineImages` | `--inline-images` | 이미지를 base64 data URI 로 인라인(BMP→PNG, HWP5. 쪽별 마크다운 `pages` 와 CLI `--format chunks` 청크 글에도) |
 | `imageFormat` | `--image-format webp` | 그림 형식. 지정하지 않으면 LLM 이 읽는 형식으로 정규화: 주요 LLM API(Claude·OpenAI·Gemini)가 모두 받는 PNG·JPEG·WebP 는 원본 그대로, 그 밖(BMP·GIF·TIFF·AVIF·HEIC·SVG)은 PNG, PDF 는 PNG. 지정하면 모든 그림이 그 형식(파일명·MIME·바이트가 같은 형식, 형식은 바이트로 판정): `"png"` 는 PNG, `"webp"` 는 무손실 WebP(`exact`, PDF 그림 200개 실측 25.5 → 14.8MB·인코딩 CPU 3.25 → 8.6초). EXIF 회전·ICC·CMYK·움직이는 GIF·SVG 는 보이는 그림으로 맞춘다. 바꿀 수 없는 그림(WMF·EMF, 못 읽는 BMP·손상, WebP 16,383px 초과)은 원본 형식으로 내고 경고. 문서 2,782개 실측: png 4,099 → 775MB, webp 4,099 → 504MB. optional dependency `sharp` 필요 |
@@ -236,7 +237,7 @@ await markdownToHwpx(md, {
 
 ### 레이아웃 보존 렌더
 
-한컴이 HWPX 에 저장한 조판 캐시로 원본 모양을 그대로 그립니다(서버에 한컴 불필요). 캐시가 없는 생성본은 내장 reflow 엔진이 조판합니다. 수식 개체는 저장된 상자 자리에 분수·첨자·근호·행렬 모양으로 그립니다.
+한컴이 HWPX 에 저장한 조판 캐시로 원본 모양을 그대로 그립니다(서버에 한컴 불필요). 캐시가 없는 생성본은 내장 reflow 엔진이 조판합니다. 수식 개체는 저장된 상자 자리에 분수·첨자·근호·행렬 모양으로 그립니다. 차트와 엑셀 같은 OLE 개체는 한글이 문서에 함께 저장한 그림으로 그리고, 그 그림이 없는 차트는 차트 자료로 그립니다.
 
 ```typescript
 import { renderHwpxToSvg, renderDocument, extractRenderedRegions } from "kordoc"
@@ -394,6 +395,69 @@ HWP 5.x 에서 원본 줄 위치를 남기려면 `--keep-lineseg` 를 주세요 
 내용만 새로 써서 `patch 견본.hwpx 새문서.md -o 새문서.hwpx` 합니다. `generate` 는 kordoc 기본 서식으로 다시 짜서 견본의 로고·결재란·글꼴이 남지 않습니다.
 
 반영하지 못한 편집은 `skipped` 에 사유와 함께 나오고, 하나라도 있으면 CLI 종료 코드는 2입니다.
+HWPX 원본에서 표 열 추가처럼 제자리에 반영하지 못한 편집이 있으면 원본을 견본으로 새로 쓴 대체본(`<출력>.rewrite.hwpx`)도 냅니다. 편집한 글은 다 들어가지만 본문과 표의 그림은 빠지며, 빠지거나 달라진 것은 ⚠️ 줄(`--json` 은 `warnings`)에 나옵니다.
+
+#### 건너뜀 사유 코드
+
+`skipped` 의 항목마다 `reasonCode` 가 있습니다. `reason` 문장은 사람이 읽는 글이라 판이 바뀌며 다듬고, 코드는 그대로 둡니다. 프로그램에서 사유를 가를 때는 코드를 씁니다.
+목록은 `PATCH_SKIP_CODES`(타입 `PatchSkipCode`)로 내보냅니다. CLI `patch --json` 의 `skipped` 와 MCP `patch_document` 결과의 「사유 코드(위 차례): …」 줄(미적용 줄과 같은 차례)에도 같은 코드가 나오고, 세션 `capability()` 의 잠금 사유에도 같은 목록의 `reasonCode` 가 있습니다.
+`partial: true` 인 항목(아래 표의 「부분 적용」)은 편집을 적용했지만 편집본과 다른 데가 있다는 알림입니다.
+
+| 코드 | 뜻 |
+|---|---|
+| `BLOCK_OUT_OF_RANGE` | 블록 번호가 문서 범위 밖 |
+| `CELL_OUT_OF_RANGE` | 칸 좌표가 표 범위 밖 |
+| `DUPLICATE_EDIT` | 같은 블록·칸·문단을 두 번 고침. 먼저 것만 적용 |
+| `EDIT_FORMAT` | 편집 값의 꼴이 틀림(글이 문자열이 아님, 표 블록에 칸 편집이 아님, 편집한 HTML 표를 못 읽음) |
+| `SOURCE_MAP_MISS` | 문단·블록·구역의 원문 자리를 찾지 못함(머리말·글상자·캡션 영역, 글 불일치) |
+| `TABLE_MAP_MISS` | 표를 원문 표와 맞대지 못함(표 수·좌표·칸 경계 불일치) |
+| `CELL_MAP_MISS` | 칸을 원문 칸과 맞대지 못함(좌표·글 불일치) |
+| `MERGED_CELL` | 병합에 가려진 칸 |
+| `COARSE_ALIGN` | 편집이 많은 큰 문서라 짝이 미덥지 않은 블록 |
+| `VERIFY_MISMATCH` | 고친 뒤 다시 읽은 글이 편집과 달라 되돌림 |
+| `UNSUPPORTED_BLOCK` | 고칠 수 없는 종류의 블록(그림·구분선 등)이거나 그 블록에 맞지 않는 편집 |
+| `CAPTION_EDIT` | 표 캡션 |
+| `BLOCK_KIND_CHANGE` | 블록 종류 바꾸기(문단 ↔ 표 등) |
+| `STYLE_ONLY` | 글은 그대로 두고 서식·제목 수준만 바꾼 편집 |
+| `STYLE_NOT_APPLIED` | 글은 넣었으나 강조·첨자 서식을 글자 모양으로 만들지 못함(부분 적용) |
+| `MATH_EDIT` | 수식 고치기·넣기·지우기 |
+| `INLINE_OBJECT` | 수식·겹친 글자·양식 개체·누름틀 자리에 걸친 편집 |
+| `CONTROL_CHAR` | 제어 문자(탭·필드 등)가 든 새 글이나 문단 |
+| `RANGE_TAG` | 범위 태그(형광펜·글자 스타일) 문단을 통째로 바꾸는 편집 |
+| `WHITESPACE_UNSTABLE` | 다시 읽으면 공백이 달라지는 글 |
+| `FORCED_LINE_BREAK` | 강제 줄바꿈이 든 문단·칸의 줄 경계를 지킬 수 없음 |
+| `PARA_SPLIT` | 한 문단이 여러 블록으로 나뉜 조각의 부분 수정 |
+| `HEAD_MARKER` | 문단 머리 기호(글머리표·자동 번호)는 문단 모양이라 글만 적용(부분 적용) |
+| `HWP_RECORD_UNSAFE` | HWP 5.x 레코드 구성이 예상과 달라 안전하게 고칠 수 없음 |
+| `TEXT_SLOT_MISSING` | 글을 넣을 문단·글 자리를 만들 수 없음(문단 없는 빈 칸 등) |
+| `FOOTNOTE_MARK` | 각주 표기·참조 부호 지우기. 각주는 두고 본문만 적용 |
+| `FOOTNOTE_TEXT` | 각주 글 편집을 반영하지 못함. 본문만 적용 |
+| `CELL_COMPLEX` | 중첩 표·글상자·서식 조각이 든 칸이라 글 자리를 믿을 수 없음 |
+| `CELL_IMAGE` | 칸 안 그림 바꾸기 |
+| `CELL_OBJECT_MOVE` | 칸 안 그림·표의 자리 옮기기. 원래 자리에 둠 |
+| `NESTED_TABLE` | 중첩 표 넣기·지우기, 너무 깊은 중첩 |
+| `CELL_LINE_CHANGE` | 칸 안 줄(문단) 수를 바꾸는 편집을 반영하지 못함 |
+| `CELL_LINE_MERGED` | 칸에 더한 줄을 새 문단 대신 마지막 문단에 합쳐 넣음(부분 적용) |
+| `CELL_LINE_LEFT_EMPTY` | 칸에서 지운 줄의 문단이 빈 문단으로 남음(부분 적용) |
+| `NO_EDITABLE_CELL` | 고칠 수 있는 칸이 없는 표(편집 가능성 판정에만 나옴) |
+| `TABLE_STRUCTURE` | 열 수·칸 수·병합 바꾸기 |
+| `TABLE_ROW_CHANGE` | 행 넣기·지우기를 반영하지 못함 |
+| `TABLE_ROW_KEPT` | 1열 표에서 지운 행이 빈 행으로 남음(부분 적용) |
+| `EMPTY_TABLE` | 내용이 없는 새 표 |
+| `TABLE_BORDER_MISSING` | 새 표의 테두리 정의를 만들 수 없음 |
+| `STRUCTURE_OFF_ADD` | structure: false 라 블록 넣기를 건너뜀 |
+| `STRUCTURE_OFF_REMOVE` | structure: false 라 블록 지우기를 건너뜀 |
+| `BLOCK_ADD_UNSUPPORTED` | 이 블록은 넣을 수 없음(종류·자리·본뜰 문단) |
+| `BLOCK_REMOVE_UNSUPPORTED` | 이 블록은 지울 수 없음(종류·자리·개체가 든 문단) |
+| `OBJECT_PARA_TEXT_ONLY` | 개체·구역 정의가 든 문단은 두고 글만 비움(부분 적용) |
+| `NEW_PARA_PLACEMENT` | 새 문단이 편집본과 다른 자리에 들어감(부분 적용) |
+| `NEW_HEADING_PLAIN` | 본뜰 제목 문단이 없어 새 제목을 본문 모양으로 넣음(부분 적용) |
+| `IMAGE_SWAP_NOT_FOUND` | 바꿀 원본 그림 자리를 찾지 못함 |
+| `IMAGE_SWAP_SHARED` | 같은 그림을 여러 곳에서 써 한 곳만 바꿀 수 없음 |
+| `IMAGE_SWAP_NO_FILE` | 새 그림 파일을 읽지 못함 |
+| `IMAGE_SWAP_FORMAT` | 바꿀 수 없는 그림 형식 |
+| `IMAGE_SWAP_FAILED` | 그림을 바꾸는 중 오류 |
+| `LINK_AS_TEXT` | 링크를 하이퍼링크로 만들지 못해 글자 그대로 넣음(부분 적용) |
 
 ## 💻 CLI
 
@@ -500,15 +564,17 @@ npx kordoc watch ./문서 --webhook https://api/hook  # 웹훅 알림
   있으면("가온시청 031-123-4567" 안의 번호) 남기고, 글자 일부만 겹치면 가립니다(남길 "김민수" 가 다른 사람 "김민" 을 남기지 않게). 주소의 번지 하이픈은 값으로 봅니다
   (남길 "자양로 117" 은 "자양로 11-7" 을 남기지 않음). 본문·표·머리말·
   미리보기 글 어디서나 같은 기준이고 재검사도 남긴 글을 잔존으로 세지 않습니다. 문서 정보·메모의 작성자 칸은 남길 글이어도 가립니다.
-  `--json` 리포트의 `kept` 는 본문에서 걸렸지만 남긴 곳 수입니다. 같은 비교 함수는 라이브러리 `redactKeepMatcher(keep)` 입니다.
+  `--json` 리포트의 `kept` 는 본문에서 걸렸지만 남긴 곳 수입니다. 파일을 여럿 주면 리포트 배열에 실패한 파일도 `output: null` 과 `error`·`code` 로 들어갑니다(한 파일이 실패하면 `null`). 같은 비교 함수는 라이브러리 `redactKeepMatcher(keep)` 입니다.
 - `redact --model` 은 인명·주소를 사전·문맥 룰과 함께 학습 모델 [schift-io/schift-ko-pii-ax-v1](https://huggingface.co/schift-io/schift-ko-pii-ax-v1)
   로도 찾습니다(name·address 룰을 함께 켬). 룰이 일부러 놓치는 문맥 없는 맨 이름("이수아는 …"), 가린 이름(`홍○동`·`김영*`), 띄어 쓴
   이름(`정 하 늘`), 동·지번만 있는 주소까지 잡고, 가리는 서식은 룰과 같습니다(성·시·군·구는 남김). 처음 한 번 int8 모델(151MB, `--model q4` 는
   81MB)을 `~/.cache/kordoc/models/schift-pii/` 에 받고 SHA-256 을 대조하며, `onnxruntime-node`(optional dependency)가 필요합니다. 512토큰
   조각마다 CPU 로 수십~200ms 가 더 듭니다. 폐쇄망은 온라인 PC 의 같은 캐시 폴더 파일을 반입하세요. 모델은 Schift License v2.0(Apache 2.0 +
   직전 회계연도 매출 1천만 달러 초과 법인의 영리 사용 제한, 연구·평가·비영리는 항상 허용)이라 npm 패키지에 들어 있지 않고 켤 때만 받습니다.
-- `watch -d` 는 하위 폴더 구조를 그대로 둡니다. 이름이 같고 확장자만 다른 문서(`보고서.hwpx`·`보고서.pdf`)는 먼저 변환한 쪽이 `보고서.md`, 다음 쪽은 확장자를 넣은 `보고서.pdf.md` 로 저장하고 로그에 알립니다.
+- `watch -d` 는 하위 폴더 구조를 그대로 둡니다. 이름이 같고 확장자만 다른 문서(`보고서.hwpx`·`보고서.pdf`)는 먼저 변환한 쪽이 `보고서.md`, 다음 쪽은 확장자를 넣은 `보고서.pdf.md` 로 저장하고 로그에 알립니다. 마크다운 결과의 그림은 `kordoc -d` 처럼 `images/<결과 이름>/` 에 저장합니다(`--format json` 은 JSON 안 base64). `--format` 은 변환과 같은 값(`markdown`·`md`·`json`·`chunks`)을 받습니다.
 - `check-ocr-models`·`check-formula-models` 는 없는 모델을 내려받습니다 — 상태만 보려면 `--status-only`.
+- 윈도우 명령 창·PowerShell 은 `*` 를 풀지 않고 넘깁니다. 여러 파일을 받는 명령(변환·`to-hwpx`·`redact`·`pack build`)은 `*.pdf` 같은 이름을 직접 풉니다. PowerShell 5.1 의 `>` 는 한글을 깨뜨리니 파일로 받을 때는 `-o` 를 쓰세요.
+- 글 파일(`generate`·`lint` 원고, `patch` 편집본, `fill -j`·`--rows` 의 JSON·CSV)은 UTF-8, UTF-16(BOM 있음), CP949 를 가려 읽습니다. 한국어 윈도우의 엑셀 CSV 와 메모장 ANSI 저장본도 그대로 줄 수 있습니다.
 - `lint` 에 HWPX·HWP·PDF 등 문서를 주면 본문을 파싱해 검사합니다. 파싱한 글은 연속 공백이 접히고 원문 굵게가 `**` 로
   옮겨지므로 "끝."·붙임 2타와 강조 남발 규칙은 원고(md/txt)에서만 봅니다. `--numbers`·`--styles` 결과는 확인 목록이라 exit 코드에 영향이 없습니다.
 - `generate` 는 생성형 AI 채팅창에서 붙여 넣은 흔적(보이지 않는 글자·`【…†…】` 인용 표시·이스케이프된 `\*\*굵게\*\*`)을 정리하고 경고로 알립니다.
@@ -525,7 +591,7 @@ npx kordoc watch ./문서 --webhook https://api/hook  # 웹훅 알림
 { "success": false, "fileType": "hwpx", "file": "보고서.hwpx", "error": "암호화된 문서입니다 …", "code": "ENCRYPTED" }
 ```
 
-- 실패는 언제나 `success:false` 객체라 성공 출력(텍스트·배열)과 겹치지 않습니다. 여러 파일이면 실패마다 한 줄씩 나옵니다.
+- 실패는 언제나 `success:false` 객체라 성공 출력(텍스트·배열)과 겹치지 않습니다. 여러 파일이면 실패마다 이 객체가 하나씩 이어서 나옵니다(들여쓴 여러 줄이라 줄 단위로 끊어 읽으면 안 됩니다).
 - 종료 코드와 필드는 유지되고 `code` 값은 추가만 됩니다. `error` 문구는 사람용이라 계약이 아닙니다.
 
 | `code` | 의미 |
@@ -586,7 +652,7 @@ Windows 에서 Claude Desktop 이 `.cmd` 를 못 찾으면 `"command": "cmd", "a
 | `parse_pages` | 특정 쪽 범위만. 조판 캐시 없는 HWP·HWPX 도 줄을 다시 짜서 센 쪽으로(`reflow_pages=false` 면 섹션 근사) |
 | `parse_table` | N번째 표만 |
 | `parse_chunks` | RAG 구조 청크 JSON — 헤딩·개조식 위계 breadcrumb + 표 독립 청크. `row_pages` 를 켜면 표 청크에 행별 원본 쪽 범위 |
-| `compare_documents` | 두 문서 비교 (교차 포맷) |
+| `compare_documents` | 두 문서 비교 (교차 포맷). 바뀐 블록은 이후 글 아래 `이전:` 글, 표는 바뀐 칸마다 이전 → 이후. 200,000자를 넘으면 같은 블록 줄을 뺀다 |
 | `parse_form` | 양식 필드를 JSON 으로. 200,000자를 넘으면 필드 경계에서 끊고 `next_offset` 을 준다(`field_offset` 으로 이어 받기) |
 | `fill_form` | 양식에 값 채우기 (HWPX 서식 보존, 서식·유일성 가드, 내장 `template`, 값 JSON 파일 `fields_file` — 값이 대화에 안 남고 응답은 글자 수만). 값이 덮인 키와 넣지 않은 칸의 이유는 응답의 ⚠️ 줄 |
 | `patch_document` | 편집한 Markdown 을 원본 HWPX/HWP 에 서식 보존 반영 |
@@ -624,7 +690,7 @@ Windows 에서 Claude Desktop 이 `.cmd` 를 못 찾으면 `"command": "cmd", "a
 
 ZIP 종류를 가르려면 `detectFormat()` 이 `hwpx` 일 때 `await detectZipFormat(buffer)` 를 쓰세요.
 
-<a id="형식별-함수"></a>**형식별 함수**(`parseHwpx`·`parsePdf` 등)는 파서 옵션만 적용합니다. `parse()` 가 결과에 거는 후처리 옵션, 곧 `images: false` 의 이미지 바이트 떼기, `classifyTables`, `rowPages`, `plain`, `htmlTables`, `htmlCellLinks`, 쪽별 마크다운 `pages` 결과, `signal` 은 보지 않습니다. 같은 결과가 필요하면 `parse()` 를 쓰세요(쪽별 마크다운은 `blocksToPages(result.blocks)` 로도 얻습니다). 함께 쓸 수 없는 옵션(`htmlTables: true` 와 `tableFormat`), 모르는 `tableFormat` 값, 틀린 OCR 옵션 값은 `parse()` 와 같은 규칙으로 거절합니다(`success: false`).
+<a id="형식별-함수"></a>**형식별 함수**(`parseHwpx`·`parsePdf` 등)는 파서 옵션만 적용합니다. `parse()` 가 결과에 거는 후처리 옵션, 곧 `images: false` 의 이미지 바이트 떼기, `classifyTables`, `rowPages`, `plain`, `joinSpacedLabels`, `htmlTables`, `htmlCellLinks`, 쪽별 마크다운 `pages` 결과, `signal` 은 보지 않습니다. 같은 결과가 필요하면 `parse()` 를 쓰세요(쪽별 마크다운은 `blocksToPages(result.blocks)` 로도 얻습니다). 함께 쓸 수 없는 옵션(`htmlTables: true` 와 `tableFormat`), 모르는 `tableFormat` 값, 틀린 OCR 옵션 값은 `parse()` 와 같은 규칙으로 거절합니다(`success: false`).
 
 ### 비교 · 양식 · 편집
 
@@ -656,6 +722,7 @@ ZIP 종류를 가르려면 `detectFormat()` 이 `hwpx` 일 때 `await detectZipF
 | `renderHtml(blocks, options?)` | IRBlock[] → 인쇄용 HTML (puppeteer 불필요, 원문 HTML 은 허용 태그만 통과 + CSP) |
 | `renderHwpxToSvg(buffer, options?)` | HWPX → 레이아웃 보존 SVG — 다페이지·형광펜·도형, 캐시 없으면 `reflow` |
 | `renderDocument(입력, { format, pages?, … })` | HWPX·HWP(5.x) → 쪽별 svg/png/jpeg·문서 html/pdf 자산 + `RenderScene`(쪽 로컬 pt bbox·결정적 region id) |
+| `rasterizePageSvg(쪽 SVG, 폭pt, 높이pt, { format?, maxWidthPx?, … })` | 쪽 SVG 한 장(문자열) → png/jpeg. 쪽 SVG 를 sharp(librsvg)에 바로 넘기면 글자 자리가 어긋남(`x` 목록·`textLength` 를 읽지 않음) |
 | `extractRenderedRegions(입력, { types?, pages?, … })` | 표·이미지·문단·도형 영역을 쪽 이미지에서 실배율 crop |
 | `extractTables(입력, { policy?, … })` | 표 분류(의미표/조직도류/불확실) + 렌더 영역 조인 + 정책별 crop |
 
@@ -677,7 +744,7 @@ ZIP 종류를 가르려면 `detectFormat()` 이 `hwpx` 일 때 `await detectZipF
 import type {
   ParseResult, ParseSuccess, ParseFailure, FileType,
   IRBlock, IRBlockType, IRTable, IRCell, CellContext, RowPageRange,
-  DocumentMetadata, ParseOptions, ErrorCode, OutlineItem,
+  DocumentMetadata, ParseOptions, ErrorCode, OutlineItem, InvisibleText,
   DiffResult, BlockDiff, CellDiff, DiffChangeType,
   FormField, FormResult, FormFieldType, FormFieldSchema, FormSchemaResult,
   FillResult, HwpxFillResult, FillOutputFormat, FillFormOutput,
@@ -708,8 +775,8 @@ import type {
 | **XLSX** (Excel) | ZIP + XML DOM | 공유 문자열, 병합 셀, 다중 시트, 수식 표시, 칸 하이퍼링크와 주소를 문자열로 적은 `HYPERLINK` 수식(→ `[글](주소)`), 날짜 셀 ISO 변환, 대형 시트 스트리밍, `xlsxImages` 면 시트 그림(그리기 파트의 그림 → 시트 표 뒤 도형 글과 놓인 차례대로 그림 블록·`images`, 같은 그림 파트는 한 번만 풀고 같은 이름, 확장자 없는 파트는 바이트로 가림, 스크립트 든 SVG 는 .bin, `imageAlt` 면 그림 설명 xdr:cNvPr descr) |
 | **CELL** (한셀 Cell8) | OLE2 + 내장 Untack WASM | 저장된 셀 값·수식 캐시, 병합, 시트 순서, 메모, 링크, 도형 글 |
 | **XLS** (Excel 97~2003) | OLE2 + BIFF8 | Workbook 스트림, SST 공유 문자열, 셀·시트 추출, 칸 하이퍼링크와 주소를 문자열로 적은 `HYPERLINK` 수식(바깥 주소 → XLSX 와 같은 `[글](주소)`), `xlsxImages` 면 시트 그림(MsoDrawingGroup 그림 저장소 + 시트 MsoDrawing 의 그림 도형 → 시트 표·글상자 글 뒤 그리는 차례대로 그림 블록·`images`, PNG·JPEG·EMF·WMF·PICT·TIFF, DIB 는 BMP 로; 풀기·바이트 상한은 PPT 그림과 같음, `imageAlt` 면 도형 속성표의 설명) |
-| **DOCX** (Word) | ZIP + XML DOM | 스타일 헤딩, 번호 매기기(실제 번호 라벨), 각주·미주, 하이퍼링크(각주·미주 안 포함), 이미지 추출 |
-| **ODT** (OpenDocument Text) | ZIP + XML DOM | 문단, 제목, 중첩 목록, 링크, 위·아래첨자, 병합·반복 표, 메타데이터. 머리글·바닥글(styles.xml 쪽 양식의 style:header·style:footer, 첫 쪽·왼쪽 판 포함)은 DOCX 처럼 본문 앞·뒤에 한 번(쓰는 쪽 양식만, 숨긴 판·쪽 번호 필드·그림은 뺌). 글상자와 사용자 정의 도형의 글은 본문 앵커 순서로 읽고 각주와 미주 본문도 추출. 그림 프레임은 첫 대체 표현의 패키지 안 그림(또는 office:binary-data 로 품은 그림)을 그 자리 그림으로(`images`, PNG·JPEG·GIF·BMP·WMF·EMF·TIFF·SVG·WebP, 확장자 없는 파트는 manifest 형식·바이트로 가림, 스크립트 든 SVG 는 .bin, 패키지 밖·바깥 주소 그림은 읽지 않음, 각주·메모 안 그림은 내지 않음, `imageAlt` 면 프레임의 svg:desc·svg:title), 차트 개체는 `charts` 면 표로, 수식 개체(MathML)는 LaTeX 로(문단 안 인라인 `$…$`, `display="block"` 이고 문단에 다른 글이 없으면 `$$…$$`). 쪽 범위·암호 문서는 지원 범위 밖 |
+| **DOCX** (Word) | ZIP + XML DOM | 스타일 헤딩, 번호 매기기(실제 번호 라벨), 각주·미주, 하이퍼링크(각주·미주 안 포함), 옛 양식 필드(체크 상자 → ☒·☐, 목록 상자 → 고른 항목), 이미지 추출 |
+| **ODT** (OpenDocument Text) | ZIP + XML DOM | 문단, 제목(styles.xml 의 text:outline-style 이 번호를 정하면 번호째 "1.1 목적"), 중첩 목록(체크 상자 글머리표는 `☐`·`☑`·`☒` 를 남김), 링크, 위·아래첨자, 병합·반복 표, 메타데이터. 머리글·바닥글(styles.xml 쪽 양식의 style:header·style:footer, 첫 쪽·왼쪽 판 포함)은 DOCX 처럼 본문 앞·뒤에 한 번(쓰는 쪽 양식만, 숨긴 판·쪽 번호 필드·그림은 뺌). 글상자와 사용자 정의 도형의 글은 본문 앵커 순서로 읽고 각주와 미주 본문도 추출. 그림 프레임은 첫 대체 표현의 패키지 안 그림(또는 office:binary-data 로 품은 그림)을 그 자리 그림으로(`images`, PNG·JPEG·GIF·BMP·WMF·EMF·TIFF·SVG·WebP, 확장자 없는 파트는 manifest 형식·바이트로 가림, 스크립트 든 SVG 는 .bin, 패키지 밖·바깥 주소 그림은 읽지 않음, 각주·메모 안 그림은 내지 않음, `imageAlt` 면 프레임의 svg:desc·svg:title), 차트 개체는 `charts` 면 표로, 수식 개체(MathML)는 LaTeX 로(문단 안 인라인 `$…$`, `display="block"` 이고 문단에 다른 글이 없으면 `$$…$$`). 쪽 범위·암호 문서는 지원 범위 밖 |
 | **PPTX** (PowerPoint) | ZIP + XML DOM | 발표 순서(sldIdLst), 슬라이드 = 쪽, 도형은 저장 순서(`pptxOrder: "position"` 이면 화면 위치 순서: 위→아래·왼→오른쪽, 제목 먼저), 구역(섹션) 이름·제목 개체 틀 헤딩, 본문 글머리 목록(2단, 글머리·번호는 도형·레이아웃·마스터 양식에서 물려받음), 병합 표, 발표자 노트(인용), 수식(OMML → LaTeX, 인라인 `$…$`·단락 `$$…$$`), 이미지 추출, 숨긴 슬라이드 제외. 차트·SmartArt 글은 경고만 |
 | **PPT** (PowerPoint 97~2003) | OLE2 + 레코드 ([MS-PPT]) | 편집 기록·persist 표로 살아 있는 레코드만, 슬라이드 = 쪽, 도형은 그리는 순서(`pptxOrder: "position"` 이면 PPTX 와 같은 화면 위치 순서), 제목 개체 틀 헤딩, 글머리 문단은 목록(문단 수준 → 2단 목록, 문단이 정하지 않은 글머리는 글 종류별 주 마스터·문서 기본 양식에서 물려받음), 자동 번호 문단은 번호 목록(PP9 확장의 체계·시작 번호 → `a)`·`(1)`·`①`·`A.` 같은 표지), 그 밖 글상자 문단, 워드아트 글(문단), 위·아래첨자, 엑셀 개체(OLE, `charts` 면 미리보기 그림 대신 시트 표), 글 링크(누르면 바깥 주소를 여는 글 범위 → PPTX 와 같은 `[글](주소)`, 슬라이드로 건너뛰기는 글 그대로), 표(tableProperties 의 fIsTable 이 선 그룹 도형 → 칸 사각형 모서리로 짠 격자, 덮는 칸은 병합, 칸 테두리 선은 버림), 그림 도형은 그리는 차례대로 그림(`images`, Pictures 스트림의 PNG·JPEG·EMF·WMF·PICT·TIFF, DIB 는 BMP 로; QR·빈 그림·형식 바꾸기는 PPTX 와 같음, `imageAlt` 면 도형 속성표의 설명), 발표자 노트(인용), 슬라이드 메모(`memos`, PPTX 옛 메모처럼 붙은 글은 슬라이드 제목), 숨긴 슬라이드 건너뜀, 쪽 번호·날짜·바닥글 개체 틀 버림(글 속 쪽 번호 자리는 슬라이드 번호로), 문서 요약 정보(제목·지은이·날짜). 마스터의 번호 양식·암호 문서는 아직 범위 밖 |
 | **이미지** (PNG/JPG/WebP·TIFF·GIF·BMP·AVIF·HEIC·PCX) | sharp + 내장 OCR (BMP·PCX 는 내장 디코더, HEIC 는 `npm install libheif-js`) | 스크린샷·스캔·팩스·휴대폰 사진 직접 입력, 멀티페이지 TIFF·DCX 는 페이지마다, 래스터 괘선으로 표 복원. JPEG 2000·PSD 등은 형식 이름을 담아 거절 |
@@ -741,6 +808,7 @@ MCP `parse_metadata`는 전체 시트 수와 시트 수 상한 경고를 반환�
 ## 🔒 보안
 
 - ZIP·압축 폭탄, XXE, 경로 순회, SSRF 를 막습니다 — 자세한 내용은 [SECURITY.md](../SECURITY.md).
+- **보이지 않게 적힌 글 알림**: 흰 바탕의 흰 글자(색 채널마다 248 이상)와 3pt 미만 글자를 본문에 그대로 두고(마크다운 불변) 사실만 알립니다. 그 글이 든 블록에 `invisibleText: [{ text, chars, reason }]` 를 싣고(`text` 앞 80자, `chars` 빈칸 뺀 글자 수, `reason` 은 `"color"`·`"size"`·`"mode"`, 표 칸 안의 글이면 그 표 블록, 문서당 200곳까지), 네 글자 이상인 곳마다 `warnings` 에 `INVISIBLE_TEXT` 를 하나씩 냅니다(20곳까지, 메시지에 `1/3곳`·까닭·글자 수·앞 40자. 더 짧은 곳은 합쳐 20자 이상일 때 한 줄). 사이에 보이는 글이 없으면 한 곳으로 셉니다. 대상은 HWPX·HWP 5.x·DOCX(본문·머리글·바닥글·각주, 실행에 직접 건 색·크기)와 PDF 입니다. PDF 는 3pt 미만 글자와 그리지 않는 글자(글 렌더 모드 3, `"mode"`)만 보고 흰 글자는 보지 않습니다. 스캔 쪽 그림 위에 얹은 OCR 글 층은 숨긴 글이 아니라서 알리지 않습니다. 문단·칸·표·글상자·쪽 배경 가운데 글에 가장 가까운 칠이 흰색이 아니면 보이는 글로 보고 알리지 않습니다. 문서를 AI 에게 읽히는 앱이 사람 눈에 안 보이는 지시문을 가려낼 때 씁니다. kordoc 은 판단하지 않으므로 로고 옆에 흰 글자로 적은 기관 이름처럼 해롭지 않은 글도 알립니다. 묶이지 않고 글 뒤에 놓인 그림·도형, 바탕쪽, HWPX·HWP 형광펜 위의 흰 글자도 알리고(자리를 조판해야 알 수 있습니다), 스타일로 물려받은 DOCX 글자 색은 보지 않습니다. 숨은 설명·DOCX 숨긴 글(`w:vanish`)·PPTX 숨긴 슬라이드는 종전대로 출력에서 빠지고 `HIDDEN_TEXT_FILTERED` 로 알립니다.
 - **폐쇄망**: `KORDOC_OFFLINE=1` 은 모든 외부 통신을 막고, `KORDOC_ROOT=<디렉토리>` 는 MCP 파일 접근을 그 안으로 제한합니다. 오프라인 설치 번들·모델 옮기기는 [docs/offline-deployment.md](offline-deployment.md).
 
 ---

@@ -21,7 +21,7 @@
  * 룰별 근거·오탐 실측은 bench/redact-bench.mjs (합성 정답 셋 + 실코퍼스) 참조.
  */
 
-import { RULES, RULE_PRIORITY, labelsBefore, labelsIn, type Ctx, type Match, type Variant } from "./redact-rules.js"
+import { DETECT_STEPS, labelsBefore, labelsIn, type Ctx, type Match, type Variant } from "./redact-rules.js"
 import { maskModelSpan, modelAddressOk } from "./redact-name-address.js"
 import type { ModelSpan } from "./redact-model.js"
 import { redactKeepMatcher, type RedactKeep } from "./redact-keep.js"
@@ -114,10 +114,13 @@ export function normalizeForDetect(text: string): string {
 function maskMatch(orig: string, norm: string, start: number, x: Match, v: Variant, maskChar: string): string {
   const chars = orig.split("")
   const idx = x.m.indices?.groups
+  // 칸 안 문단 경계(<br>)를 넘는 걸림(문단을 나눠 적은 주소)은 태그 글자를 그대로 둔다
+  const tags = orig.includes("<br>") ? [...orig.matchAll(/<br>/g)].map((t) => t.index as number) : []
   for (const name of v.mask) {
     const r = idx?.[name]
     if (!r) continue
     for (let i = r[0] - start; i < r[1] - start; i++) {
+      if (tags.some((t) => i >= t && i < t + 4)) continue
       if (v.maskAll || /[\p{L}\p{N}]/u.test(norm[start + i])) chars[i] = maskChar
     }
   }
@@ -161,7 +164,10 @@ function detect(
   const norm = normalizeForDetect(text)
   const hits: RedactHit[] = []
   const occupied: Array<{ start: number; end: number; ctx: () => ReadonlySet<Ctx>; rule: RedactRule; model?: RedactHit }> = []
-  for (const rule of RULE_PRIORITY) {
+  // 끝 자리 → 걸린 곳. 바로 앞에서 끝난 값을 찾을 때 걸린 곳을 다 훑지 않는다(걸린 곳이 2만 개인 글에서 값마다 훑어 제곱이었다)
+  const endsAt = new Map<number, (typeof occupied)[number]>()
+  const occupy = (o: (typeof occupied)[number]): void => { occupied.push(o); endsAt.set(o.end, o) }
+  for (const [rule, variants] of DETECT_STEPS) {
     if (!rules.includes(rule)) continue
     // 학습 모델 스팬 — 이 룰 자리에서 사전 룰보다 먼저 (번호형이 먼저 차지한 곳은 버린다)
     for (const s of modelSpans ?? []) {
@@ -174,10 +180,10 @@ function detect(
       const masked = maskModelSpan(text.slice(start, end), norm.slice(start, end), s.rule, maskChar)
       if (masked === text.slice(start, end)) continue
       const hit: RedactHit = { rule, masked, index: start, length: end - start }
-      occupied.push({ start, end, ctx: () => NO_CTX, rule, model: hit })
+      occupy({ start, end, ctx: () => NO_CTX, rule, model: hit })
       hits.push(hit)
     }
-    for (const v of RULES[rule]) {
+    for (const v of variants) {
       // 모듈 정규식을 그대로 lastIndex 0 부터 exec — 복제(matchAll 내부 복제 포함)는 큰 정규식에서 한 번에 수~15µs 라
       // 24만 줄 문서(hwp5/big_file)에서 변형 하나에 0.2~3.8초였다. detect 는 재진입하지 않아 공유해도 안전.
       // 문맥어를 매치에 넣는 변형(span)은 버린 매치가 뒤 문맥을 삼키지 않게 값 자리부터 다시 찾는다
@@ -198,7 +204,11 @@ function detect(
           if (!cached) {
             let c: ReadonlySet<Ctx> = labelsBefore(norm, start)
             if (c.size === 0) {
-              const prev = occupied.find((o) => o.end < start && start - o.end <= 6 && LIST_SEP_RE.test(norm.slice(o.end, start)))
+              let prev: (typeof occupied)[number] | undefined
+              for (let p = start - 1; p >= start - 6 && !prev; p--) {
+                const o = endsAt.get(p)
+                if (o && LIST_SEP_RE.test(norm.slice(p, start))) prev = o
+              }
               // 앞 값의 라벨 + 앞 값이 무엇이었는지 자체가 문맥 (주민번호 다음 무구분 13자리도 주민번호).
               // 인명·주소는 번호 룰 뒤에 돌아(RULE_PRIORITY) 여기서 앞 값으로 잡히지 않는다
               if (prev) c = prev.rule === "email" ? prev.ctx() : new Set<Ctx>([...prev.ctx(), prev.rule as Ctx])
@@ -216,6 +226,7 @@ function detect(
         const x: Match = {
           m, ctx,
           header: () => headerAt?.(start),
+          endedAt: (pos) => endsAt.get(pos)?.rule,
           prev: () => {
             let best: (typeof occupied)[number] | undefined
             for (const o of occupied) if (o.end <= start && (!best || o.end > best.end)) best = o
@@ -225,7 +236,7 @@ function detect(
         if ((v.needs && !ctx().has(v.needs)) || (v.ok && !v.ok(x)) || (codeJoined(norm, start, end) && !ctx().has(rule as Ctx))) { retry(); continue }
         const masked = maskMatch(text.slice(start, end), norm, start, x, v, maskChar)
         if (!withModel) {
-          occupied.push({ start, end, ctx, rule })
+          occupy({ start, end, ctx, rule })
           hits.push({ rule, masked, index: start, length: end - start })
           continue
         }
@@ -239,10 +250,11 @@ function detect(
         }
         for (const o of over) {
           occupied.splice(occupied.indexOf(o), 1)
+          if (endsAt.get(o.end) === o) endsAt.delete(o.end)
           hits.splice(hits.indexOf(o.model!), 1)
         }
         const merged: RedactHit = { rule, masked: chars.join(""), index: from, length: to - from }
-        occupied.push({ start: from, end: to, ctx, rule, model: merged })
+        occupy({ start: from, end: to, ctx, rule, model: merged })
         hits.push(merged)
       }
     }
@@ -278,9 +290,44 @@ export function redactText(text: string, options?: RedactOptions): RedactTextRes
   const rules = options?.rules ?? DEFAULT_REDACT_RULES
   const keep = redactKeepMatcher(options?.keep)
   if (text === "" || rules.length === 0) return { text, hits: [], ...(keep ? { kept: 0 } : {}) }
-  const found = detectWithout(text, invisibleRanges(text), rules, maskChar, undefined, options?.modelSpans)
+  const found = withLineJoints(text, detectWithout(text, invisibleRanges(text), rules, maskChar, undefined, options?.modelSpans), rules, maskChar)
   const hits = keep ? withoutKept(text, invisibleRanges(text), found, keep) : found
   return { text: applyHits(text, hits), hits, ...(keep ? { kept: found.length - hits.length } : {}) }
+}
+
+/** 줄 끝이나 줄 머리가 하이픈·@ 인 줄바꿈 — 번호·전자우편이 줄을 넘어 이어지는 자리 ("010-1234-⏎5678"·"gildong@⏎korea.kr") */
+const LINE_JOINT_RE = /(?<=[0-9A-Za-z][-@])[ \t]{0,8}\r?\n[ \t]{0,40}(?=[0-9A-Za-z])|(?<=[0-9A-Za-z])[ \t]{0,8}\r?\n[ \t]{0,40}(?=[-@][0-9A-Za-z])/g
+
+/**
+ * 줄이 바뀐 번호를 더한다. 탐지는 구분자 옆 빈칸만 받아("010-1234- 5678") 줄 끝 하이픈에서 줄이 바뀐 번호는 0곳이었다(파일·마크다운
+ * 경로는 redact-doc 의 lineJoints 가 본다). 그 줄바꿈을 빈칸으로 본 사본에서 다시 찾아, 줄바꿈을 넘고 이미 걸린 곳과 겹치지 않는 것만
+ * 더한다. 하이픈·@ 없이 줄만 바뀐 숫자("010⏎1234⏎5678")는 줄마다 따로 적은 값이라 잇지 않는다. 이름·주소는 줄을 넘겨 찾지 않는다.
+ * 줄 끝 빈칸과 다음 줄 들여쓰기("010-1234- ⏎  5678")는 빈칸 하나만 남기고 지운 사본에서 찾는다: 빈칸이 셋을 넘으면 탐지가 받지 않았다
+ */
+function withLineJoints(text: string, found: RedactHit[], rules: readonly RedactRule[], maskChar: string): RedactHit[] {
+  if (!text.includes("\n")) return found
+  const numeric = rules.filter((r) => r !== "name" && r !== "address")
+  // 이음 자리(줄 끝 빈칸 + 줄바꿈 + 들여쓰기)의 첫 글자만 빈칸으로 바꾸고 나머지는 지운다
+  const joints: number[] = []
+  const gone: Array<[number, number]> = []
+  for (const m of normalizeForDetect(text).matchAll(LINE_JOINT_RE)) {
+    joints.push(m.index as number)
+    if (m[0].length > 1) gone.push([(m.index as number) + 1, (m.index as number) + m[0].length])
+  }
+  if (!joints.length || !numeric.length) return found
+  const chars = text.split("")
+  for (const j of joints) chars[j] = " "
+  const flat = chars.join("")
+  const added: RedactHit[] = []
+  for (const h of detectWithout(flat, [...invisibleRanges(flat), ...gone].sort((a, b) => a[0] - b[0]), numeric, maskChar)) {
+    const end = h.index + h.length
+    if (!joints.some((j) => j >= h.index && j < end) || found.some((o) => h.index < o.index + o.length && o.index < end)) continue
+    // 가린 글의 줄바꿈 자리는 원문 글자로 되돌린다
+    const masked = h.masked.split("")
+    for (const j of joints) if (j >= h.index && j < end) masked[j - h.index] = text[j]
+    added.push({ ...h, masked: masked.join("") })
+  }
+  return added.length ? [...found, ...added].sort((a, b) => a.index - b.index) : found
 }
 
 // ─── 마크다운 인라인 표지 (표 머리글 문맥은 redact-table.ts) ──
@@ -352,6 +399,7 @@ function detectMarkdownLine(
  * 끼어 남길 번호와 다르게 보였는데, 파일 글에는 표지가 없어 파일은 남기고 본문은 가렸다(재검사가 그것을 잔존으로 셌다)
  */
 function withoutKept(line: string, markers: ReadonlyArray<[number, number]>, hits: RedactHit[], keep: RedactKeep): RedactHit[] {
+  line = line.replace(/<br>/g, "    ") // 칸 안에서 줄이 갈린 값은 빈칸으로 이어 맞댄다: 파일에서는 남기고 본문에서만 가렸다
   if (markers.length === 0) return hits.filter((h) => !keep(line.slice(h.index, h.index + h.length), line, h.index))
   let clean = ""
   const at: number[] = new Array(line.length + 1).fill(-1)

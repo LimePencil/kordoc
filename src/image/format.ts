@@ -63,6 +63,30 @@ export async function toPng(data: Uint8Array, budget?: PixelBudget): Promise<Uin
   return convert(loadSharp, { data } as ExtractedImage, "png", budget).catch(() => null)
 }
 
+/**
+ * 두 파일이 같은 그림인가: 바이트가 같거나 보이는 화소가 같다. 뽑아 저장한 그림은 원본의 BMP 를 PNG 로 바꾼 것일 수 있고, 같은 그림을 바꿔도 PNG
+ * 바이트는 Node·sharp 판마다 다르다. sharp 가 없으면 PNG 로 맞춘 바이트로, 풀지 못하는 파일은 원래 바이트로만 견준다
+ */
+export async function sameImage(a: Uint8Array, b: Uint8Array): Promise<boolean> {
+  if (Buffer.compare(a, b) === 0) return true
+  const sharp = await loadSharp()
+  if (!sharp) {
+    const x = await toPng(a), y = x && await toPng(b)
+    return !!x && !!y && Buffer.compare(x, y) === 0
+  }
+  /** PNG·JPEG·WebP 는 바로 푼다(PNG 로 다시 굽지 않는다). 나머지는 kordoc 이 바꾼 PNG 를 푼다 */
+  const pixels = async (data: Uint8Array) => {
+    const src = llmReadable(data) ? data : await toPng(data)
+    return src && sharp(toBuffer(src), { limitInputPixels: MAX_PIXELS, failOn: "error" }).rotate().ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  }
+  try {
+    const x = await pixels(a), y = x && await pixels(b)
+    return !!x && !!y && x.info.width === y.info.width && x.info.height === y.info.height && x.data.equals(y.data)
+  } catch {
+    return false
+  }
+}
+
 /** 주요 LLM API 가 모두 받는 형식(PNG·JPEG·WebP)인가 */
 export const llmReadable = (b: Uint8Array) => isFormat(b, "png") || isFormat(b, "webp") || (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff)
 

@@ -16,6 +16,7 @@ import { styledFill } from "./structure-edit.js"
 import { wordHunks, styleSplice, styledInline, trimStyled, flagsPerChar, EMPH_SCRIPT, type InsertStyle, type RawEdit } from "./inline-edit.js"
 import { recolorBlankCell, type CharPrBook } from "./char-pr.js"
 import { AUTONUM_PREFIX_RE, MATH_EDIT_SKIP } from "./markdown-units.js"
+import type { PatchSkipCode } from "../types.js"
 
 const isWs = (c: string | undefined): boolean => c !== undefined && /\s/.test(c)
 const key = (s: string): string => s.replace(/\s+/g, "")
@@ -245,7 +246,7 @@ export function runSplices(paras: ScanParagraph[], xml: string, origPlain: strin
     if (!sp) return null
     // 새 글을 싣는 첫 splice 만 서식대로 가른다 (나머지는 지우기)
     const para = style && e.text && paras.find(p => p.tRanges.some(t => !t.selfClosing && t.contentStart <= sp[0].start && sp[0].start <= t.contentEnd)
-      || p.equations?.some(q => q.start === sp[0].start || q.end === sp[0].start))
+      || p.drawn?.some(q => q.start === sp[0].start || q.end === sp[0].start))
     splices.push(...((para && styleSplice(sp[0], e.text, e.at!, para, xml, style, br)) || [sp[0]]), ...sp.slice(1))
   }
   return splices
@@ -341,7 +342,7 @@ export function fallbackTableEdits(
     for (let c = 0; c < o.length; c++, flat++) {
       const edit: CellEdit = { before: o[c], after: e[c] }
       const style = fallbackStyle(origCells[r][c], newCells[r][c], ctx.charBook)
-      if (!sameMaths(origCells[r][c].maths ?? [], newCells[r][c].maths ?? [])) { failed.push({ ...edit, reason: MATH_EDIT_SKIP }); continue }
+      if (!sameMaths(origCells[r][c].maths ?? [], newCells[r][c].maths ?? [])) { failed.push({ ...edit, reasonCode: "MATH_EDIT", reason: MATH_EDIT_SKIP }); continue }
       if (sameCellText(o[c], e[c])) {
         if (keptRestyled(o[c], e[c], style.orig, style.flags)) styleOnly.push(edit)
         continue
@@ -363,4 +364,4 @@ export function fallbackTableEdits(
   return { applied, failed, unstyled, styleOnly }
 }
 
-export interface CellEdit { before: string; after: string; reason?: string }
+export interface CellEdit { before: string; after: string; reasonCode?: PatchSkipCode; reason?: string }

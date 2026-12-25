@@ -1,5 +1,6 @@
 import { stripScriptTags } from "./script-tags.js"
 import { toPlainMarkdown } from "./plain-markdown.js"
+import { joinSpacedLabels } from "./spaced-labels.js"
 import { hasRequestedPagesAfter, parsePageRange, pageRangeError } from "./page-range.js"
 import { toHtmlTables } from "./html-tables.js"
 import { htmlCellLinks } from "./html-cell-links.js"
@@ -78,7 +79,7 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
     } catch (err) {
       const msg = err instanceof Error && "code" in err && (err as NodeJS.ErrnoException).code === "ENOENT"
         ? `파일을 찾을 수 없습니다: ${input}`
-        : err instanceof KordocError ? `파일 읽기 실패: ${input} (${err.message})` : `파일 읽기 실패: ${input}`
+        : `파일 읽기 실패: ${input} (${sanitizeError(err)})`
       return { success: false, fileType: "unknown", error: msg, code: classifyError(err) }
     }
   } else if (Buffer.isBuffer(input)) {
@@ -134,6 +135,10 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
   if (out.success && opts?.plain) {
     out = { ...out, markdown: toPlainMarkdown(out.markdown, literal), ...(out.pages ? { pages: out.pages.map(p => ({ ...p, markdown: toPlainMarkdown(p.markdown, literal) })) } : {}) }
   }
+  // joinSpacedLabels: 폭을 맞추려고 띄어 친 이름표("성 명"·"○ 사 업 비 :")를 붙인다 (블록 IR 은 그대로, 모든 형식이 같은 함수)
+  if (out.success && opts?.joinSpacedLabels) {
+    out = { ...out, markdown: joinSpacedLabels(out.markdown), ...(out.pages ? { pages: out.pages.map(p => ({ ...p, markdown: joinSpacedLabels(p.markdown) })) } : {}) }
+  }
   // htmlTables: 모든 표를 태그마다 한 줄씩 들여쓴 HTML 로 (파이프 표 포함)
   if (out.success && opts?.htmlTables) {
     out = { ...out, markdown: toHtmlTables(out.markdown, literal), ...(out.pages ? { pages: out.pages.map(p => ({ ...p, markdown: toHtmlTables(p.markdown, literal) })) } : {}) }
@@ -187,6 +192,7 @@ function dropImageBytes(blocks: IRBlock[] | undefined, depth = 0): void {
 /** HWP·XLS·PPT 스트림이 없는 OLE2 문서의 오류 문구 */
 const OTHER_OLE2: Partial<Record<ReturnType<typeof inspectOle2Format>, string>> = {
   doc: "Word 97-2003 문서(.doc)는 지원하지 않습니다. Word 등에서 .docx 로 저장한 뒤 다시 시도하세요.",
+  "encrypted-ooxml": "암호로 보호된 Office 문서(DOCX·XLSX·PPTX)입니다. 원래 프로그램에서 암호를 풀어 저장한 뒤 다시 시도하세요.",
   "other-ole2": "HWP 5.x·XLS·PowerPoint 스트림이 없는 OLE2 복합 문서라 지원하지 않습니다. 한컴오피스 등에서 HWP·HWPX·PDF 로 저장한 뒤 다시 시도하세요.",
 }
 
@@ -205,6 +211,9 @@ async function dispatch(
       if (zipFormat === "unsupported-odf") {
         return { success: false, fileType: "unknown", error: "지원하지 않는 OpenDocument 문서 형식입니다.", code: "UNSUPPORTED_FORMAT" }
       }
+      if (zipFormat === "unsupported-ooxml") {
+        return { success: false, fileType: "unknown", error: "지원하지 않는 Office 문서 형식입니다(XLSB 등). DOCX·XLSX·PPTX 로 저장한 뒤 다시 시도하세요.", code: "UNSUPPORTED_FORMAT" }
+      }
       // unknown은 손상 ZIP·비표준 섹션 경로의 HWPX 복구를 위해 기존 파서로 전달
       return parseHwpx(buffer, opts)
     }
@@ -216,7 +225,7 @@ async function dispatch(
       if (ole2Format === "ppt") return parsePpt(buffer, opts)
       if (ole2Format === "cell") return parseCellResult(buffer, opts)
       const other = OTHER_OLE2[ole2Format]
-      if (other) return { success: false, fileType: "unknown", error: other, code: "UNSUPPORTED_FORMAT" }
+      if (other) return { success: false, fileType: "unknown", error: other, code: ole2Format === "encrypted-ooxml" ? "ENCRYPTED" : "UNSUPPORTED_FORMAT" }
       return parseHwp(buffer, opts)
     }
     case "hwp3":

@@ -66,6 +66,8 @@ import { validateOcrOptions } from "../ocr/options.js"
 import { splitContactTables } from "./contact-table.js"
 import { pushAll } from "./large-arrays.js"
 import { loadPdf, extractPdfMetadata, isHancomPdf, isPreciseGapProducer } from "./document-info.js"
+import { invisibleLog, reportInvisible } from "../invisible-text.js"
+import { notePdfInvisible } from "./invisible.js"
 export { isPreciseGapProducer, extractPdfMetadataOnly } from "./document-info.js"
 
 // 기존 공개 API 경로 유지 — 이동된 함수의 re-export
@@ -278,6 +280,8 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
       }
     }
 
+    // 보이지 않게 적힌 글(그리지 않는 글자·3pt 미만): 블록을 다 만든 뒤 알린다 (pdf/invisible.ts)
+    const invisible = invisibleLog()
     let parsedPages = 0
     /** 내용 스트림이 있는데 글·그림을 하나도 얻지 못한 쪽, 내용 스트림이 빈 쪽 */
     const unreadPages: number[] = [], emptyPages: number[] = []
@@ -298,6 +302,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
         if (page.emptyContent) emptyPages.push(i)
         if (page.offPage && !page.items.length) offPagePages.push(i)
         if (page.aborted) warnings.push({ page: i, message: `페이지 ${i} 내용 스트림이 읽을 수 없는 피연산자·연산자에서 끝나 뒷부분을 읽지 않았습니다`, code: "PARTIAL_PARSE" })
+        if (page.faint) notePdfInvisible(invisible, page, i)
         if (page.decodeLimits) bombPages.add(i)
         if (page.decodeLimits) warnings.push({ page: i, message: `페이지 ${i}: 스트림 ${page.decodeLimits}개가 풀면 ${MAX_CONTENT_BYTES / 1048576}MB 를 넘어 읽지 않았습니다 (압축 폭탄 의심)`, code: "PARTIAL_PARSE" })
         if (page.clippedGlyphTexts) warnings.push({ page: i, message: `페이지 ${i}: 글리프 ${page.clippedGlyphTexts}개의 유니코드 매김(ToUnicode)이 ${MAX_GLYPH_TEXT}자를 넘어 앞 ${MAX_GLYPH_TEXT}자만 읽었습니다`, code: "PARTIAL_PARSE" })
@@ -854,7 +859,11 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     // 쪽을 넘는 칸의 1칸 조각을 앞 쪽 표 그 칸에 붙인 뒤(행으로 갈리지 않게) 페이지 걸친 표 병합 —
     // 머리글/바닥글 제거 후 인접해진 표를 하나로 (ODL TableBorderProcessor.checkNeighborTables 포팅)
     mergeContinuedCells(blocks, pageHeights)
-    mergeCrossPageTables(blocks, pageHeights, wrapLexicon)
+    // 머리말·꼬리말 상자는 병합 뒤에 지우되(아래), 병합은 그 상자를 표 조각으로 보지 않고 꼬리말 상자까지 찬 조각만 건너 잇는다.
+    // 상자 판정은 지우기 옵션과 따로 한다 — 머리말·꼬리말을 남겨도(removeHeaderFooter: false) 본문 표의 짜임은 같아야 한다
+    const furniture = parsedPageCount >= 3
+      ? new Set(removeHeaderFooterBlocks(blocks, pageHeights, [], noteMarks, true).map(bi => blocks[bi])) : undefined
+    mergeCrossPageTables(blocks, pageHeights, wrapLexicon, furniture)
     // 괘선 상자 머리말·꼬리말(표 블록) — 쪽 넘김 표 병합 뒤라야 상자가 갈라 두던 이웃 쪽 표를 잇지 않는다 (block-detect.ts)
     if (options?.removeHeaderFooter !== false && parsedPageCount >= 3) {
       const boxes = removeHeaderFooterBlocks(blocks, pageHeights, warnings, noteMarks, true)
@@ -992,6 +1001,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     }
     const render = (bs: IRBlock[]) => mergeLinkRuns(cleanPdfText(blocksToMarkdown(bs, { tableFormat: options?.tableFormat }), {
       keepLoneNumbers: true, keepPageNumbers: options?.removeHeaderFooter === false, keepFirstPageNumber: numbered.has(bs[0]),
+      typedPair: pair => wrapLexicon.isTypedPair(pair),
     }))
     // gfm 표 id 는 반환 blocks(IR) 순서로 먼저 — 마크다운용 outBlocks 는 같은 표 객체를 공유하므로 청크·쪽 렌더와 id 가 맞는다
     if (options?.tableFormat === "gfm") assignTableIds(blocks)
@@ -1004,6 +1014,7 @@ export async function parsePdfDocument(buffer: ArrayBuffer, options?: ParseOptio
     }
     const markdown = start ? [...parts, render(outBlocks.slice(start))].filter(Boolean).join("\n\n") : render(outBlocks)
     const outline = collectPdfOutline(outBlocks)
+    reportInvisible(invisible, blocks, warnings, { foundOnly: true })
 
     return {
       markdown,

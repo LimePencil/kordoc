@@ -1,15 +1,26 @@
 /** kordoc CLI 명령 — 문서 처리 — watch·fill·seal·patch·validate */
 
-import { writeFileSync, mkdirSync, statSync } from "fs"
+import { mkdirSync, statSync } from "fs"
 import { basename, dirname, resolve, extname } from "path"
 import { Command } from "commander"
 import type { FillInput } from "../index.js"
-import { toArrayBuffer, sanitizeError, KordocError } from "../utils.js"
-import { readInputFile } from "../shared/input-file.js"
+import { toArrayBuffer, KordocError } from "../utils.js"
+import { decodeText, readInputFile } from "../shared/input-file.js"
 import { stringifyWithBase64 } from "../shared/bytes-json.js"
+import { outputFormat } from "./convert.js"
 import { assertOutputExt, createOutputGuard } from "./output-path.js"
+import { unlinkSavedImages, writeResult } from "../shared/write-result.js"
+import { commandError } from "./command-error.js"
 import { assertNotLockedHwpx } from "../hwpx/crypto.js"
+import { cellChangeLines, changedExcerpts } from "../diff/excerpt.js"
 
+/** fill 이 받는 {라벨: 값} JSON. 종전엔 틀린 JSON 이 "문서 처리 중 오류" 로만 끝났고, 배열은 한 칸도 못 채운 문서를 만들고 성공으로 끝났다 */
+function jsonObject(text: string, what: string, hint = '{"성명":"홍길동"} 꼴로 적으세요'): Record<string, string> {
+  let data: unknown
+  try { data = JSON.parse(text) } catch { throw new KordocError(`${what}: 올바른 JSON 이 아닙니다. ${hint}`) }
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new KordocError(`${what}: {라벨: 값} JSON 객체여야 합니다`)
+  return data as Record<string, string>
+}
 
 export function registerDocCommands(program: Command): void {
   program
@@ -18,7 +29,7 @@ export function registerDocCommands(program: Command): void {
     .option("--webhook <url>", "결과 전송 웹훅 URL")
     .option("-d, --out-dir <dir>", "변환 결과 출력 디렉토리")
     .option("-p, --pages <range>", "페이지/섹션 범위")
-    .option("--format <type>", "출력 형식: markdown 또는 json", "markdown")
+    .option("--format <type>", "출력 형식: markdown·md (기본), json, chunks (RAG용 청크 JSON). 변환의 --format 과 같다", "markdown")
     .option("--silent", "진행 메시지 숨기기")
     .action(async (dir: string, opts, command: Command) => {
       // 루트 커맨드의 동명 옵션(-d/--out-dir·-p/--pages·--format·--silent)이 서브커맨드 뒤에서도 루트로 흡수되는 commander 동작 보완
@@ -29,15 +40,23 @@ export function registerDocCommands(program: Command): void {
       if (command.getOptionValueSource("format") === "default" && program.getOptionValueSource("format") === "cli") {
         opts.format = rootOpts.format
       }
-      const { watchDirectory } = await import("../watch.js")
-      await watchDirectory({
-        dir,
-        outDir: opts.outDir,
-        webhook: opts.webhook,
-        format: opts.format,
-        pages: opts.pages,
-        silent: opts.silent,
-      })
+      // 시작하지 못한 이유(없는 폴더·막힌 웹훅 주소)이 처리되지 않은 거절이 되어 소스 줄과 스택으로 찍혔다
+      try {
+        const format = outputFormat(opts.format)
+        if (!format) throw new KordocError(`--format 은 markdown·md·json·chunks 중 하나여야 합니다: ${opts.format}`)
+        const { watchDirectory } = await import("../watch.js")
+        await watchDirectory({
+          dir,
+          outDir: opts.outDir,
+          webhook: opts.webhook,
+          format,
+          pages: opts.pages,
+          silent: opts.silent,
+        })
+      } catch (err) {
+        process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
+        process.exit(1)
+      }
     })
 
   program
@@ -133,12 +152,12 @@ export function registerDocCommands(program: Command): void {
           const dir = resolve(String(opts.outDir))
           mkdirSync(dir, { recursive: true })
           const guard = createOutputGuard([...(templateName ? [] : [file!]), rowsPath])
-          const formats = opts.formats ? JSON.parse(opts.formats) : undefined
+          const formats = opts.formats ? jsonObject(String(opts.formats), "--formats", '{"날짜":"yy.mm.dd"} 꼴로 적으세요') : undefined
           let empty = 0
           await fillRoster(form, roster, { formats, fileName: opts.name }, async ({ name, result }) => {
             const out = resolve(dir, `${name}.hwpx`)
             guard([out])
-            writeFileSync(out, Buffer.from(result.buffer))
+            writeResult(out, Buffer.from(result.buffer))
             if (result.filled.length === 0) empty++
           })
           if (!opts.silent) process.stderr.write(`[kordoc] 명단 ${roster.rows.length}줄 → ${dir} 에 HWPX ${roster.rows.length}개${empty ? ` (한 칸도 못 채운 줄 ${empty}개)` : ""}\n`)
@@ -198,14 +217,11 @@ export function registerDocCommands(program: Command): void {
         // 필드 값 파싱
         let values: Record<string, string> = {}
         if (opts.json) {
-          const jsonPath = resolve(opts.json)
-          // Windows 메모장·PowerShell 이 붙이는 UTF-8 BOM 은 JSON.parse 가 거부한다
-          const jsonContent = (await readInputFile(jsonPath)).toString("utf-8").replace(/^﻿/, "")
-          values = JSON.parse(jsonContent)
+          values = jsonObject(decodeText(await readInputFile(resolve(opts.json))), `값 파일(${basename(String(opts.json))})`)
         } else if (opts.fields) {
           const fieldsStr: string = opts.fields
           if (fieldsStr.startsWith("{")) {
-            values = JSON.parse(fieldsStr)
+            values = jsonObject(fieldsStr, "-f", "윈도우 명령 창은 따옴표를 빼고 넘기기도 하니 -f 성명=홍길동 꼴이나 -j 값.json 을 쓰세요")
           } else {
             // "key1=value1,key2=value2" 파싱 — 값에 쉼표가 있을 수 있으므로
             // '=' 앞의 키를 기준으로 분리 (쉼표+한글/영문+= 패턴)
@@ -227,13 +243,7 @@ export function registerDocCommands(program: Command): void {
         // 필드별 값 서식 결합 — MCP fill_form(formats)과 동일 의미론 (form/match.js FillInput)
         let inputs: Record<string, FillInput> = values
         if (opts.formats) {
-          let formatMap: Record<string, string>
-          try {
-            formatMap = JSON.parse(String(opts.formats))
-          } catch {
-            process.stderr.write(`[kordoc] --formats 는 JSON 객체여야 합니다 (라벨→포맷)\n`)
-            process.exit(1)
-          }
+          const formatMap = jsonObject(String(opts.formats), "--formats", '{"날짜":"yy.mm.dd"} 꼴로 적으세요')
           inputs = Object.fromEntries(Object.entries(values).map(([k, v]) => {
             const format = formatMap[k]
             return [k, format ? { value: v, format } : v]
@@ -301,7 +311,7 @@ export function registerDocCommands(program: Command): void {
             }
             if (opts.output) {
               mkdirSync(dirname(resolve(opts.output)), { recursive: true })
-              writeFileSync(resolve(opts.output), await hwpxOut(hwpxResult.buffer))
+              writeResult(resolve(opts.output), await hwpxOut(hwpxResult.buffer))
               if (!opts.silent) process.stderr.write(`[kordoc] → ${resolve(opts.output)}\n`)
             } else {
               process.stdout.write(Buffer.from(hwpxResult.buffer))
@@ -346,7 +356,7 @@ export function registerDocCommands(program: Command): void {
           const hwpxBuffer = await markdownToHwpx(markdown)
           if (opts.output) {
             mkdirSync(dirname(resolve(opts.output)), { recursive: true })
-            writeFileSync(resolve(opts.output), await hwpxOut(hwpxBuffer))
+            writeResult(resolve(opts.output), await hwpxOut(hwpxBuffer))
             if (!opts.silent) process.stderr.write(`[kordoc] → ${resolve(opts.output)}\n`)
           } else {
             process.stdout.write(Buffer.from(hwpxBuffer))
@@ -354,7 +364,7 @@ export function registerDocCommands(program: Command): void {
         } else {
           if (opts.output) {
             mkdirSync(dirname(resolve(opts.output)), { recursive: true })
-            writeFileSync(resolve(opts.output), markdown, "utf-8")
+            writeResult(resolve(opts.output), markdown)
             if (!opts.silent) process.stderr.write(`[kordoc] → ${resolve(opts.output)}\n`)
           } else if (opts.mask) {
             // 채운 값(주민번호·연락처 등)이 터미널 로그에 남지 않게 본문 대신 안내 (MCP mask_values와 동일 취지)
@@ -364,7 +374,7 @@ export function registerDocCommands(program: Command): void {
           }
         }
       } catch (err) {
-        process.stderr.write(`[kordoc] 오류: ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
         process.exit(1)
       }
     })
@@ -455,7 +465,7 @@ export function registerDocCommands(program: Command): void {
         // 출력이 입력 서식·도장 그림(또는 그 별칭)이면 쓰지 않는다: 종전엔 -o 입력이면 원본을 덮었다 (memo·patch 와 같은 규칙)
         createOutputGuard([file, opts.image])([outPath])
         mkdirSync(dirname(outPath), { recursive: true })
-        writeFileSync(outPath, Buffer.from(result.buffer))
+        writeResult(outPath, Buffer.from(result.buffer))
         if (!silent) {
           for (const w of convertWarnings) process.stderr.write(`[kordoc] ⚠️ ${w}\n`)
           for (const p of result.placed) {
@@ -465,7 +475,7 @@ export function registerDocCommands(program: Command): void {
           process.stderr.write(`[kordoc] → ${outPath}\n`)
         }
       } catch (err) {
-        process.stderr.write(`[kordoc] 오류: ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
         process.exit(1)
       }
     })
@@ -515,21 +525,21 @@ export function registerDocCommands(program: Command): void {
         // 출력이 입력과 같으면 쓰지 않는다 (원본을 덮었다)
         createOutputGuard([file])([outPath])
         mkdirSync(dirname(outPath), { recursive: true })
-        writeFileSync(outPath, Buffer.from(result.buffer))
+        writeResult(outPath, Buffer.from(result.buffer))
         if (!silent) {
           for (const w of convertWarnings) process.stderr.write(`[kordoc] ⚠️ ${w}\n`)
           for (const p of result.placed) process.stderr.write(`[kordoc] 메모 ${p.number}: "${p.anchor}" #${p.occurrence}\n`)
           process.stderr.write(`[kordoc] → ${outPath}\n`)
         }
       } catch (err) {
-        process.stderr.write(`[kordoc] 오류: ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
         process.exit(1)
       }
     })
 
   program
     .command("patch <original> <edited>")
-    .description("서식 보존 라운드트립 패치 — 편집된 마크다운을 원본 HWPX/HWP에 in-place 반영 (kordoc patch 원본.hwpx 편집.md -o 출력.hwpx). 견본 서식 그대로 새 문서 쓰기(서식 베끼기)도 이 경로: 견본을 --keep-layout-tables 로 읽어 내용만 새로 쓴 뒤 patch — HWPX 는 문단 추가·삭제를 같은 항목 부호 견본 문단 서식으로 반영. 제자리 반영 못 한 편집(HWP 의 문단 추가·삭제 등)이 있으면 편집 내용을 다 담은 대체본 <출력>.rewrite.hwpx(HWP 는 서식 그대로 HWPX 로 바꿔 반영, HWPX 는 원본 서식 새로쓰기)도 쓰고 exit 2")
+    .description("서식 보존 라운드트립 패치 — 편집된 마크다운을 원본 HWPX/HWP에 in-place 반영 (kordoc patch 원본.hwpx 편집.md -o 출력.hwpx). 견본 서식 그대로 새 문서 쓰기(서식 베끼기)도 이 경로: 견본을 --keep-layout-tables 로 읽어 내용만 새로 쓴 뒤 patch — HWPX 는 문단 추가·삭제를 같은 항목 부호 견본 문단 서식으로 반영. 제자리 반영 못 한 편집(HWP 의 문단 추가·삭제 등)이 있으면 편집한 글을 다 담은 대체본 <출력>.rewrite.hwpx(HWP 는 서식 그대로 HWPX 로 바꿔 반영, HWPX 는 원본 서식 새로쓰기로 본문 그림은 빠짐)도 쓰고 exit 2")
     .option("-o, --output <path>", "출력 경로 (기본: <원본>.patched.hwpx|.hwp)")
     .option("--no-verify", "패치 후 재파싱 자동 검증 생략")
     .option("--no-structure", "문단 추가·삭제를 반영하지 않고 건너뜀 (HWPX — 글 수정만, 문서 골격 고정)")
@@ -539,23 +549,31 @@ export function registerDocCommands(program: Command): void {
     .option("--silent", "진행 메시지 숨기기")
     .action(async (original: string, edited: string, opts) => {
       try {
-        const { patchHwpx, patchHwp, detectFormat } = await import("../index.js")
+        const { patchHwpx, patchHwp, detectFormat, parse } = await import("../index.js")
         // 루트 커맨드의 동명 옵션(-o/--silent)이 서브커맨드 옵션을 가로채는 commander 동작 보완
         const rootOpts = program.opts()
         const output: string | undefined = opts.output ?? rootOpts.output
         const silent: boolean = opts.silent ?? rootOpts.silent
         const originalBuf = new Uint8Array(await readInputFile(resolve(original)))
-        const editedMarkdown = (await readInputFile(resolve(edited))).toString("utf-8")
-
         const format = detectFormat(originalBuf.buffer as ArrayBuffer)
+        const { patchImageLoader } = await import("../shared/generate-images.js")
+        const editedDir = dirname(resolve(edited)), imageDir = opts.imageDir ? resolve(String(opts.imageDir)) : editedDir
+        const text = decodeText(await readInputFile(resolve(edited)))
+        const [beside, given] = [editedDir, imageDir].map(dir => patchImageLoader(text, dir))
+        const { markdown: editedMarkdown, written } = await unlinkSavedImages(text, [edited, original].map(f => basename(f).replace(/\.[^.]+$/, "")), async () => {
+          const source = format === "hwp" || format === "hwpx" ? await parse(originalBuf.buffer as ArrayBuffer, { layoutTables: "keep", reflowPages: false }) : undefined
+          return source?.success ? source : { markdown: "" }
+        }, async url => await beside(url) ?? await given(url).catch(() => undefined))
+
         // 결과는 원본 형식 그대로라 -o 확장자도 같아야 한다(MCP patch_document 와 같은 검사). 종전엔 HWPX 결과를 .hwp 로 써
         // 한글이 못 여는 파일을 만들고 exit 0 이었다
         const wantExt = format === "hwp" ? ".hwp" : ".hwpx"
-        if (output && extname(output).toLowerCase() !== wantExt) {
+        // 패치할 수 없는 형식(HWP 3.x·PDF 등)은 아래 패처가 그렇게 알린다. 종전엔 "원본 형식(HWPX)과 다르니 .hwpx 로 저장하세요" 라고 했다
+        if (output && (format === "hwp" || format === "hwpx") && extname(output).toLowerCase() !== wantExt) {
           throw new KordocError(`-o 확장자(${extname(output) || "없음"})가 원본 형식(${format === "hwp" ? "HWP" : "HWPX"})과 다릅니다. 결과는 원본 형식으로 나오니 ${wantExt} 로 저장하세요`)
         }
-        const { patchImageLoader } = await import("../shared/generate-images.js")
-        const images = patchImageLoader(resolve(opts.imageDir ? String(opts.imageDir) : dirname(resolve(edited))))
+        const loadImage = patchImageLoader(editedMarkdown, imageDir)
+        const images = (url: string) => loadImage(written.get(url.replace(/\.\w+$/, "")) ?? url)
         const result = format === "hwp"
           ? await patchHwp(originalBuf, editedMarkdown, { verify: opts.verify !== false, keepLineseg: opts.keepLineseg === true, images })
           : await patchHwpx(originalBuf, editedMarkdown, { verify: opts.verify !== false, structure: opts.structure !== false, images })
@@ -564,30 +582,31 @@ export function registerDocCommands(program: Command): void {
         // 출력·대체본이 원본(또는 편집 마크다운)과 같으면 쓰지 않는다 (원본을 덮었다)
         createOutputGuard([original, edited])([outPath])
         // 제자리 반영 못 한 편집이 있으면 편집 내용을 다 담은 대체본(원본 서식 새로쓰기)도 쓴다
-        const { needsRewrite, rewriteEdited, rewritePath } = await import("../roundtrip/rewrite-fallback.js")
+        const { needsRewrite, rewriteEdited, rewriteNotes, rewritePath } = await import("../roundtrip/rewrite-fallback.js")
         const rewrite = needsRewrite(result) ? await rewriteEdited(originalBuf, format !== "hwp", editedMarkdown, result.success) : null
+        const { what, notes } = rewriteNotes(rewrite)
         const rewriteOut = rewrite ? rewritePath(outPath) : undefined
         if (rewrite && rewriteOut) {
           createOutputGuard([original, edited])([rewriteOut])
           mkdirSync(dirname(rewriteOut), { recursive: true })
-          writeFileSync(rewriteOut, rewrite.data)
-          if (!silent && !opts.json) process.stderr.write(`[kordoc] 대체본(편집 내용 전부 반영, ${{ patch: "원본 서식 그대로 HWPX 로 바꿔 반영", template: "원본 서식 견본", plain: "kordoc 기본 서식" }[rewrite.how]}) → ${rewriteOut}\n`)
+          writeResult(rewriteOut, rewrite.data)
+          if (!silent && !opts.json) process.stderr.write(`[kordoc] 대체본(${what}, ${{ patch: "원본 서식 그대로 HWPX 로 바꿔 반영", template: "원본 서식 견본", plain: "kordoc 기본 서식" }[rewrite.how]}) → ${rewriteOut}\n${notes.map(w => `[kordoc] ⚠️ ${w}\n`).join("")}`)
         }
 
         if (!result.success || !result.data) {
-          if (opts.json) process.stdout.write(JSON.stringify({ success: false, error: result.error ?? "알 수 없는 오류", applied: result.applied, skipped: result.skipped, ...(rewriteOut ? { rewrite: rewriteOut } : {}) }, null, 2) + "\n")
+          if (opts.json) process.stdout.write(JSON.stringify({ success: false, error: result.error ?? "알 수 없는 오류", applied: result.applied, skipped: result.skipped, ...(rewriteOut ? { rewrite: rewriteOut } : {}), ...(notes.length ? { warnings: notes } : {}) }, null, 2) + "\n")
           process.stderr.write(`[kordoc] 패치 실패: ${result.error ?? "알 수 없는 오류"}\n`)
           process.exit(rewriteOut ? 2 : 1)
         }
 
         mkdirSync(dirname(outPath), { recursive: true })
-        writeFileSync(outPath, result.data)
+        writeResult(outPath, result.data)
 
         if (opts.json) {
           // 외부 도구가 부분 적용(skip)·검증 잔차를 사용자에게 알릴 수 있게 — --silent 로는 사유가 통째로 사라졌다
           process.stdout.write(JSON.stringify({
             success: true, output: outPath, applied: result.applied, skipped: result.skipped, ...(rewriteOut ? { rewrite: rewriteOut } : {}),
-            ...(result.warnings ? { warnings: result.warnings } : {}),
+            ...(result.warnings || notes.length ? { warnings: [...result.warnings ?? [], ...notes] } : {}),
             ...(result.verification ? { verification: result.verification.stats } : {}),
           }, null, 2) + "\n")
         }
@@ -607,7 +626,7 @@ export function registerDocCommands(program: Command): void {
         }
         if (result.skipped.length > 0) process.exitCode = 2
       } catch (err) {
-        process.stderr.write(`[kordoc] 오류: ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
         process.exit(1)
       }
     })
@@ -630,14 +649,17 @@ export function registerDocCommands(program: Command): void {
           for (const d of diffs) {
             if (d.type === "unchanged") continue
             const mark = d.type === "added" ? "+" : d.type === "removed" ? "-" : "~"
-            const text = (blk?: { text?: string; table?: unknown }) => (blk?.text ?? (blk?.table ? "[표]" : "")).replace(/\s+/g, " ").slice(0, 160)
-            if (d.type === "modified") process.stdout.write(`~ ${text(d.before)}\n  → ${text(d.after)}\n`)
-            else process.stdout.write(`${mark} ${text(d.after ?? d.before)}\n`)
+            const text = (blk?: { text?: string; table?: unknown }) => (blk?.text ?? (blk?.table ? "[표]" : "")).replace(/\s+/g, " ")
+            if (d.type === "modified") {
+              // 앞 160자만 보이면 긴 문단의 뒤쪽 변경이 보이지 않고, 표는 어느 칸이 바뀌었는지 알 수 없었다
+              const [before, after] = changedExcerpts(text(d.before), text(d.after), 160)
+              process.stdout.write(`~ ${before}\n  → ${after}\n${(d.cellDiffs ? cellChangeLines(d.cellDiffs) : []).map(line => `  ${line}\n`).join("")}`)
+            } else process.stdout.write(`${mark} ${text(d.after ?? d.before).slice(0, 160)}\n`)
           }
         }
         process.exit(stats.added + stats.removed + stats.modified > 0 ? 1 : 0)
       } catch (err) {
-        process.stderr.write(`[kordoc] 오류: ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
         process.exit(2)
       }
     })
@@ -663,7 +685,7 @@ export function registerDocCommands(program: Command): void {
         }
         if (!result.ok) process.exit(1)
       } catch (err) {
-        process.stderr.write(`[kordoc] 오류: ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
         process.exit(1)
       }
     })

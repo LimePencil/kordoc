@@ -4,10 +4,11 @@
  */
 
 import { findChildByLocalName } from "../hwpx/parser-shared.js"
-import { ln, elements, num, findFirst, buildPara, hasControl, measureTableHeight } from "./para-model.js"
+import { ln, elements, num, findFirst, columnGeom, buildPara, hasControl, isDeletedControl, measureTableHeight } from "./para-model.js"
 import type { PageGeom } from "./svg-content.js"
 import type { RenderStyles } from "./head-styles.js"
 import { maxOf } from "./layout.js"
+import { noteBottom } from "./reflow-tables.js"
 import { imagePixelCount } from "../qr.js"
 import { MAX_PIXELS } from "../image/transcode.js"
 import { isEmf } from "../image/emf.js"
@@ -38,8 +39,7 @@ export function splitSectionParts(root: Element): Element[] {
  * 그대로 읽으면 150×78mm 그림이 돼 세 문단이 한 쪽에 들었다. 문단 기준은 단 폭으로 잰다
  */
 export function absoluteSizes(root: Element, g: PageGeom): void {
-  const nCol = Math.max(1, num(findFirst(root, "colPr"), "colCount", 1))
-  const colW = (g.BODY_W - (nCol - 1) * num(findFirst(root, "colPr"), "sameGap", 0)) / nCol
+  const colW = columnGeom(findFirst(root, "colPr"), g.BODY_W).w
   const base = {
     width: new Map([["PAPER", g.PW], ["PAGE", g.BODY_W], ["COLUMN", colW], ["PARA", colW]]),
     height: new Map([["PAPER", g.PH], ["PAGE", g.BODY_H], ["COLUMN", g.BODY_H], ["PARA", g.BODY_H]]),
@@ -166,12 +166,14 @@ export function trimTrailingBlankPages(root: Element, paraSegPages: Map<Element,
   let lastContent = -1
   /** 내용 있는 마지막 최상위 문단 바로 뒤 문단(끝 빈 문단 줄의 첫 문단) */
   let blankHead: Element | undefined
+  /** 내용 있는 마지막 최상위 문단 */
+  let lastPara: Element | undefined
   for (const p of elements(root)) {
     if (ln(p) !== "p") continue
     const pg = paraSegPages.get(p)
     if (!pg?.length) continue
     const pm = buildPara(p)
-    if (hasControl(p) || pm.objs.length || pm.chars.some(c => c.ch.trim() !== "" || !!c.ctrlText)) { lastContent = maxOf(pg, lastContent); blankHead = undefined }
+    if (hasControl(p) || pm.objs.length || pm.chars.some(c => c.ch.trim() !== "" || !!c.ctrlText)) { lastContent = maxOf(pg, lastContent); blankHead = undefined; lastPara = p }
     else blankHead ??= p
   }
   const contentOnly = lastContent
@@ -204,14 +206,36 @@ export function trimTrailingBlankPages(root: Element, paraSegPages: Map<Element,
         bottom = Math.max(bottom, sg.vertpos + h)
       })
     }
-    keepTrail = bottom <= BODY_H * 0.4
+    // 앞 쪽이 개체 없는 글 문단으로 끝났으면 얼마나 찼든 그 쪽을 찍는다. 찍지 않는 것은 서식 표로 끝난 쪽뿐이다(한컴 2024 PDF: rhwp 80250_regulatory_analysis
+    // 본문 66% 에서 끝난 글 뒤 쪽 나누기 빈 문단이 쪽 번호만 든 17쪽, docs1198 fund-forms 93% 에서 끝난 「귀하」 줄 뒤 빈 6쪽. 40% 판정으로 그 쪽을 떼어
+    // 16·5쪽이었다. 한컴 PDF 짝에서 끝 쪽 나누기 빈 문단이 새 쪽에 놓인 문서 11개: 글로 끝난 넷은 모두 찍고, 표로 끝난 법령 서식 다섯(47 ~ 146%)은 안 찍는다)
+    // 근거의 한계: 이 갈림은 PDF 를 만든 프로그램과 겹친다. 찍은 문서는 모두 한글 프로그램이 낸 PDF(Creator 가 Hwp 2020 11.0.0.9172 · Hwp 2022 12.0.0.4426 ·
+    // Hwp 2024 13.0.0.564 · 13.0.0.4225)이고, 안 찍은 법령 서식은 모두 법령 서식 변환기가 낸 PDF(Creator 가 Hwp 2020 1.0.0.0)다. 글로 끝났는데 변환기 PDF 인
+    // 문서와 표가 40% 넘게 채웠는데 한글 프로그램 PDF 인 문서는 짝 4,692쌍에 없다(판권 표 뒤 hwpspec 은 빈 문단에 감추기 컨트롤이 있어 내용 문단이다).
+    // 문서에 적힌 저장 판으로도 못 가른다: 찍는 master-number 와 안 찍는 법령 서식의 HWPX 가 같은 11.0.0.3524 저장본이고, HWP 판 5.0.3.4 도 양쪽에 있다.
+    // 표로 끝난 문서의 한글 프로그램 PDF 가 생기면 「표냐 글이냐」가 아니라 「변환기가 빈 끝 쪽을 떼는 것」인지 다시 본다
+    const lastPm = lastPara && paraSegPages.get(lastPara)!.includes(lastContent) ? buildPara(lastPara) : undefined
+    keepTrail = bottom <= BODY_H * 0.4 || (!!lastPm && !lastPm.objs.length && lastPm.chars.some(c => c.ch.trim() !== ""))
   }
-  if (!keepTrail && trail.length && lastContent >= 0 && nPages - 1 > lastContent && tableEndPage <= contentOnly && trail[0].getAttribute("pageBreak") !== "1") {
+  // 내용 문단이 하나도 없는 구역(contentOnly −1)은 표도 없다: tableEndPage 0 은 첫 쪽일 뿐이니 빈 문단이 채운 쪽도 같은 판정을 받는다
+  // (rhwp issue7486 pr7487 한컴 2020 PDF: 빈 문단 91개뿐인 구역이 줄 간격 160% 3쪽·200% 3쪽·300% 5쪽. 첫 쪽만 남겨 1쪽이었다)
+  if (!keepTrail && trail.length && lastContent >= 0 && nPages - 1 > lastContent && (tableEndPage <= contentOnly || contentOnly < 0) && trail[0].getAttribute("pageBreak") !== "1") {
     let fits = true, lineEnd = 0, oversized = false
+    /** 그 쪽에 온전히 든 문단들의 각주 높이(글자처럼 놓은 표의 칸·글상자 안 각주 포함). 쪽 바닥의 각주 영역은 본문 줄이 쓰지 못한다.
+     *  지운 각주와 내용 없는 각주는 영역이 없고(page-stories footNoteStories 와 같다), 쪽에서 갈리는 떠 있는 표 칸의 각주는 어느 쪽 것인지 몰라 뺀다 */
+    const noteHs: number[] = []
+    const pageNote = (fn: Element, p: Element): boolean => {
+      if (isDeletedControl(fn) || !findChildByLocalName(fn, "subList")) return false
+      for (let a = fn.parentNode as Element | null; a && a !== p; a = a.parentNode as Element | null) {
+        if (ln(a) === "tbl" && /^(CELL|TABLE)$/.test(a.getAttribute("pageBreak") ?? "") && findChildByLocalName(a, "pos")?.getAttribute("treatAsChar") !== "1") return false
+      }
+      return true
+    }
     for (const p of elements(root)) {
       if (ln(p) !== "p") continue
       const pg = paraSegPages.get(p)
       if (!pg?.includes(lastContent)) continue
+      if (pg.every(x => x === lastContent)) for (const fn of Array.from(p.getElementsByTagName("hp:footNote") as unknown as Element[])) if (pageNote(fn, p)) noteHs.push(noteBottom(fn))
       const pm = buildPara(p)
       // 쪽 바닥 아래에 감춰 저장된 빈 문단 줄(첫 빈 줄 감추기)은 그 쪽 내용이 넘친 것이 아니다(rhwp issue10066 고용동향 2021.12 한컴 2020 PDF 4쪽:
       // 본문 72850 에 든 목차 표 줄 뒤 빈 문단 둘이 73683 에 감춰지고 쪽 번호 감추기 빈 문단이 다음 쪽 0, 빈 쪽을 찍는다)
@@ -227,7 +251,13 @@ export function trimTrailingBlankPages(root: Element, paraSegPages: Map<Element,
       // (한컴 PDF: 본문 65764 보다 큰 187217 그림 문단 뒤 빈 문단이 빈 3쪽). 표는 쪽을 넘어 갈리므로 뺀다(한 쪽 법령 서식 표)
       if (pm.objs.some(o => o.inline && o.tag !== "tbl" && o.height > BODY_H)) oversized = true
     }
-    keepTrail = (fits && lineEnd + (buildPara(trail[0]).segs[0]?.textheight ?? 0) > BODY_H) || oversized
+    // 각주가 있는 쪽은 본문 바닥이 각주 영역(구분선 위·아래 간격 + 각주들 + 각주 사이 간격, reflow noteAreas 와 같은 셈)만큼 올라온다: 빈 문단이 그 위에
+    // 들지 않으면 넘어간 것이다(rhwp issue6034 2912735_court_report_form 한컴 2022 PDF 2쪽: 본문 67918 의 51516 에서 끝난 글 아래 각주 넷이 y 600 ~ 760pt 를
+    // 채워 끝 빈 문단이 새 쪽 0 에 저장됐다. 각주를 빼고 재어 그 쪽을 떼 1쪽이었다)
+    const notePr = root.getElementsByTagName("hp:footNotePr")[0] as unknown as Element | undefined
+    const noteSp = notePr ? findChildByLocalName(notePr, "noteSpacing") : null
+    const noteArea = noteHs.length ? num(noteSp, "aboveLine", 850) + num(noteSp, "belowLine", 567) + noteHs.reduce((a, b) => a + b, 0) + num(noteSp, "betweenNotes", 283) * (noteHs.length - 1) : 0
+    keepTrail = (fits && lineEnd + (buildPara(trail[0]).segs[0]?.textheight ?? 0) > BODY_H - noteArea) || oversized
   }
   if (lastContent >= 0 && nPages - 1 > lastContent && !keepTrail) {
     for (const p of trail) paraSegPages.set(p, paraSegPages.get(p)!.map(x => Math.min(x, lastContent)))

@@ -88,6 +88,26 @@ export interface IRBlock {
    * 마크다운 변환이 2칸/단계 선행 공백을 방출해 재생성 시 depth가 복원된다
    */
   listDepth?: number
+  /**
+   * 이 블록에 든 보이지 않게 적힌 글 (선택, 있을 때만). 글은 `text`·마크다운에 그대로 있고 여기에는 어느 글이 왜 안 보이는지만 싣는다.
+   * 표 칸 안의 글이면 그 표 블록에 싣는다. HWPX·HWP 5.x·DOCX·PDF. 판단(숨긴 지시인지 로고 옆 기관 이름인지)은 하지 않는다
+   */
+  invisibleText?: InvisibleText[]
+}
+
+/** 보이지 않게 적힌 글 한 곳: 한 문단에서 같은 까닭으로 안 보이고 사이에 보이는 글이 없는 글 (`IRBlock.invisibleText`, 경고 INVISIBLE_TEXT) */
+export interface InvisibleText {
+  /** 그 글의 앞 80자 (빈칸은 한 칸으로) */
+  text: string
+  /** 그 글의 글자 수 (빈칸 제외) */
+  chars: number
+  /**
+   * 보이지 않는 까닭
+   * - `"color"`: 글자 색이 흰색 계열(채널마다 248 이상)이고, 글자 음영이 없고, 문단·칸·표·글상자·쪽 배경 가운데 글에 가장 가까운 칠이 없거나 흰색
+   * - `"size"`: 글자 크기 3pt 미만 (HWPX·HWP 는 상대 크기까지 곱한 값)
+   * - `"mode"`: PDF 가 그리지 않는 글로 적은 것 (글 렌더 모드 3. 스캔 쪽 그림 위의 OCR 글 층은 뺀다)
+   */
+  reason: "color" | "size" | "mode"
 }
 
 /** 추출된 이미지 바이너리 데이터 */
@@ -344,6 +364,11 @@ export interface ParseOptions {
   /** 평문 Markdown — 그림 자리 표시·링크 URL·밑줄(`<u>`)·굵게(`**`) 표기를 빼고 글만 (제목·목록·표 구조는 유지).
    *  첨자 `<sup>`·`<sub>` 는 값이 남게 `10^4`·`H_2O` 로 편다. 이미지 바이트를 따로 저장하지 않는 색인·RAG 용. 기본 false. `blocks` IR 은 그대로 */
   plain?: boolean
+  /** 폭을 맞추려고 한 글자씩 띄어 친 이름표를 Markdown 에서 붙인다("성 명" → "성명", "○ 사 업 비 : 3억원" → "○ 사업비 : 3억원"). 검색·요약·표 뽑기용.
+   *  붙이는 자리는 둘: 표 칸(칸 안 줄) 전부가 한 글자씩 띄운 한글 2~6자인 곳, 줄 머리(글머리표·번호 뒤)의 그런 무리 바로 뒤가 쌍점인 곳.
+   *  문장 속 한 글자 낱말("할 수"·"일 때")과 날짜·번호 기입 빈칸("년 월 일"·"제 호")은 그대로. 기본 false: 끄면 출력 불변(원문 빈칸 그대로).
+   *  모든 형식이 같은 규칙을 지난다: 굵게 표기(`**`)나 묶음 빈칸이 낀 HWPX·HWP 이름표도 표기 없는 PDF 이름표와 같이 붙는다. `blocks` IR 은 그대로 */
+  joinSpacedLabels?: boolean
   /** 모든 표를 HTML 로 — 파이프 표도 HTML 표로 옮기고, 표마다 태그를 한 줄씩 들여써 낸다(BeautifulSoup prettify 모양, 첫 행 `<th>`).
    *  HTML 표만 다루는 소비자·채점기용. 기본 false(병합·중첩 없는 표는 GFM 파이프 표) */
   htmlTables?: boolean
@@ -548,6 +573,9 @@ export type WarningCode =
   | "DRM_COM_FALLBACK"
   /** 조판 캐시 없는 섹션 단위 필터(#66) 또는 표 내부 경계 누락 가능성(#369, page부터 근사) */
   | "PAGE_BOUNDARY_APPROXIMATE"
+  /** 보이지 않게 적힌 글(흰 바탕의 흰 글자·3pt 미만 글자, PDF 는 그리지 않는 글자)이 본문에 그대로 들어 있다. 글은 빼지 않는다: 4자 이상인 곳마다 경고 하나(20곳까지),
+   *  더 짧은 곳은 합쳐 20자 이상일 때 한 줄. 자리는 짧은 곳까지 모두 `IRBlock.invisibleText` */
+  | "INVISIBLE_TEXT"
 
 /** 문서 구조 (헤딩 트리) */
 export interface OutlineItem {
@@ -833,8 +861,80 @@ export interface DiffResult {
 
 // ─── 라운드트립 패치 (v3.0) ─────────────────────────
 
+/**
+ * 패치 건너뜀 사유 코드. reason 문장은 사람이 읽는 글이라 다듬을 수 있고, 코드는 바뀌지 않는다(쓰는 쪽은 코드로 가른다).
+ * 같은 사유의 문장 여럿이 한 코드로 묶인다. 목록과 뜻은 docs/usage.md 「건너뜀 사유 코드」 표와 같다(tests/patch-skip-code.test.ts 가 대조)
+ */
+export const PATCH_SKIP_CODES = [
+  // 편집 값
+  "BLOCK_OUT_OF_RANGE", // 블록 번호가 문서 범위 밖
+  "CELL_OUT_OF_RANGE", // 칸 좌표가 표 범위 밖
+  "DUPLICATE_EDIT", // 같은 블록·칸·문단을 두 번 고침. 먼저 것만 적용
+  "EDIT_FORMAT", // 편집 값의 꼴이 틀림(글이 문자열이 아님, 표 블록에 칸 편집이 아님, 편집한 HTML 표를 못 읽음)
+  // 원문 자리
+  "SOURCE_MAP_MISS", // 문단·블록·구역의 원문 자리를 찾지 못함(머리말·글상자·캡션 영역, 글 불일치)
+  "TABLE_MAP_MISS", // 표를 원문 표와 맞대지 못함(표 수·좌표·칸 경계 불일치)
+  "CELL_MAP_MISS", // 칸을 원문 칸과 맞대지 못함(좌표·글 불일치)
+  "MERGED_CELL", // 병합에 가려진 칸
+  "COARSE_ALIGN", // 편집이 많은 큰 문서라 짝이 미덥지 않은 블록
+  "VERIFY_MISMATCH", // 고친 뒤 다시 읽은 글이 편집과 달라 되돌림
+  // 고칠 수 없는 글·블록
+  "UNSUPPORTED_BLOCK", // 고칠 수 없는 종류의 블록(그림·구분선 등)이거나 그 블록에 맞지 않는 편집
+  "CAPTION_EDIT", // 표 캡션
+  "BLOCK_KIND_CHANGE", // 블록 종류 바꾸기(문단 ↔ 표 등)
+  "STYLE_ONLY", // 글은 그대로 두고 서식·제목 수준만 바꾼 편집
+  "STYLE_NOT_APPLIED", // 글은 넣었으나 강조·첨자 서식을 글자 모양으로 만들지 못함(부분 적용)
+  "MATH_EDIT", // 수식 고치기·넣기·지우기
+  "INLINE_OBJECT", // 수식·겹친 글자·양식 개체·누름틀 자리에 걸친 편집
+  "CONTROL_CHAR", // 제어 문자(탭·필드 등)가 든 새 글이나 문단
+  "RANGE_TAG", // 범위 태그(형광펜·글자 스타일) 문단을 통째로 바꾸는 편집
+  "WHITESPACE_UNSTABLE", // 다시 읽으면 공백이 달라지는 글
+  "FORCED_LINE_BREAK", // 강제 줄바꿈이 든 문단·칸의 줄 경계를 지킬 수 없음
+  "PARA_SPLIT", // 한 문단이 여러 블록으로 나뉜 조각의 부분 수정
+  "HEAD_MARKER", // 문단 머리 기호(글머리표·자동 번호)는 문단 모양이라 글만 적용(부분 적용)
+  "HWP_RECORD_UNSAFE", // HWP 5.x 레코드 구성이 예상과 달라 안전하게 고칠 수 없음
+  "TEXT_SLOT_MISSING", // 글을 넣을 문단·글 자리를 만들 수 없음(문단 없는 빈 칸 등)
+  // 각주
+  "FOOTNOTE_MARK", // 각주 표기·참조 부호 지우기. 각주는 두고 본문만 적용
+  "FOOTNOTE_TEXT", // 각주 글 편집을 반영하지 못함. 본문만 적용
+  // 표 칸
+  "CELL_COMPLEX", // 중첩 표·글상자·서식 조각이 든 칸이라 글 자리를 믿을 수 없음
+  "CELL_IMAGE", // 칸 안 그림 바꾸기
+  "CELL_OBJECT_MOVE", // 칸 안 그림·표의 자리 옮기기. 원래 자리에 둠
+  "NESTED_TABLE", // 중첩 표 넣기·지우기, 너무 깊은 중첩
+  "CELL_LINE_CHANGE", // 칸 안 줄(문단) 수를 바꾸는 편집을 반영하지 못함
+  "CELL_LINE_MERGED", // 칸에 더한 줄을 새 문단 대신 마지막 문단에 합쳐 넣음(부분 적용)
+  "CELL_LINE_LEFT_EMPTY", // 칸에서 지운 줄의 문단이 빈 문단으로 남음(부분 적용)
+  "NO_EDITABLE_CELL", // 고칠 수 있는 칸이 없는 표(편집 가능성 판정에만 나옴)
+  // 표 구조
+  "TABLE_STRUCTURE", // 열 수·칸 수·병합 바꾸기
+  "TABLE_ROW_CHANGE", // 행 넣기·지우기를 반영하지 못함
+  "TABLE_ROW_KEPT", // 1열 표에서 지운 행이 빈 행으로 남음(부분 적용)
+  "EMPTY_TABLE", // 내용이 없는 새 표
+  "TABLE_BORDER_MISSING", // 새 표의 테두리 정의를 만들 수 없음
+  // 블록 넣기·지우기
+  "STRUCTURE_OFF_ADD", // structure: false 라 블록 넣기를 건너뜀
+  "STRUCTURE_OFF_REMOVE", // structure: false 라 블록 지우기를 건너뜀
+  "BLOCK_ADD_UNSUPPORTED", // 이 블록은 넣을 수 없음(종류·자리·본뜰 문단)
+  "BLOCK_REMOVE_UNSUPPORTED", // 이 블록은 지울 수 없음(종류·자리·개체가 든 문단)
+  "OBJECT_PARA_TEXT_ONLY", // 개체·구역 정의가 든 문단은 두고 글만 비움(부분 적용)
+  "NEW_PARA_PLACEMENT", // 새 문단이 편집본과 다른 자리에 들어감(부분 적용)
+  "NEW_HEADING_PLAIN", // 본뜰 제목 문단이 없어 새 제목을 본문 모양으로 넣음(부분 적용)
+  // 그림·링크
+  "IMAGE_SWAP_NOT_FOUND", // 바꿀 원본 그림 자리를 찾지 못함
+  "IMAGE_SWAP_SHARED", // 같은 그림을 여러 곳에서 써 한 곳만 바꿀 수 없음
+  "IMAGE_SWAP_NO_FILE", // 새 그림 파일을 읽지 못함
+  "IMAGE_SWAP_FORMAT", // 바꿀 수 없는 그림 형식
+  "IMAGE_SWAP_FAILED", // 그림을 바꾸는 중 오류
+  "LINK_AS_TEXT", // 링크를 하이퍼링크로 만들지 못해 글자 그대로 넣음(부분 적용)
+] as const
+
+export type PatchSkipCode = typeof PATCH_SKIP_CODES[number]
+
 /** 패치 중 매핑 실패/미지원으로 건너뛴 항목 — silent 실패 금지 */
 export interface PatchSkip {
+  /** 건너뛴 사유의 안정된 코드 (PATCH_SKIP_CODES). 쓰는 쪽은 reason 문장이 아니라 이 값으로 가른다 */
+  reasonCode: PatchSkipCode
   /** 건너뛴 사유 */
   reason: string
   /** 원본 쪽 내용 요약 (최대 80자) */
@@ -939,7 +1039,7 @@ export interface WatchOptions {
   dir: string
   outDir?: string
   webhook?: string
-  format?: "markdown" | "json"
+  format?: "markdown" | "json" | "chunks"
   pages?: string
   silent?: boolean
 }

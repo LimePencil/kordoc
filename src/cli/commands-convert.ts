@@ -1,11 +1,14 @@
 /** kordoc CLI 명령 — 변환 — to-hwpx */
 
-import { writeFileSync, mkdirSync, existsSync, readdirSync, statSync } from "fs"
+import { mkdirSync, existsSync, readdirSync, statSync } from "fs"
 import { basename, dirname, join, resolve } from "path"
 import { Command } from "commander"
-import { sanitizeError, classifyError, KordocError } from "../utils.js"
+import { classifyError, KordocError } from "../utils.js"
 import { readInputFile } from "../shared/input-file.js"
 import { assertOutputExt, createOutputGuard } from "./output-path.js"
+import { writeResult } from "../shared/write-result.js"
+import { commandError } from "./command-error.js"
+import { expandWildcards } from "./wildcards.js"
 
 export function registerConvertCommands(program: Command): void {
   program
@@ -22,17 +25,18 @@ export function registerConvertCommands(program: Command): void {
       const output: string | undefined = opts.output ?? rootOpts.output
       const password: string | undefined = opts.password ?? rootOpts.password
       const files: string[] = []
-      let batch = paths.length > 1
+      const inputs = expandWildcards(paths)
+      let batch = inputs.length > 1
       try {
-        for (const p of paths.map(x => resolve(x))) {
+        for (const p of inputs.map(x => resolve(x))) {
           if (statSync(p).isDirectory()) { batch = true; files.push(...hwpFilesIn(p)) } else files.push(p)
         }
         if (batch && output) throw new KordocError("-o 는 파일 하나를 바꿀 때만 씁니다 — 여러 파일·폴더는 각 파일 옆에 .hwpx 로 저장합니다")
         if (!["kordoc", "hancom", "auto"].includes(opts.engine)) throw new KordocError(`--engine 은 kordoc·hancom·auto 입니다 (받은 값: ${opts.engine})`)
       } catch (err) {
-        process.stderr.write(`[kordoc] 오류: ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
         // --json 이면 실패도 늘 JSON 으로 (루트 변환의 실패 계약 #69 과 같이). 종전엔 stdout 이 비었다
-        if (opts.json) process.stdout.write(JSON.stringify({ success: false, error: sanitizeError(err), code: classifyError(err) }, null, 2) + "\n")
+        if (opts.json) process.stdout.write(JSON.stringify({ success: false, error: commandError(err), code: classifyError(err) }, null, 2) + "\n")
         process.exit(2)
       }
       const { convertToHwpx, validateHwpx } = await import("../index.js")
@@ -59,7 +63,7 @@ export function registerConvertCommands(program: Command): void {
           const result = await convertToHwpx(new Uint8Array(await readInputFile(input)), { password, engine: opts.engine })
           const check = await validateHwpx(result.data)
           mkdirSync(dirname(out), { recursive: true })
-          writeFileSync(out, result.data)
+          writeResult(out, result.data)
           results.push({ ...(batch ? { input } : {}), output: out, mode: result.mode, engine: result.engine, bytes: result.data.length, valid: check.ok, warnings: result.warnings,
             ...(result.partial ? { partial: true } : {}) })
           if (!opts.json) {
@@ -73,13 +77,13 @@ export function registerConvertCommands(program: Command): void {
           if (!check.ok) failed++
         } catch (err) {
           if (!batch) {
-            process.stderr.write(`[kordoc] 오류: ${sanitizeError(err)}\n`)
-            if (opts.json) process.stdout.write(JSON.stringify({ success: false, input, error: sanitizeError(err), code: classifyError(err) }, null, 2) + "\n")
+            process.stderr.write(`[kordoc] 오류: ${commandError(err)}\n`)
+            if (opts.json) process.stdout.write(JSON.stringify({ success: false, input, error: commandError(err), code: classifyError(err) }, null, 2) + "\n")
             process.exit(2)
           }
           failed++
-          results.push({ input, error: sanitizeError(err), code: classifyError(err) })
-          if (!opts.json) process.stderr.write(`[kordoc] 오류: ${input}: ${sanitizeError(err)}\n`)
+          results.push({ input, error: commandError(err, basename(input)), code: classifyError(err) })
+          if (!opts.json) process.stderr.write(`[kordoc] 오류: ${input}: ${commandError(err, basename(input))}\n`)
         }
       }
       if (opts.json) process.stdout.write(JSON.stringify(batch ? { converted: files.length - failed - skipped, skipped, failed, files: results } : results[0], null, 2) + "\n")

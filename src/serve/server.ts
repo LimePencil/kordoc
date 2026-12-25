@@ -6,7 +6,7 @@ import { isIP, type Socket } from "node:net"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { setTimeout as delay } from "node:timers/promises"
-import { JobStore, type SucceededJob, type TerminalJob } from "./store.js"
+import { JobStore, ResultStorageUnavailable, type SucceededJob, type TerminalJob } from "./store.js"
 import { jobError, jobId, parserErrorCode, type JobOptions, type ServeOptions } from "./types.js"
 import { ParseWorker } from "./worker.js"
 import { HttpError, capacity, checkedOptions, isLoopback, isLoopbackHeader, isResourceLimit, sendError, sendJson } from "./http.js"
@@ -86,6 +86,7 @@ class ParseService {
   private failure?: Error
   private uploads = 0
   private reservedInputs = 0
+  private reservedRetainedJobs = 0
   private reservedInputBytes = 0
   private reservedResultBytes = 0
   private runningOcr = 0
@@ -206,6 +207,7 @@ class ParseService {
       if (res.headersSent) res.destroy()
     })
     const task = this.route(req, res, this.gone.get(req.socket)!).catch(error => {
+      if (error instanceof ResultStorageUnavailable) error = new HttpError(503, "RESULT_STORAGE_UNAVAILABLE", error.message)
       if (res.headersSent) res.destroy()
       else if (error instanceof HttpError) sendError(res, error)
       else sendError(res, new HttpError(500, "INTERNAL_ERROR", "The service could not complete the request."))
@@ -267,12 +269,17 @@ class ParseService {
 
       const job = await this.waitForJob(id, gone)
       if (res.destroyed || gone.aborted) {
-        // 대기열에 있으면 아무도 받지 않을 파싱을 하지 않게 바로 지우고, 이미 도는 작업은 끝난 뒤 지운다.
         if (job) this.store.remove(id)
-        else if (!this.store.cancelQueued(id)) this.discardWhenFinished(id)
+        else this.discardPending(id)
         return
       }
       if (!job) {
+        this.store.prune(this.options.jobTtlMs)
+        const error = this.retentionError(this.store.counts().retained)
+        if (error) {
+          this.discardPending(id)
+          throw error
+        }
         this.store.publish(id)
         res.setHeader("Location", jobUrl(id))
         sendJson(res, 504, { jobId: id, error: { code: "WAIT_TIMEOUT", message: "The job is still processing." } })
@@ -285,7 +292,7 @@ class ParseService {
         } else if (job.status === "failed") {
           let status = 500
           if (job.error === "WORKER_TIMEOUT") status = 504
-          else if (job.error === "WORKER_MEMORY_LIMIT") status = 422
+          else if (job.error === "WORKER_MEMORY_LIMIT" || job.error === "RESULT_TOO_LARGE") status = 422
           else if (parserErrorCode.safeParse(job.error).success && job.error !== "FILE_NOT_FOUND") status = 422
           sendJson(res, status, { error: jobError(job.error) })
         } else await this.sendResult(res, job, false, gone)
@@ -331,6 +338,12 @@ class ParseService {
     throw new HttpError(404, "NOT_FOUND", "Endpoint not found.")
   }
 
+  private retentionError(retained: number) {
+    if (retained + this.reservedRetainedJobs < this.options.maxRetainedJobs) return
+    const oldest = this.store.oldestRetainedCompletion()
+    return capacity(oldest === undefined ? 1 : Math.max(1, Math.ceil((oldest + this.options.jobTtlMs - Date.now()) / 1000)))
+  }
+
   private async submit(req: IncomingMessage, res: ServerResponse, options: JobOptions, sync: boolean) {
     if (req.headers["content-type"]?.trim().toLowerCase() !== "application/octet-stream" || req.headers["content-encoding"] !== undefined) {
       throw new HttpError(415, "UNSUPPORTED_MEDIA_TYPE", "Send raw document bytes as application/octet-stream.")
@@ -357,16 +370,13 @@ class ParseService {
       reserved += grant
     }
     if (!existing) {
-      const { jobs, pending } = this.store.counts()
+      const { retained, pending } = this.store.counts()
       if (pending + this.reservedInputs >= this.options.maxJobs) throw capacity()
-      // 동기 요청은 응답과 함께 기록을 지우므로 끝난 기록 수 한도에 묶지 않는다.
-      // 비동기 요청은 가장 오래된 끝난 기록이 보관 기간을 다 채울 때까지 기다리라고 알린다.
-      if (!sync && jobs + this.reservedInputs >= this.options.maxRetainedJobs) {
-        const oldest = this.store.oldestFinished()
-        throw capacity(oldest === undefined ? 1 : Math.max(1, Math.ceil((oldest + this.options.jobTtlMs - Date.now()) / 1000)))
-      }
+      const error = sync ? undefined : this.retentionError(retained)
+      if (error) throw error
       if (length !== undefined) reserveBytes(length)
       this.reservedInputs++
+      if (!sync) this.reservedRetainedJobs++
     }
 
     this.uploads++
@@ -443,11 +453,15 @@ class ParseService {
       if (ownsFile && !inserted) this.store.removeInput(id)
       this.uploads--
       this.reservedInputBytes -= reserved
-      if (!existing) this.reservedInputs--
+      if (!existing) {
+        this.reservedInputs--
+        if (!sync) this.reservedRetainedJobs--
+      }
     }
   }
 
-  private discardWhenFinished(id: string) {
+  private discardPending(id: string) {
+    if (this.store.cancelQueued(id)) return
     this.waiters.set(id, () => {
       this.waiters.delete(id)
       this.store.remove(id)
@@ -479,6 +493,7 @@ class ParseService {
       result = this.store.openResult(job)
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        this.store.forgetMissingResult(job.id)
         throw new HttpError(404, "NOT_FOUND", "Job result not found.")
       }
       if (isResourceLimit(error)) throw capacity()

@@ -25,7 +25,7 @@
 
 import {
   TAG_PARA_HEADER, TAG_PARA_TEXT, TAG_CHAR_SHAPE, TAG_PARA_LINE_SEG, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_TABLE,
-  TAG_SHAPE_COMPONENT, TAG_SHAPE_COMPONENT_PICTURE, TAG_ID_MAPPINGS, TAG_FACE_NAME, TAG_DOC_CHAR_SHAPE, TAG_DOC_PARA_SHAPE,
+  TAG_SHAPE_COMPONENT, TAG_SHAPE_COMPONENT_PICTURE, TAG_SHAPE_COMPONENT_OLE, TAG_ID_MAPPINGS, TAG_FACE_NAME, TAG_DOC_CHAR_SHAPE, TAG_DOC_PARA_SHAPE,
   isExtendedOnlyCtrlChar, parseDocInfo, type HwpRecord, type HwpDocInfo,
 } from "../hwp5/record.js"
 import { joinedSections, openHwp5Container, readHwp5DocInfoRecords, readHwp5SectionStreams, readHwp5SectionRecords, readHwp5BinData } from "../hwp5/parser.js"
@@ -111,6 +111,8 @@ function readFaceName(d: Buffer): string {
 
 const PARA_ALIGNS: ParaAlign[] = ["JUSTIFY", "LEFT", "RIGHT", "CENTER", "DISTRIBUTE", "DISTRIBUTE_SPACE"]
 const LINE_SPACING_TYPES = ["PERCENT", "FIXED", "BETWEEN_LINES", "AT_LEAST"]
+/** 문단 세로 정렬(속성1 비트 20~21). 글자 기준(0)은 적지 않는다(parseParaGeom 과 같다) */
+const PARA_VALIGNS = [undefined, "TOP", "CENTER", "BOTTOM"]
 
 /** DocInfo 레코드 → 렌더 스타일 테이블. id 는 HWPX 와 같은 규약(charPr/paraPr 0-based · borderFill 1-based) */
 export function buildHwp5RenderStyles(records: HwpRecord[]): RenderStyles {
@@ -131,17 +133,17 @@ export function buildHwp5RenderStyles(records: HwpRecord[]): RenderStyles {
     if (d.length < 50) { charPr.set(id, { height: 1000, bold: false, italic: false, underline: false, ratio: 100, spacing: 0 }); continue }
     const face = faces[d.readUInt16LE(0)]
     const rel = d[28] || 100
-    const attr = d.readUInt32LE(46)
+    const attr = d.readUInt32LE(46), bold = (attr & 2) !== 0
     const color = d.length >= 56 ? colorHex(d.readUInt32LE(52)) : null
     // 음영 색 @60 (글자색 52·밑줄색 56 다음, HWPX shadeColor 와 짝 문서 대조로 일치) — 흰색은 HWPX 와 같이 생략
     const shade = d.length >= 64 ? colorHex(d.readUInt32LE(60)) : null
     charPr.set(id, {
       height: Math.max(100, Math.round(d.readInt32LE(42) * rel / 100)),
-      bold: (attr & 2) !== 0, italic: (attr & 1) !== 0, underline: ((attr >>> 2) & 3) !== 0,
+      bold, italic: (attr & 1) !== 0, underline: ((attr >>> 2) & 3) !== 0,
       ratio: d[14] || 100, spacing: d.readInt8(21),
       ...(color && color !== "#000000" ? { color } : {}),
       ...(shade && shade !== "#FFFFFF" ? { shade } : {}),
-      ...(face ? { fontFamily: hwpFaceToCssStack(face), face } : {}),
+      ...(face ? { fontFamily: hwpFaceToCssStack(face, bold), face } : {}),
     })
   }
   const paraAlign: RenderStyles["paraAlign"] = new Map()
@@ -162,10 +164,12 @@ export function buildHwp5RenderStyles(records: HwpRecord[]): RenderStyles {
     // hwpunit 값이 % 가 됐다(변환기 header.ts 와 같은 규칙)
     const lineSpacingType = LINE_SPACING_TYPES[d.length >= 54 ? d.readUInt32LE(46) & 0x1f : attr1 & 3] ?? "PERCENT"
     const spacing = d.length >= 54 ? d.readUInt32LE(50) : d.readInt32LE(24)
+    const vertAlign = PARA_VALIGNS[(attr1 >>> 20) & 3]
     paraGeom.set(id, {
       lineSpacingType, lineSpacingValue: lineSpacingType === "PERCENT" ? spacing : Math.trunc(spacing / 2),
       marginLeft: half(d.readInt32LE(4)), marginRight: half(d.readInt32LE(8)), marginIntent: half(d.readInt32LE(12)),
       spaceBefore: half(d.readInt32LE(16)), spaceAfter: half(d.readInt32LE(20)),
+      ...(vertAlign ? { vertAlign } : {}),
     })
   }
   const borderFill: RenderStyles["borderFill"] = new Map()
@@ -278,10 +282,15 @@ function paragraphXml(records: HwpRecord[], i: number, j: number, level: number,
         // 단 정의(HWP 5.0 공개 문서 표 141): ctrl id 뒤 속성 UINT16(bit0-1 종류·bit2-9 단 수·bit12 너비 같음), 단 사이 간격 HWPUNIT16.
         // 간격을 빼면 렌더가 단 폭을 본문 반으로 잡아 오른쪽 단 줄을 새 쪽으로 셌다(2단 시험지 20쪽이 10쪽)
         const d = records[c.idx].data
-        const attr = d.length >= 6 ? d.readUInt16LE(4) : 0, gap = d.length >= 8 ? d.readUInt16LE(6) : 0
+        const attr = d.length >= 6 ? d.readUInt16LE(4) : 0, count = Math.max(1, (attr >>> 2) & 0xff), same = !!(attr & 0x1000) || count === 1
+        const gap = same && d.length >= 8 ? d.readUInt16LE(6) : 0
         const type = ["NEWSPAPER", "BALANCED_NEWSPAPER", "PARALLEL"][attr & 3] ?? "NEWSPAPER"
+        // 너비를 따로 적은 단은 간격 자리에 속성 2 가 오고 그 뒤에 단마다 폭·간격(WORD, 본문 폭 ÷ 32768)이 온다. 간격 자리를 그대로 읽으면 0 이라
+        // 단 폭이 본문 반이 돼 오른쪽 단이 간격 반만큼 왼쪽에 놓였다(rhwp issue8352 editable-import-ir-edited: 한컴 PDF 보다 14pt 왼쪽)
+        let sizes = ""
+        if (!same) for (let i = 0, o = 8; i < count && o + 4 <= d.length; i++, o += 4) sizes += `<hp:colSz width="${d.readUInt16LE(o)}" gap="${d.readUInt16LE(o + 2)}"/>`
         // HWPX 처럼 ctrl 안에 둔다 (쪽 나눔·글자 자리 세기가 ctrl 안의 colPr 를 본다)
-        return `<hp:ctrl><hp:colPr type="${type}" colCount="${Math.max(1, (attr >>> 2) & 0xff)}" sameSz="${attr & 0x1000 ? 1 : 0}" sameGap="${gap}"/></hp:ctrl>`
+        return `<hp:ctrl><hp:colPr type="${type}" colCount="${count}" sameSz="${attr & 0x1000 ? 1 : 0}" sameGap="${gap}"${sizes ? `>${sizes}</hp:colPr>` : "/>"}</hp:ctrl>`
       }
       case CTRL_EQED: { const oc = objCommon(records[c.idx].data); return `<hp:equation textWrap="${oc.wrap}">${oc.posXml}</hp:equation>` }
       default: return "<hp:ctrl/>"
@@ -476,7 +485,9 @@ function gsoXml(records: HwpRecord[], c: CtrlRef, level: number, ctx: Hwp5Sectio
   let textList = -1
   for (let k = scIdx + 1; k < c.end; k++) if (records[k].tagId === TAG_LIST_HEADER && records[k].level === level + 2) { textList = k; break }
   const geomEnd = textList >= 0 ? textList : c.end
-  const drawText = textList >= 0 ? `<hp:drawText><hp:subList>${paragraphsXml(records, textList + 1, c.end, level + 2, ctx, depth + 1)}</hp:subList></hp:drawText>` : ""
+  // 글 방향(속성 비트 0~2)이 빠지면 세로쓰기 글상자의 옆으로 쌓인 줄 길이를 높이로 보아, 글자처럼 취급한 도형이 위로 밀린다
+  const dir = textList >= 0 && records[textList].data.length >= 6 && records[textList].data.readUInt16LE(4) & 7 ? ` textDirection="VERTICAL"` : ""
+  const drawText = textList >= 0 ? `<hp:drawText><hp:subList${dir}>${paragraphsXml(records, textList + 1, c.end, level + 2, ctx, depth + 1)}</hp:subList></hp:drawText>` : ""
   if (sc.chid === CHID_CON) return `<hp:container textWrap="${common.wrap}">${common.posXml}${containerChildrenXml(records, scIdx, geomEnd, ctx)}</hp:container>`
   return shapeElement(records, sc, scIdx, geomEnd, common.posXml, drawText, ctx, common.wrap)
 }
@@ -534,7 +545,9 @@ function shapeElement(records: HwpRecord[], sc: ShapeComp, scIdx: number, end: n
     return `<hp:${tag}${wa}>${posXml}${sizes}${line}${pts}${drawText}</hp:${tag}>`
   }
   const tag = sc.chid === CHID_REC ? "rect" : sc.chid === CHID_ELL ? "ellipse" : sc.chid === CHID_ARC ? "arc" : "ole"
-  return `<hp:${tag}${wa}>${posXml}${sizes}${line}${drawText}</hp:${tag}>`
+  // OLE 개체: 속성(4)·범위(4+4) 뒤 BinData 번호
+  const ole = tag === "ole" ? find(TAG_SHAPE_COMPONENT_OLE) : null, ref = ole && ole.length >= 14 ? ctx.imageRef(ole.readUInt16LE(12)) : null
+  return `<hp:${tag}${wa}${ref ? ` binaryItemIDRef="${ref}"` : ""}>${posXml}${sizes}${line}${drawText}</hp:${tag}>`
 }
 
 /** 섹션 레코드 → HWPX 동형 section XML (svg-render 가 읽는 요소·속성만) */

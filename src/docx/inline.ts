@@ -1,6 +1,6 @@
 /** DOCX 문단 인라인: 각주·미주, OMML 수식, 실행(w:r) 글, 하이퍼링크·필드 코드 (parser.ts 에서 나눔) */
 
-import { escapeLiteralTags, wrapScript, tidyScriptTags } from "../script-tags.js"
+import { escapeLiteralTags, wrapScript, tidyScriptTags, type ScriptKind } from "../script-tags.js"
 import { symbolChar } from "./symbol-font.js"
 import type { ParseWarning } from "../types.js"
 import { sanitizeHref, escapeLinkLabel } from "../utils.js"
@@ -8,6 +8,7 @@ import { escapeLiteralDollar } from "../table/builder.js"
 import { ommlElementToLatex, isDisplayMath } from "./equation.js"
 import { mathSpan } from "../math-span.js"
 import { depthCutWarning, markDepthCut } from "../shared/xml.js"
+import type { StyleInfo } from "./parts.js"
 import { effectiveChildElements, findElements, getAttr, getChildElements, inlineChildElements, inlineRuns, isRemoved, matchesLocal, parseXml } from "./xml.js"
 
 // ─── 각주 파싱 ─────────────────────────────────────────
@@ -28,7 +29,9 @@ export function parseFootnotes(
   const fnElements = findElements(doc, kind)
   for (const fn of fnElements) {
     const id = getAttr(fn, "id")
-    if (!id || id === "0" || id === "-1") continue // 0=separator, -1=continuation
+    // 구분선·이어짐 구분선·이어짐 안내는 w:type 으로 가린다(ECMA-376 1부 ST_FtnEdn, 없으면 normal). 번호로 가리면 첫 각주에 0 을 쓰는
+    // 문서에서 그 각주 글이 경고 없이 빠졌다. Word 가 구분선에 쓰는 -1·0 은 관례일 뿐이다
+    if (!id || (getAttr(fn, "type") ?? "normal") !== "normal") continue
     // 문단마다 본문과 같은 인라인 수집(collectInline → extractRun)으로 — 종전엔 w:t 만 이어 붙여 여러 문단이 한 덩어리로 붙고
     // ("출처: 통계청.자료는 잠정치") 탭·줄 나눔 없는 하이픈·줄바꿈·기호 글꼴 글자가 빠졌으며, 윗주는 위에 단 글까지 들어갔다
     const texts: string[] = []
@@ -91,9 +94,38 @@ function isOn(rPr: Element | undefined, name: string): boolean {
   return val === null || !/^(?:0|false|off)$/i.test(val)
 }
 
+/** 스타일로 숨긴 실행(markStyleHidden) */
+const STYLE_HIDDEN = new WeakSet<Element>()
+
 /** 숨긴 글(w:vanish) — Word 가 화면에도 인쇄에도 내지 않는 글. w:val 이 0·false·off 면 숨김이 아니다 (w:webHidden 은 웹 보기만이라 대상 아님) */
-function isHiddenRun(r: Element): boolean {
-  return isOn(getChildElements(r, "rPr")[0], "vanish")
+export function isHiddenRun(r: Element): boolean {
+  return STYLE_HIDDEN.has(r) || isOn(getChildElements(r, "rPr")[0], "vanish")
+}
+
+/**
+ * 문단·글자 스타일에 건 숨김을 실행마다 표시한다. 웹 쪽을 붙여 넣은 문서의 "양식의 맨 위"(z-Top of Form)처럼 스타일로만 숨긴 글이
+ * 본문에 나왔다. 실행에 직접 건 w:vanish 가 글자 스타일보다, 글자 스타일이 문단 스타일보다 앞선다. 숨긴 실행이 있으면 true
+ */
+export function markStyleHidden(part: Document, xml: string, styles: Map<string, StyleInfo>): boolean {
+  const ids = new Set([...styles].flatMap(([id, s]) => s.vanish ? [id] : []))
+  // 스타일마다 xml 을 찾으면 스타일 수 × 본문 길이다. 따옴표 사이를 한 번만 훑는다(뒤 따옴표를 먹지 않아 글 속 따옴표에 짝이 어긋나지 않는다)
+  let used = false
+  if (ids.size) for (const m of xml.matchAll(/"([^"]*)(?=")/g)) if (ids.has(m[1])) { used = true; break }
+  if (!used) return false
+  const styleOf = (el: Element, props: string, name: string): boolean | undefined =>
+    styles.get(getChildElements(el, props).flatMap(pr => getChildElements(pr, name)).map(s => getAttr(s, "val"))[0] ?? "")?.vanish
+  const paraHidden = new Map<Element, boolean | undefined>() // 문단마다 한 번만 읽는다: 실행마다 문단의 자식을 훑으면 실행 수의 제곱이다
+  let found = false
+  for (const r of findElements(part, "r")) {
+    if (getChildElements(r, "rPr").some(pr => getChildElements(pr, "vanish").length > 0)) continue
+    let p = r.parentNode as Element | null
+    while (p && !matchesLocal(p, "p")) p = p.parentNode as Element | null
+    if (p && !paraHidden.has(p)) paraHidden.set(p, styleOf(p, "pPr", "pStyle"))
+    if (!(styleOf(r, "rPr", "rStyle") ?? (p && paraHidden.get(p)))) continue
+    STYLE_HIDDEN.add(r)
+    found = true
+  }
+  return found
 }
 
 /** 문서 XML 에 숨긴 글을 단 실행(w:r 의 rPr)이 있는가 — 경고용(문서당 한 번). 문단 표지(pPr 의 rPr) 숨김은 글을 숨기지 않아 제외 */
@@ -102,13 +134,31 @@ export const HIDDEN_RUN_RE = /<w:r(?:\s[^>]*)?>\s*<w:rPr>(?:(?!<\/w:rPr>)[\s\S])
 /** 윗주 안 윗주 겹 상한. 더 안쪽 본 글은 읽지 않고 문서에 표시한다(파서가 경고). 2,000겹이 호출 스택을 넘겨 문서 전체가 실패했다 */
 const MAX_RUBY_DEPTH = 16
 
-function extractRun(r: Element, depth = 0): RunResult {
+/** 실행 서식 가운데 글을 낼 때 쓰는 것 */
+interface RunStyle { hidden: boolean; bold: boolean; italic: boolean; script?: ScriptKind }
+
+function runStyle(r: Element): RunStyle {
+  const rPr = getChildElements(r, "rPr")[0]
+  // 위·아래첨자 — w:vertAlign(직접 서식). 글자 스타일(rStyle)로 건 첨자는 보지 않는다
+  const va = rPr && getChildElements(rPr, "vertAlign")[0]
+  const v = va ? getAttr(va, "val") : null
+  return {
+    hidden: isHiddenRun(r),
+    // w:val="0"·"false"·"off" 는 끈 것 — 요소가 있다는 것만 보면 굵게를 끈 글이 굵게로 잡힌다
+    bold: isOn(rPr, "b"),
+    italic: isOn(rPr, "i"),
+    script: v === "superscript" ? "sup" : v === "subscript" ? "sub" : undefined,
+  }
+}
+
+/** children 은 실행의 자식 가운데 읽을 것(splitAtFieldMarks 의 조각). style 은 조각마다 실행을 다시 훑지 않게 한 번 읽은 것을 받는다 */
+function extractRun(r: Element, depth = 0, children = effectiveChildElements(r), style = runStyle(r)): RunResult {
   // 숨긴 글은 내지 않는다 — PPTX 숨긴 슬라이드·HWPX 숨은 설명과 같은 정책(보이는 문서 그대로)
-  if (isHiddenRun(r)) return { text: "", bold: false, italic: false }
+  if (style.hidden) return { text: "", bold: false, italic: false }
   // t/br/cr/tab/sym을 문서 순서대로 수집 — br·cr은 줄바꿈, tab은 공백 (무시하면 텍스트 융합), sym은 기호 글꼴 글자(°·×·μ, #105).
   // 위치 탭(w:ptab — 머리글·바닥글의 "왼쪽 ⇥ 가운데 ⇥ 오른쪽" 정렬에 쓰는 탭)도 tab 과 같은 공백
   let text = ""
-  for (const el of effectiveChildElements(r)) {
+  for (const el of children) {
     // IR 규약 — 리터럴 $ 는 \$ (OMML 수식이 $…$ 라 그대로 두면 "$10 ~ $20" 이 수식이 된다), 태그 모양 글자 "<sub>" 는 \<sub> (#122)
     if (matchesLocal(el, "t")) text += escapeLiteralTags(escapeLiteralDollar(el.textContent ?? ""))
     else if (matchesLocal(el, "br") || matchesLocal(el, "cr")) text += "\n"
@@ -116,6 +166,11 @@ function extractRun(r: Element, depth = 0): RunResult {
     else if (matchesLocal(el, "sym")) text += symbolChar(getAttr(el, "font"), getAttr(el, "char"))
     // 줄 나눔 없는 하이픈 — Word 는 보이는 "-" 로 그린다("02-1234-5678"·"COVID-19"). 선택 하이픈(w:softHyphen)은 줄 끝에서만 보여 내지 않는다
     else if (matchesLocal(el, "noBreakHyphen")) text += "-"
+    // 이모지(Word 2016 부터): mc:Choice 에는 새 요소 w16se:symEx 의 부호로, mc:Fallback 에는 같은 글자가 w:t 로 있다("회의 😊" 가 "회의" 였다).
+    // 그림·글상자의 Fallback 은 w:pict 라 바로 아래 w:t 가 없다
+    else if (matchesLocal(el, "AlternateContent")) {
+      for (const t of getChildElements(el, "Fallback").flatMap(fb => getChildElements(fb, "t"))) text += escapeLiteralTags(escapeLiteralDollar(t.textContent ?? ""))
+    }
     // 윗주(w:ruby) — 본 글(rubyBase)만 낸다. 위에 작게 단 글(rt)은 HWP 덧말처럼 내지 않는다
     else if (matchesLocal(el, "ruby")) {
       if (depth >= MAX_RUBY_DEPTH) { markDepthCut(el); continue }
@@ -125,20 +180,17 @@ function extractRun(r: Element, depth = 0): RunResult {
     }
   }
 
-  let bold = false
-  let italic = false
-  const rPrEls = getChildElements(r, "rPr")
-  if (rPrEls.length > 0) {
-    // w:val="0"·"false"·"off" 는 끈 것 — 요소가 있다는 것만 보면 굵게를 끈 글이 굵게로 잡힌다
-    bold = isOn(rPrEls[0], "b")
-    italic = isOn(rPrEls[0], "i")
-    // 위·아래첨자 — w:vertAlign(직접 서식). 글자 스타일(rStyle)로 건 첨자는 보지 않는다
-    const va = getChildElements(rPrEls[0], "vertAlign")[0]
-    const v = va ? getAttr(va, "val") : null
-    if (v === "superscript" || v === "subscript") text = wrapScript(text, v === "superscript" ? "sup" : "sub")
-  }
+  return { text: style.script ? wrapScript(text, style.script) : text, bold: style.bold, italic: style.italic }
+}
 
-  return { text, bold, italic }
+/** 실행의 자식을 필드 표지(w:fldChar) 앞에서 나눈 조각. 표지와 글이 한 실행에 같이 들면 표지 앞뒤의 글이 놓일 자리가 다르다 */
+function splitAtFieldMarks(r: Element): Array<{ mark?: Element; children: Element[] }> {
+  const out: Array<{ mark?: Element; children: Element[] }> = [{ children: [] }]
+  for (const el of effectiveChildElements(r)) {
+    if (matchesLocal(el, "fldChar")) out.push({ mark: el, children: [] })
+    else out[out.length - 1].children.push(el)
+  }
+  return out
 }
 
 // ─── 인라인 하이퍼링크 ─────────────────────────────────
@@ -172,6 +224,31 @@ function makeLink(text: string, rawHref: string | null | undefined): string {
   return href ? `[${escapeLinkLabel(text)}](${href})` : text // 라벨 [·] 는 문자 참조로 ("[a]b](주소)" 방지)
 }
 
+/**
+ * 옛 양식 필드의 값(ECMA-376 1부 §17.16 의 w:fldChar > w:ffData, 이스케이프 전 글). 체크 상자(FORMCHECKBOX)와 목록 상자(FORMDROPDOWN)는 화면에
+ * 보이는 값이 실행 글이 아니라 필드 시작 표지의 속성에만 있다: w:checkBox 의 w:checked(없으면 w:default), w:ddList 의 w:result 번째
+ * w:listEntry. 없는 항목을 가리킨 w:result 는 없는 것으로 보아 w:default, 그것도 없으면 첫 항목이다(§17.16.28).
+ * 글 상자(w:textInput)의 값은 표시 구간의 실행 글이라 여기서 보지 않는다. 표시한 상자는 Word 화면처럼 ☒
+ */
+export function formFieldValue(fldChar: Element): string {
+  const data = getChildElements(fldChar, "ffData")[0]
+  if (!data) return ""
+  const box = getChildElements(data, "checkBox")[0]
+  if (box) return isOn(box, getChildElements(box, "checked").length > 0 ? "checked" : "default") ? "☒" : "☐"
+  const list = getChildElements(data, "ddList")[0]
+  if (!list) return ""
+  const entries = getChildElements(list, "listEntry")
+  const pointed = (name: string): Element | undefined => {
+    const el = getChildElements(list, name)[0]
+    return el && entries[parseInt(getAttr(el, "val") ?? "", 10)]
+  }
+  const entry = pointed("result") ?? pointed("default") ?? entries[0]
+  return entry ? getAttr(entry, "val") ?? "" : ""
+}
+
+/** 양식 필드의 시작 표지와 그 값(이스케이프 전 글) */
+type FormValue = [mark: Element, value: string]
+
 interface InlineResult {
   text: string
   bold: boolean
@@ -186,40 +263,62 @@ interface InlineResult {
  * - `w:fldSimple`(instr="HYPERLINK ...") → `[text](url)`
  * - 일반 `w:r` → 텍스트(+ bold/italic/각주)
  * 하나의 문단에 링크가 여러 개 있어도 각각 보존한다(문단당 1개 href 붕괴 수정).
+ * shownForms 를 주면 글에 나온 체크 상자·목록 상자 값을 필드 시작 표지별로 담는다(메모 자리 세기, comments.ts).
  */
 export function collectInline(
   p: Element,
   footnotes: Map<string, string>,
   rels: Map<string, string>,
+  shownForms?: Map<Element, string>,
 ): InlineResult {
   const parts: string[] = []
   let bold = false
   let italic = false
   let footnoteText: string | undefined
 
+  // 각주·미주 참조 → footnoteText. 한 문단에 여럿이면 앞 주석을 덮지 않고 잇는다. 링크·단순 필드 안 참조와 한 실행의 둘째 참조부터는 글이 빠졌다
+  const addNotes = (r: Element): void => {
+    for (const ref of effectiveChildElements(r)) {
+      const kind = matchesLocal(ref, "footnoteReference") ? "" : matchesLocal(ref, "endnoteReference") ? "e:" : undefined
+      const note = kind === undefined ? undefined : footnotes.get(kind + (getAttr(ref, "id") ?? ""))
+      if (note) footnoteText = footnoteText ? `${footnoteText} ${note}` : note
+    }
+  }
+
   // 필드 코드 상태 머신 (fldChar begin~separate=instr, separate~end=display)
   let fieldActive = false
   let fieldStage: "instr" | "display" = "instr"
   let fieldInstr = ""
   let fieldDisplay = ""
+  let fieldForm: FormValue | undefined // 체크 상자·목록 상자 값(ffData): 표시부에 글이 없을 때 낸다
   // 지시부 안에 겹친 필드({ IF { MERGEFIELD 구분 } = "면제" … })의 깊이와, 첫 겹친 필드부터의 글. 화면에는 바깥 결과만 보이니 버린다
   // (종전엔 안쪽 값이 본문에 나와 "귀하는 면제납부 대상이 아님 입니다." 가 됐다). 표시부 없이 끝나는 필드는 겹친 글이 곧 보이는 글이라 남긴다:
   // 수식 번호 { MACROBUTTON … ({ SEQ MTEqn }) }, 식 참조 { GOTOBUTTON … { REF … } }. 이 문단에서 끝나지 않은 깨진 필드도 같다
   let nested = 0
   let nestedText: string | null = null
+  let nestedForms: FormValue[] = []
+  const formText = (value: string): string => escapeLiteralTags(escapeLiteralDollar(value))
   const flushField = () => {
     if (!fieldActive) return
-    if (fieldStage === "instr" && nestedText) parts.push(nestedText)
+    if (fieldStage === "instr" && nestedText) {
+      parts.push(nestedText)
+      for (const form of nestedForms) shownForms?.set(...form)
+    }
     if (fieldDisplay && !PAGE_FIELD_RE.test(fieldInstr)) {
       const url = fieldUrlFromInstr(fieldInstr)
       parts.push(url ? makeLink(fieldDisplay, url) : fieldDisplay)
+    } else if (fieldForm) {
+      parts.push(formText(fieldForm[1]))
+      shownForms?.set(...fieldForm)
     }
     fieldActive = false
     fieldStage = "instr"
     fieldInstr = ""
     fieldDisplay = ""
+    fieldForm = undefined
     nested = 0
     nestedText = null
+    nestedForms = []
   }
 
   // OMML 수식 — 문단 직속(sdt·ins·dir 펼침 포함) <m:oMath>/<m:oMathPara> 는 제자리에 (#104).
@@ -242,7 +341,9 @@ export function collectInline(
     if (matchesLocal(el, "hyperlink")) {
       const rId = getAttr(el, "id")
       const anchor = getAttr(el, "anchor")
-      const t = inlineRuns(el).map(r => extractRun(r).text).join("")
+      const runs = inlineRuns(el)
+      runs.forEach(addNotes)
+      const t = runs.map(r => extractRun(r).text).join("")
       if (!t) continue
       let raw: string | null = null
       if (rId && rels.has(rId)) {
@@ -258,7 +359,9 @@ export function collectInline(
     }
 
     if (matchesLocal(el, "fldSimple")) {
-      const t = inlineRuns(el).map(r => extractRun(r).text).join("")
+      const runs = inlineRuns(el)
+      runs.forEach(addNotes)
+      const t = runs.map(r => extractRun(r).text).join("")
       if (!t || PAGE_FIELD_RE.test(getAttr(el, "instr") ?? "")) continue
       if (fieldActive && fieldStage === "instr") { nestedText = (nestedText ?? "") + t; continue }
       const url = fieldUrlFromInstr(getAttr(el, "instr") ?? "")
@@ -267,41 +370,37 @@ export function collectInline(
     }
 
     if (matchesLocal(el, "r")) {
-      // fldChar 경계 처리
-      for (const fc of getChildElements(el, "fldChar")) {
-        const ty = getAttr(fc, "fldCharType")
-        if (ty === "begin" && fieldActive && fieldStage === "instr") { nested++; nestedText ??= "" }
-        else if (ty === "begin") { flushField(); fieldActive = true; fieldStage = "instr" }
-        else if (ty === "separate") { if (fieldActive && !nested) fieldStage = "display" }
-        else if (ty === "end") { if (nested) nested--; else flushField() }
-      }
-      // instr 텍스트 누적 (필드 지시부)
-      if (fieldActive && fieldStage === "instr" && !nested) {
-        for (const it of getChildElements(el, "instrText")) fieldInstr += it.textContent ?? ""
+      // 표지를 다 처리한 뒤에 글을 붙이면 필드 시작 표지 앞의 글이 지시부로 읽혀 빠지고("자세한 것은 " + REF), 한 실행에 다 든 필드는 차례가 바뀐다
+      const style = runStyle(el)
+      for (const { mark, children } of splitAtFieldMarks(el)) {
+        // fldChar 경계 처리
+        if (mark) {
+          const ty = getAttr(mark, "fldCharType")
+          const form = ty === "begin" && !style.hidden ? formFieldValue(mark) : ""
+          if (ty === "begin" && fieldActive && fieldStage === "instr") {
+            nested++
+            nestedText = (nestedText ?? "") + formText(form)
+            if (form) nestedForms.push([mark, form])
+          } else if (ty === "begin") { flushField(); fieldActive = true; fieldStage = "instr"; fieldForm = form ? [mark, form] : undefined }
+          else if (ty === "separate") { if (fieldActive && !nested) fieldStage = "display" }
+          else if (ty === "end") { if (nested) nested--; else flushField() }
+        }
+        // instr 텍스트 누적 (필드 지시부)
+        if (fieldActive && fieldStage === "instr" && !nested) {
+          for (const it of children) if (matchesLocal(it, "instrText")) fieldInstr += it.textContent ?? ""
+        }
+
+        const rr = extractRun(el, 0, children, style)
+        if (rr.bold) bold = true
+        if (rr.italic) italic = true
+        if (rr.text) {
+          if (fieldActive && fieldStage === "display") fieldDisplay += rr.text
+          else if (fieldActive && fieldStage === "instr") { if (nestedText !== null) nestedText += rr.text /* 그 밖은 instrText로 처리됨 — 잔여 t 무시 */ }
+          else parts.push(rr.text)
+        }
       }
 
-      const rr = extractRun(el)
-      if (rr.bold) bold = true
-      if (rr.italic) italic = true
-
-      const fnRefEls = getChildElements(el, "footnoteReference")
-      if (fnRefEls.length > 0) {
-        const fnId = getAttr(fnRefEls[0], "id")
-        if (fnId && footnotes.has(fnId)) footnoteText = footnoteText ? `${footnoteText} ${footnotes.get(fnId)}` : footnotes.get(fnId)
-      }
-      // 미주 — 각주와 같은 자리(footnoteText)에. 종전엔 endnotes.xml 을 읽지 않아 미주 글이 빠졌다.
-      // 한 문단에 각주·미주가 같이 있으면 앞 주석을 덮지 않고 잇는다
-      const enRefEls = getChildElements(el, "endnoteReference")
-      if (enRefEls.length > 0) {
-        const enId = getAttr(enRefEls[0], "id")
-        if (enId && footnotes.has(`e:${enId}`)) footnoteText = footnoteText ? `${footnoteText} ${footnotes.get(`e:${enId}`)}` : footnotes.get(`e:${enId}`)
-      }
-
-      if (rr.text) {
-        if (fieldActive && fieldStage === "display") fieldDisplay += rr.text
-        else if (fieldActive && fieldStage === "instr") { if (nestedText !== null) nestedText += rr.text /* 그 밖은 instrText로 처리됨 — 잔여 t 무시 */ }
-        else parts.push(rr.text)
-      }
+      addNotes(el)
       continue
     }
   }

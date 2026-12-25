@@ -9,7 +9,7 @@ import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizeP
  * 왕복 채널 run-span → 강조 마커 재방출. 마커는 텍스트에 밀착해야 유효하므로
  * span 가장자리 공백은 마커 밖으로 옮긴다. 코드 span 내부는 이스케이프 없이 원문.
  */
-function spansToMarkdown(spans: IRSpan[], inCell = false): string {
+function spansToMarkdown(spans: IRSpan[], inCell = false, label = false): string {
   let out = ""
   for (const s of spans) {
     if (s.placeholder) continue // 미기입 누름틀 안내문 — 인쇄되지 않는 글 (IR 글에는 남는다)
@@ -22,7 +22,7 @@ function spansToMarkdown(spans: IRSpan[], inCell = false): string {
     if (s.strike && !s.code) marker = `~~${marker}` // 닫힘은 아래 close 에서 역순 조합 (~~**…**~~)
     const uWrap = !!s.underline && !s.code // 밑줄은 태그 쌍이라 역순 조합 불가 — 별도 최외곽 래핑
     if (!marker && !uWrap) {
-      out += escapeGfm(text, inCell)
+      out += escapeGfm(text, inCell, label)
       continue
     }
     // 앞뒤 빈칸은 trim 이 걷는 글자(정규식 \s 와 같다). 종전 /^(\s*)([\s\S]*?)(\s*)$/ 는 가운데 긴 빈칸에서 제곱으로 되짚었다
@@ -42,7 +42,7 @@ function spansToMarkdown(spans: IRSpan[], inCell = false): string {
       close = pad + "`".repeat(run + 1)
     }
     if (uWrap) { open = "<u>" + open; close = close + "</u>" } // <u>~~**…**~~</u>
-    out += lead + open + (s.code ? core : escapeGfm(core, inCell)) + close + tail
+    out += lead + open + (s.code ? core : escapeGfm(core, inCell, label)) + close + tail
   }
   return out
 }
@@ -205,11 +205,13 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
       const own = prefix ? "" : /^(?:\d+\.|-)\s+/.exec(listText)?.[0] ?? ""
       lines.push(`${prefix}${own}${escapeBlockStart(escapeItemHead(escapeGfm(listText.slice(own.length) + (block.footnoteText && !noteTable ? ` (주: ${block.footnoteText})` : ""))))}${noteTable}`)
       if (block.children) {
+        // 하위 항목은 이 항목의 글이 시작하는 칸에 맞춘다(CommonMark §5.2). "1. " 아래 두 칸이면 하위 항목이 아니라 새 목록이 된다
+        const childIndent = " ".repeat((prefix || own).length)
         for (const child of block.children) {
           // 제 번호 표지가 있으면(PPTX 자동 번호 "(1)"·"a)") 표지 목록과 같은 경로로. listType 만 보면 모두 "1." 이 됐다.
           // 제 하위 목록이 있는 항목(PPTX·PPT 3단 이상 글머리)도 그 경로로: 아래 한 줄 경로는 하위 목록을 내지 않는다
           if (child.type === "list" && (child.listMarker !== undefined || child.children?.length)) {
-            for (const line of listToMarkdown(child, options, "  ")) lines.push(line)
+            for (const line of listToMarkdown(child, options, childIndent)) lines.push(line)
             continue
           }
           const childPrefix = child.listType === "ordered" ? "1." : "-"
@@ -217,7 +219,7 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
           // 2단 항목도 1단 항목과 같은 PUA 정리. 종전엔 이 경로만 건너뛰어 글꼴 기호 코드가 그대로 실렸다
           const ct = sanitizePua(child.text || ""), own = /^(\d{1,3}\.|-)\s+/.exec(ct)
           const mine = own && (child.listType === "ordered") === (own[1] !== "-")
-          lines.push(mine ? `  ${own![0]}${escapeBlockStart(escapeItemHead(escapeGfm(ct.slice(own![0].length))))}` : `  ${childPrefix} ${escapeBlockStart(escapeItemHead(escapeGfm(ct)))}`)
+          lines.push(mine ? `${childIndent}${own![0]}${escapeBlockStart(escapeItemHead(escapeGfm(ct.slice(own![0].length))))}` : `${childIndent}${childPrefix} ${escapeBlockStart(escapeItemHead(escapeGfm(ct)))}`)
         }
       }
       continue
@@ -264,7 +266,7 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
       if (block.spans?.length) {
         // 링크 라벨이 될 글의 [·] 는 문자 참조로 (escapeLinkLabel): 코드 span 안 괄호는 링크를 닫지 못해 그대로
         const href = block.href ? sanitizeHref(block.href) : null
-        let rendered = spansToMarkdown(href ? block.spans.map(s => s.code ? s : { ...s, text: escapeLinkLabel(s.text ?? "") }) : block.spans)
+        let rendered = href ? spansToMarkdown(block.spans.map(s => s.code ? s : { ...s, text: escapeLinkLabel(s.text ?? "") }), false, true) : spansToMarkdown(block.spans)
         if (href) rendered = `[${rendered}](${href})`
         if (block.footnoteText) rendered += noteTable || escapeGfm(` (주: ${block.footnoteText})`)
         lines.push(block.quote ? "> " + escapeBlockStart(rendered) : listHead(escapeBlockStart(rendered)), "")

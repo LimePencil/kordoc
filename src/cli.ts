@@ -4,8 +4,9 @@
 import { Command, Help, Option } from "commander"
 import { VERSION, sanitizeError, routeConsoleToStderr } from "./utils.js"
 import { reexecInSandbox } from "./shared/sandbox.js"
-import { convertFiles, ocrModes } from "./cli/convert.js"
+import { convertFiles, ocrModes, outputFormat } from "./cli/convert.js"
 import { assertDistinctStems, convertParallel, registerBatchWorker } from "./cli/batch.js"
+import { expandWildcards } from "./cli/wildcards.js"
 import { registerDocCommands } from "./cli/commands-docs.js"
 import { registerConvertCommands } from "./cli/commands-convert.js"
 import { registerGenerateCommands } from "./cli/commands-generate.js"
@@ -20,12 +21,13 @@ import { registerWorkerCommands } from "./cli/commands-worker.js"
 // 문서에서 깨진 JSON → 앱의 결재 전 점검 전체 실패). 막힘 쓰기로 바꿔 나가기 전에 다 쓴다 (Windows 파이프는 이미 막힘 쓰기)
 for (const s of [process.stdout, process.stderr]) (s as unknown as { _handle?: { setBlocking?: (b: boolean) => void } })._handle?.setBlocking?.(true)
 // 받는 쪽이 먼저 닫으면(| head) 쓰기가 EPIPE 로 실패한다. 처리하지 않은 'error' 로 스택을 찍고 exit 1 로 죽지 않게,
-// 더 쓸 곳이 없으니 조용히 끝낸다(그때까지 정한 종료 코드 그대로). 모든 하위 명령의 stdout·stderr 쓰기에 걸린다
+// 더 쓸 곳이 없으니 조용히 끝낸다(그때까지 정한 종료 코드 그대로). 모든 하위 명령의 stdout·stderr 쓰기에 걸린다.
+// Node 가 띄운 자식의 표준 출력은 소켓이라, 맥은 같은 일을 ENOTCONN 으로도 알린다(맥미니에서 600번에 197번)
 for (const s of [process.stdout, process.stderr]) {
   s.on("error", (err: NodeJS.ErrnoException) => {
     // 명령이 쓰기 오류를 스스로 다루면 맡긴다(parse-worker protocol 2 는 못 보낸 응답의 파일을 치우고 끝낸다)
     if (s.listenerCount("error") > 1) return
-    if (err.code === "EPIPE") process.exit()
+    if (err.code === "EPIPE" || err.code === "ENOTCONN") process.exit()
     throw err
   })
 }
@@ -63,8 +65,8 @@ program
   .option("-o, --output <path>", "출력 파일 경로 (단일 파일 시)")
   .option("--jobs <count>", "병렬 변환 프로세스 수 (기본 1, 다중 파일은 -d 필요)", "1")
   .option("-d, --out-dir <dir>", "출력 디렉토리 (다중 파일 시)")
-  .option("-p, --pages <range>", "페이지 범위 (예: 1-3, 1,3,5) — XLS·XLSX·CELL은 시트 번호, HWP·HWPX는 실제 페이지 또는 섹션 근사")
-  .option("--format <type>", "출력 형식: markdown (기본), json, chunks (RAG용 구조 청크 JSON — 헤딩·개조식 위계 breadcrumb + 표 독립 청크)", "markdown")
+  .option("-p, --pages <range>", "페이지 범위 (예: 1-3, 1,3,5) — XLS·XLSX·CELL은 시트 번호, 한컴 저장본은 실제 페이지, 조판 캐시 없으면 섹션 근사")
+  .option("--format <type>", "출력 형식: markdown·md (기본), json, chunks (RAG용 구조 청크 JSON — 헤딩·개조식 위계 breadcrumb + 표 독립 청크)", "markdown")
   .option("--no-header-footer", "PDF 머리글/바닥글 자동 제거 끄기 (기본: 제거함)")
   .option("--no-tables", "PDF 표 감지 끄기 — 테두리 박스를 표로 오인해 읽기 순서가 뒤집히는 문서(2단 시험지 등)에서 자연 읽기순 텍스트만 뽑는다 (#64)")
   .option("--dedupe-headers", "HWP5 레이아웃 표 페이지 반복 러닝 헤더 중복 제거 (기본 off — 붙임별 재번호 오삭제 주의)")
@@ -100,12 +102,14 @@ program
   .option("--xlsx-images", "엑셀(XLSX·XLS) 시트 그림을 시트 표 뒤 그림 블록과 그림 파일로 (기본은 내지 않음)")
   .option("--pptx-order <order>", "PPTX·PPT 도형 읽는 순서: xml (기본, 저장 순서) | position (화면 위 자리로 위→아래·왼→오른쪽, 제목 먼저)")
   .option("--silent", "진행 메시지 숨기기")
-  .action(async (files: string[], opts) => {
-    const validFormats = ["markdown", "json", "chunks"]
-    if (!validFormats.includes(opts.format)) {
-      process.stderr.write(`[kordoc] 지원하지 않는 형식: ${opts.format} (markdown, json, chunks)\n`)
+  .action(async (inputs: string[], opts) => {
+    const files = expandWildcards(inputs)
+    const format = outputFormat(opts.format)
+    if (!format) {
+      process.stderr.write(`[kordoc] 지원하지 않는 형식: ${opts.format} (markdown, md, json, chunks)\n`)
       process.exit(1)
     }
+    opts.format = format
     if (opts.tableFormat !== undefined && opts.tableFormat !== "gfm") {
       process.stderr.write(`[kordoc] 지원하지 않는 표 형식: ${opts.tableFormat} (gfm)\n`)
       process.exit(1)
@@ -122,6 +126,12 @@ program
       process.stderr.write(`[kordoc] 지원하지 않는 PPTX 읽는 순서: ${opts.pptxOrder} (xml, position)\n`)
       process.exit(1)
     }
+    // 틀린 값은 parse 가 기본 상한으로 읽어, "--max-images 0"·오타가 말없이 200개를 뽑았다
+    for (const [flag, value] of [["--max-images", opts.maxImages], ["--max-image-bytes", opts.maxImageBytes]]) {
+      if (value === undefined || /^\d+$/.test(value) && Number(value) > 0) continue
+      process.stderr.write(`[kordoc] ${flag} 는 1 이상의 정수여야 합니다: ${value} (그림을 빼려면 --no-images)\n`)
+      process.exit(1)
+    }
     if (opts.tableFormat && opts.htmlTables) {
       process.stderr.write(`[kordoc] --table-format 과 --html-tables 는 함께 쓸 수 없습니다\n`)
       process.exit(1)
@@ -132,18 +142,18 @@ program
     }
     const jobs = Number(opts.jobs)
     if (!/^\d+$/.test(opts.jobs) || !Number.isSafeInteger(jobs) || jobs < 1) {
-      program.error("--jobs must be a positive integer")
+      program.error(`[kordoc] --jobs 는 1 이상의 정수여야 합니다: ${opts.jobs}`)
     }
     if (jobs > 1 && files.length > 1) {
-      if (!opts.outDir) program.error("--jobs > 1 requires --out-dir for multiple files")
+      if (!opts.outDir) program.error("[kordoc] 여러 파일을 --jobs 로 함께 변환하려면 결과 폴더 -d(--out-dir)를 지정하세요")
       try {
         if (!await convertParallel(files, opts, jobs)) process.exitCode = 1
       } catch (err) {
-        program.error(sanitizeError(err))
+        program.error(`[kordoc] ${sanitizeError(err)}`)
       }
     } else {
       if (opts.outDir && files.length > 1) {
-        try { assertDistinctStems(files) } catch (err) { program.error(sanitizeError(err)) }
+        try { assertDistinctStems(files) } catch (err) { program.error(`[kordoc] ${sanitizeError(err)}`) }
       }
       if (!await convertFiles(files, opts)) process.exitCode = 1
     }

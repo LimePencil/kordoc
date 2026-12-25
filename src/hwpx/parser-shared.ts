@@ -8,6 +8,7 @@ import { DOMParser } from "../xml/dom.js"
 import type JSZip from "jszip"
 import { KordocError, unzipLimitBytes } from "../utils.js"
 import type { CellContext, IRBlock, MemoNote, ParseWarning } from "../types.js"
+import { invisibleLog, type InvisibleLog } from "../invisible-text.js"
 // WalkCtx.styleMap 타입 참조 — 타입 전용이라 styles.ts와의 순환은 컴파일 시 소거됨
 import type { HwpxStyleMap } from "./styles.js"
 import type { HwpxChartParts } from "./chart-parts.js"
@@ -52,8 +53,10 @@ export function readZipEntry(file: JSZip.JSZipObject, type: "text" | "uint8array
   // 선언 크기와 딱 맞게 풀렸을 때만 쓰고, 상한을 넘거나 깨졌거나 크기가 다르면 아래 JSZip 길로 다시 풀어 종전과 같은 결과·오류를 낸다
   if (data?.compression?.magic === "\x08\x00" && data.compressedContent instanceof Uint8Array && typeof declared === "number" && declared <= limit && used + declared <= MAX_DECOMPRESS_SIZE) {
     let out: Buffer | null = null
-    // 출력 조각을 선언 크기 하나로 잡는다(16KB 조각 수천 개를 이어 붙이지 않게). 깨진 엔트리가 큰 크기를 선언해도 먼저 잡는 것은 64MB 까지
-    try { out = inflateRawSync(data.compressedContent, { maxOutputLength: Math.max(1, declared), chunkSize: Math.max(64, Math.min(declared, 64 << 20)) }) } catch { out = null }
+    // 출력 조각을 선언 크기 하나로 잡는다(16KB 조각 수천 개를 이어 붙이지 않게). 깨진 엔트리가 큰 크기를 선언해도 먼저 잡는 것은 64MB 까지.
+    // 압축 바이트로 낼 수 있는 크기(Deflate 는 많아야 1,032배)면 64MB 넘는 선언도 한 조각이다: 69MB 구역은 64MB 조각 둘에 이은 사본까지 197MB 를 잡았다
+    const piece = declared <= data.compressedContent.length * 1032 ? declared : Math.min(declared, 64 << 20)
+    try { out = inflateRawSync(data.compressedContent, { maxOutputLength: Math.max(1, declared), chunkSize: Math.max(64, piece) }) } catch { out = null }
     if (out && out.length === declared) {
       if (type === "text") return Promise.resolve(utf8Text(out))
       // 바이트는 단독 버퍼로 (작은 결과는 공유 풀의 조각일 수 있다)
@@ -226,6 +229,8 @@ export interface SectionShared {
   pageState: { base: number; allUsable: boolean; uncertainFrom?: number; cacheGapFrom?: number; unsizedFrom?: number; reflowFrom?: number }
   /** ParseOptions.reflowPages: 조판 캐시로 쪽을 못 센 지금 구역의 쪽을 렌더러가 그린 쪽으로 세는 함수(page-reflow-fallback.ts). 끄면 없음 */
   reflowPages?: (root: Element) => SectionPageDetect | null
+  /** 쪽을 세지 않는다 (블록 글만 쓰는 읽기, parseHwpxDocument textOnly) */
+  skipPages?: boolean
   /** 목차 항목(채움 탭 + 쪽 번호 줄) 글 — 표 칸 안 목차는 틀 표 풀기가 문단을 새로 만들어 블록 표시가 사라지므로 글로도 기억한다 (#121) */
   tocTexts: Set<string>
   /** 메모(fieldBegin type=MEMO) — 문서 순서 (#180). seen 은 같은 문단을 두 번 읽을 때 겹치지 않게 */
@@ -241,6 +246,8 @@ export interface SectionShared {
   depthWarned?: boolean
   /** 문서 표 격자 칸 예산 (HWP3·HWP5 와 같은 규칙, table/builder claimTableCells). 파서가 다 읽은 뒤 tableBudgetWarning 으로 알린다 */
   tableBudget: TableCellBudget
+  /** 보이지 않게 적힌 글 모음(hwpx/invisible.ts). seen 은 같은 문단을 두 번 읽어도 한 번만 세게 */
+  invisible: { log: InvisibleLog; seen: WeakSet<Element> }
 }
 
 export function createSectionShared(): SectionShared {
@@ -252,6 +259,7 @@ export function createSectionShared(): SectionShared {
     tocTexts: new Set(),
     memos: { list: [], seen: new WeakSet() },
     tableBudget: newTableCellBudget(),
+    invisible: { log: invisibleLog(), seen: new WeakSet() },
   }
 }
 

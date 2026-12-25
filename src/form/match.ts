@@ -1,6 +1,6 @@
 /** 양식 필드 매칭 공용 유틸 — filler.ts, filler-hwpx.ts에서 공유 */
 
-import { LABEL_KEYWORDS, isBlankValue, isDatePlaceholder, isLabelCell } from "./recognize.js"
+import { LABEL_KEYWORDS, isBlankValue, isDatePlaceholder, isLabelCell, isItemHead, isNameSubLabel } from "./recognize.js"
 import type { FormField } from "../types.js"
 import { KordocError } from "../utils.js"
 
@@ -215,7 +215,8 @@ export function isForeignLabel(text: string, values: ValueCursor): boolean {
 /** 라벨 정규화 — 콜론/공백/특수문자 제거, 비교용 */
 export function normalizeLabel(label: string): string {
   // 첨자 태그(<sup>·<sub>, 파서가 칸 글에 넣음)는 걷는다 — 이름표 "면적(m<sup>2</sup>)" 가 입력 키 "면적(m2)" 와 맞게
-  return label.trim().replace(/<\/?su[bp]>/g, "").replace(/[:：\s()（）·]/g, "")
+  // 원문 글자 태그 꼴(IR 표기 "m\<sup>2\</sup>")도 같게 걷는다
+  return label.trim().replace(/\\?<\/?su[bp]>/g, "").replace(/[:：\s()（）·]/g, "")
 }
 
 /** 칸 이름 끝의 괄호 설명을 뗀 정규화 이름 (「성명(법인명 또는 사업자명)」 → 「성명」). 괄호 설명이 없거나 떼면 비면 undefined */
@@ -406,9 +407,9 @@ const ADDRESS_LABEL_RE = /주\s*소|소재지|거주지/
 const ADDRESS_CONT_RE = /^\s*(?:[가-힣A-Za-z]{0,12}\s*)?\d+\s*(?:동|호|층|번지|호실)(?![가-힣])/
 /** 이름표 바로 뒤 첨자 주석("신청인<sup>1)</sup>:")은 이름표 밖이다. 종전엔 쌍점 앞이 글자가 아니라 이름표로 못 읽었다 */
 const INLINE_LABEL_RE = /((?:[가-힣A-Za-z]{1,10} )?)([가-힣A-Za-z]{2,10})(?:<(su[bp])>[^<]{1,10}<\/\3>)?\s*[:：]/g
-/** 값 끝의 날인 표시("(인)"·"(서명 또는 인)") — 값이 아니라 도장 자리(place_seal 앵커)라 값 범위에서 뺀다. 종전엔 "대표자 : (인)" 을
+/** 값 끝의 날인 표시("(인)"·"(직인)"·"(서명 또는 인)"·"(인/서명)"): 값이 아니라 도장 자리(place_seal 앵커)라 값 범위에서 뺀다. 종전엔 "대표자 : (인)" 을
  *  채우면 "(인)" 이 값으로 덮여 사라졌다 (#146) */
-const SEAL_TAIL_RE = /[(（]\s*(?:인|서\s*명|날\s*인|서명\s*또는\s*인|인\s*또는\s*서명|서명\s*또는\s*날인)\s*[)）]\s*$/
+const SEAL_TAIL_RE = /[(（]\s*(?:인|직\s*인|서\s*명|날\s*인)(?:\s*(?:또는|및|[/,ㆍ·・])\s*(?:인|직\s*인|서\s*명|날\s*인))?\s*[)）]\s*$/
 /** 값 칸 끝의 성별 고르기 표지("( 남 ㆍ 여 )"): 날인 표지처럼 두고 그 앞에 값을 적는다. 종전엔 "생년월일(성별)" 값이 표지를 지웠다 (52차) */
 const GENDER_TAIL_RE = /[(（]\s*남\s*[ㆍ·・･,/]\s*여\s*[)）]\s*$/
 /** 균등 배분 라벨("업 체 명 :"·"대 표 자 :"·"상   호:") — 한 글자씩 같은 너비(1~3칸)로 띄운 2~8자. 앞이 글자면 낱말 중간이라 보지 않는다 (#146).
@@ -601,6 +602,19 @@ export function cellValueSlot(text: string): ValueSlot | null {
   return body ? { start: lead, end: lead + body.length, fill: bare } : { start: 0, end: head.length, fill: v => bare(v) + " " }
 }
 
+/** 칸 안 이름표 줄(isInCellLabelRow) 칸의 값 자리: 쌍점 뒤. 인쇄된 날인·성별 표지(cellValueSlot)와 단위("금액: 천원")·딸린 이름표 괄호
+ *  ("담당자: (전화번호: )")는 두고 그 앞에 적는다. 안내 괄호("(예: 1990. 1. 1.)")는 값으로 바꾼다 */
+export function inCellSlot(text: string): ValueSlot {
+  const at = text.search(/[:：]/) + 1, rest = text.slice(at), slot = cellValueSlot(text)
+  if (slot && !text.slice(at, slot.start).trim()) return slot // 쌍점이 둘이면("담당자: 홍길동 (전화: 02-0) (인)") 뒤 쌍점을 고른다
+  const m = /[(（]([^()（）:：]{2,20})[:：][^()（）]*[)）]\s*$/.exec(rest)
+  const note = m && isLabelCell(m[1]) && !/^(?:예시|보기|참고)$/.test(m[1].trim()) ? m.index : -1
+  const unit = note < 0 ? cellValueSlot(rest) : null
+  const body = rest.slice(0, note >= 0 ? note : unit?.end), lead = body.length - body.trimStart().length
+  if (!body.trim()) return { start: at, end: at + body.length, fill: v => " " + (unit ? unit.fill(v) : note >= 0 ? v + " " : v) }
+  return { start: at + lead, end: at + body.trimEnd().length, fill: unit ? unit.fill : v => v }
+}
+
 /** 칸이 모두 이름표인 행("구 분 | 위원장 | 위 원 | 간 사"): 옆 칸은 다음 머리라 값 자리가 아니다. 종전엔 "위 원" 값이 "간 사" 머리 칸을
  *  덮었다. 칸 셋 이상만 본다(두 칸 행 "성명 | 미기재" 는 라벨-값 서식). 날짜 자리표시·날인·단위·칸 안 이름표 칸은 값 자리라 이름표로 세지 않는다.
  *  짧은 한글 값도 이름표 꼴이라 "이름표 | 값" 짝으로 읽히는 행(isLabelValuePairs)은 뺀다. rowHead: 첫 칸이 여러 행에 걸친 행 머리 */
@@ -623,6 +637,33 @@ function hasLabelKeyword(text: string): boolean {
 function isLabelValuePairs(texts: string[], rowHead: boolean): boolean {
   const cells = texts.slice(rowHead ? 1 : 0)
   return cells.length >= 2 && cells.every((t, i) => (i % 2 === 0) === hasLabelKeyword(t))
+}
+
+/**
+ * 이름표·값·이름표·값 꼴 표("부서명 | 총무과 | 담당자 | 김가온", "참석 여부 | 참석 | 참석 인원 | 3")의 값 열 번호. rows 는 행마다의 칸 글이고
+ * 병합 없는 고른 격자(모든 행의 칸 수가 같은 짝수, 넷 이상)만 본다. 모든 행에서 이름 열 칸이 이름표이고 값 열 칸에 키워드 라벨·번호 항목명·
+ * 이름 하위 이름표("업체명"·"상호")가 없으며, 값 열에 이름표 꼴이 아닌 칸(숫자·빈칸·긴 글)이 하나라도 있거나 어느 행의 이름 열이 모두
+ * 키워드 라벨일 때. 값 열 칸은 짧은 한글 값이 이름표 꼴이어도 이름표로 읽지 않는다: 종전엔 인식이 "총무과 → 담당자" 같은 값·다음 이름표
+ * 짝을 냈고, 채우기는 값 칸을 이름표로 보고 다음 이름표 칸에 썼다. 인식과 두 채우기 경로가 같이 쓴다.
+ * 줄 하나만 보고 정하면 병합이 섞인 법령 서식의 칸 안 이름표 줄("접수번호 | 접수일 | 처리기간 | 30일")에서 "접수일" 이 빠진다(코퍼스 실측)
+ */
+export function pairValueCells(rows: string[][]): Set<number> {
+  const n = rows[0]?.length ?? 0
+  if (n < 4 || n % 2 !== 0 || rows.some(r => r.length !== n)) return new Set()
+  let evidence = false
+  for (const row of rows) {
+    for (let i = 0; i < n; i++) {
+      const t = row[i].trim()
+      if (i % 2 === 0) {
+        if (!t || !isLabelCell(t) || isDatePlaceholder(t)) return new Set()
+      } else {
+        if (hasLabelKeyword(t) || isItemHead(t) || isNameSubLabel(2, t)) return new Set()
+        if (!isLabelCell(t)) evidence = true
+      }
+    }
+    if (row.every((t, i) => i % 2 === 1 || hasLabelKeyword(t))) evidence = true
+  }
+  return evidence ? new Set(Array.from({ length: n / 2 }, (_, k) => 2 * k + 1)) : new Set()
 }
 
 /** 입력 값 하나를 채울 글로. 숫자·참거짓은 글로 바꾼다: 종전엔 30 을 주면 칸이 있어도 "매칭 실패" 로 보고했다.
@@ -679,20 +720,20 @@ export async function fillWithUniqueGuard<R extends { filled: Array<{ key?: stri
       counts.set(f.key, (counts.get(f.key) ?? 0) + 1)
     }
   }
-  const isArrayValue = (normKey: string): boolean => {
-    for (const [label, raw] of Object.entries(values)) {
-      if (normalizeLabel(label) !== normKey) continue
-      return Array.isArray(typeof raw === "object" && !Array.isArray(raw) ? raw.value : raw)
-    }
-    return false
+  // 정규화 키 → 배열 값인가(처음 나온 입력 기준). 겹친 키마다 입력 전체를 다시 정규화하면 키 수의 제곱이다: 4,000개에 3.4초
+  const arrayValue = new Map<string, boolean>()
+  for (const [label, raw] of Object.entries(values)) {
+    const k = normalizeLabel(label)
+    if (!arrayValue.has(k)) arrayValue.set(k, Array.isArray(typeof raw === "object" && !Array.isArray(raw) ? raw.value : raw))
   }
-  const dup = new Set([...counts].filter(([k, n]) => n >= 2 && !isArrayValue(k)).map(([k]) => k))
+  const dup = new Set([...counts].filter(([k, n]) => n >= 2 && !arrayValue.get(k)).map(([k]) => k))
   if (dup.size === 0) return { ...first, rejected: [] }
+  const fillsOf = new Map<string, R["filled"]>([...dup].map(k => [k, []]))
+  for (const f of first.filled) if (f.key && (f as { source?: string }).source !== "clickhere") fillsOf.get(f.key)?.push(f)
   const blockedLabels = new Set<string>()
   // 값 이름과 꼭 맞는 칸이 한 곳뿐이면 모호가 아니다 — 그 칸만 채우고 앞부분만 같은 칸("주소" 값이 들어간
   // "주소지")은 막는다. 막지 않으면 "주소" 를 통째로 거부해 꼭 맞는 칸까지 비었다
-  for (const k of [...dup]) {
-    const fills = first.filled.filter(f => f.key === k && (f as { source?: string }).source !== "clickhere")
+  for (const [k, fills] of fillsOf) {
     if (fills.filter(f => normalizeLabel(f.label) === k).length !== 1) continue
     dup.delete(k)
     for (const f of fills) if (normalizeLabel(f.label) !== k) blockedLabels.add(normalizeLabel(f.label))

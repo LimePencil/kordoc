@@ -1,11 +1,14 @@
 /** kordoc CLI 명령 — 기관팩 — pack build·info */
 
-import { writeFileSync, mkdirSync, existsSync, statSync } from "fs"
+import { mkdirSync, existsSync, statSync } from "fs"
 import { basename, dirname, resolve } from "path"
-import { KordocError, sanitizeError } from "../utils.js"
+import { KordocError } from "../utils.js"
 import { readInputFile } from "../shared/input-file.js"
 import type { Command } from "commander"
 import { createOutputGuard } from "./output-path.js"
+import { writeResult } from "../shared/write-result.js"
+import { commandError } from "./command-error.js"
+import { expandWildcards } from "./wildcards.js"
 import { MAX_PACK_SAMPLE_BYTES } from "../hwpx/agency-pack.js"
 
 export function registerPackCommands(program: Command): void {
@@ -19,10 +22,11 @@ export function registerPackCommands(program: Command): void {
     .option("--into <kpack>", "이미 있는 팩에 이 종류를 더한다(같은 종류면 바꾼다)")
     .option("-o, --output <path>", "출력 .kpack 경로 (기본: <기관>.kpack)")
     .option("--json", "결과를 JSON 으로 (pack.json 내용)")
-    .action(async (samples: string[], opts: { name: string; kind: string; into?: string; output?: string; json?: boolean }) => {
+    .action(async (args: string[], opts: { name: string; kind: string; into?: string; output?: string; json?: boolean }) => {
       try {
         // -o 는 최상위 명령(kordoc 파일 -o)과 겹쳐 그쪽에 잡힐 수 있다 — 둘 다 본다
         const output: string | undefined = opts.output ?? program.opts().output
+        const samples = expandWildcards(args)
         // 견본은 파일 정체(dev·ino)로 한 번씩만 읽고, 읽기 전에 크기 합을 본다(MCP build_agency_pack 과 같다). 종전엔 같은 견본 경로를
         // 몇 번이고 모두 메모리에 올렸고 크기 합 상한도 없었다
         const seen = new Set<string>()
@@ -51,11 +55,11 @@ export function registerPackCommands(program: Command): void {
         // 경로 글자가 달라도 같은 파일(견본의 하드 링크·심볼릭 링크)이면 견본을 덮지 않는다
         createOutputGuard(samples)([out])
         mkdirSync(dirname(out), { recursive: true })
-        writeFileSync(out, bytes)
+        writeResult(out, bytes)
         if (opts.json) process.stdout.write(JSON.stringify({ output: out, manifest }, null, 2) + "\n")
         else process.stderr.write(`[kordoc] 기관팩 → ${out}\n${packSummary(manifest)}\n작성 요령: kordoc pack info "${out}" --guide\n`)
       } catch (err) {
-        process.stderr.write(`[kordoc] ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] ${commandError(err)}\n`)
         process.exit(1)
       }
     })
@@ -74,7 +78,7 @@ export function registerPackCommands(program: Command): void {
         if (opts.json) process.stdout.write(JSON.stringify(p.manifest, null, 2) + "\n")
         else process.stdout.write(`${packSummary(p.manifest)}\n${opts.guide ? `\n${p.guide}\n` : ""}`)
       } catch (err) {
-        process.stderr.write(`[kordoc] ${sanitizeError(err)}\n`)
+        process.stderr.write(`[kordoc] ${commandError(err)}\n`)
         process.exit(1)
       }
     })

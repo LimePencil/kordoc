@@ -264,6 +264,36 @@ describe("detectRulingLines — 채움 경계", () => {
     assert.ok(verticals.some(v => Math.abs(v.x1 - 450) <= 3 && v.y2 <= 92 && v.y1 <= 40), JSON.stringify(verticals))
   })
 
+  it("흰 줄이 블록 경계에 걸쳐 두 픽셀로 번져도 세로선으로 낸다", () => {
+    // cbe-record-guide 2쪽: 같은 구분선이 픽셀 653·654 에 208·222 로 나뉘어(띠 176) 3px 블록 둘에 걸쳤다 — 한 블록 폭만 받아 "페이지 | 주요 내용" 이 한 칸
+    const w = 900, h = 400
+    const rgba = makeCanvas(w, h)
+    fillRect(rgba, w, 100, 30, 800, 87, 210)
+    fillRect(rgba, w, 452, 30, 452, 87, 232)
+    fillRect(rgba, w, 453, 30, 453, 87, 240)
+    for (let r = 0; r <= 4; r++) drawHLine(rgba, w, 100, 800, 90 + r * 60)
+    for (const x of [100, 452, 800]) drawVLine(rgba, w, x, 90, 330)
+    const { verticals } = detectRulingLines(rgba, w, h, SCALE)
+    assert.ok(verticals.some(v => Math.abs(v.x1 - 452) <= 3 && v.y2 <= 92 && v.y1 <= 40), JSON.stringify(verticals))
+  })
+
+  it("머리 띠 바로 아래가 열 괘선 없는 통칸 행이어도 한 행 아래 세로 괘선과 x 가 맞으면 띠 안 구분선을 받는다", () => {
+    // cbe-record-guide 2쪽 둘째 표: "구분 | 페이지 | 주요 내용" 띠 아래 "제2절 …" 통칸 행 — 본문 세로 괘선이 62px 아래에서 시작해 띠 안 구분선이 버려졌다
+    const w = 900, h = 400
+    const band = (colTop: number) => {
+      const rgba = makeCanvas(w, h)
+      fillRect(rgba, w, 100, 30, 800, 87, 210)
+      fillRect(rgba, w, 452, 30, 453, 87, 240)
+      for (let r = 0; r <= 4; r++) drawHLine(rgba, w, 100, 800, 90 + r * 60)
+      for (const x of [100, 452, 800]) drawVLine(rgba, w, x, colTop, 330)
+      return detectRulingLines(rgba, w, h, SCALE).verticals
+    }
+    const inBand = (vs: Array<{ x1: number; y1: number; y2: number }>) => vs.some(v => Math.abs(v.x1 - 452) <= 3 && v.y2 <= 92 && v.y1 <= 40)
+    assert.ok(inBand(band(150)), JSON.stringify(band(150)))
+    // 세로 괘선이 두 행 아래에서 시작하면(사이에 가로 괘선이 하나 더 있다) 같은 표의 열이라는 근거가 없다
+    assert.ok(!inBand(band(210)), JSON.stringify(band(210)))
+  })
+
   it("띠 안 밝은 줄이라도 본문 세로 괘선과 x 가 안 맞으면 선이 아님", () => {
     const w = 900, h = 400
     const rgba = makeCanvas(w, h)
@@ -273,6 +303,12 @@ describe("detectRulingLines — 채움 경계", () => {
     for (const x of [100, 450, 800]) drawVLine(rgba, w, x, 90, 330)
     const { verticals } = detectRulingLines(rgba, w, h, SCALE)
     assert.ok(!verticals.some(v => Math.abs(v.x1 - 300) <= 3), JSON.stringify(verticals))
+    // 두 블록에 걸친 밝은 줄도 같다
+    fillRect(rgba, w, 300, 30, 300, 87, 210)
+    fillRect(rgba, w, 302, 30, 302, 87, 232)
+    fillRect(rgba, w, 303, 30, 303, 87, 240)
+    const wide = detectRulingLines(rgba, w, h, SCALE).verticals
+    assert.ok(!wide.some(v => Math.abs(v.x1 - 302) <= 3), JSON.stringify(wide))
   })
 
   it("진한 머리 띠 아랫변이 회색 첫 열에서 끊겨도 표 폭 가로선으로, 회색 첫 열 오른쪽 변은 열 경계로 낸다 (비법인 지목별 토지 표)", () => {

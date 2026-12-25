@@ -184,7 +184,8 @@ export type {
 } from "./hwpx/gongmun.js"
 export { patchHwpx } from "./roundtrip/patcher.js"
 export { patchHwp } from "./roundtrip/hwp5-patch.js"
-export type { PatchResult, PatchSkip, PatchOptions } from "./types.js"
+export type { PatchResult, PatchSkip, PatchSkipCode, PatchOptions } from "./types.js"
+export { PATCH_SKIP_CODES } from "./types.js"
 export { validateHwpx } from "./validate.js"
 export type { ValidateResult, ValidateIssue } from "./validate.js"
 export { redactText, redactMarkdown, DEFAULT_REDACT_RULES } from "./redact.js"
@@ -208,7 +209,7 @@ export type {
 } from "./roundtrip/source-map.js"
 export { renderHtml, markdownToPdf, blocksToPdf } from "./print/renderer.js"
 export type { PrintPreset, PrintOptions, PageMargin } from "./print/renderer.js"
-export { renderHwpxToSvg, renderDocument, renderDocumentToScene, layoutDocument, extractRenderedRegions, renderSceneToHtml, renderHwp5Pages } from "./render/index.js"
+export { renderHwpxToSvg, renderDocument, renderDocumentToScene, layoutDocument, extractRenderedRegions, renderSceneToHtml, renderHwp5Pages, rasterizePageSvg } from "./render/index.js"
 // 표 분류·시각 추출 (#76)
 export { classifyTable, collectTableBlocks } from "./table/classifier.js"
 export type { ClassifyContext } from "./table/classifier.js"
@@ -220,7 +221,7 @@ export type { ExtractTableVisualOptions, ExtractedTable, ExtractedTableCrop, Tab
 export type {
   RenderSvgOptions, RenderSvgResult, RenderScene, ScenePage, RenderRegion, PageBBox, RenderObjectType, RenderSourceFormat,
   RenderFormat, RenderDocumentOptions, RenderDocumentResult, RenderAsset, SceneRenderOptions, SceneRenderResult, LaidOutDocument,
-  ExtractRegionOptions, RegionAsset,
+  ExtractRegionOptions, RegionAsset, PageRasterOptions, PageRasterResult,
 } from "./render/index.js"
 
 // ─── Re-exports ──────────────────────────────────────
@@ -231,7 +232,7 @@ export type {
   PageMarkdown, PageQuality, DocumentQualitySummary,
   IRBlock, IRBlockType, IRTable, IRCell, CellContext, RowPageRange,
   BoundingBox, InlineStyle, ImageData, ExtractedImage,
-  DocumentMetadata, ParseOptions, ErrorCode, MemoNote,
+  DocumentMetadata, ParseOptions, ErrorCode, MemoNote, InvisibleText,
   ParseWarning, WarningCode, OutlineItem,
   DiffResult, BlockDiff, CellDiff, DiffChangeType,
   FormField, FormResult,

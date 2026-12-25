@@ -5,7 +5,6 @@
  * 각 시트 → heading(시트명) + table(데이터) 블록.
  */
 
-import JSZip from "jszip"
 import { DOMParser, warnInto } from "../xml/dom.js"
 import type {
   IRBlock, IRTable, IRCell, DocumentMetadata, InternalParseResult,
@@ -25,6 +24,7 @@ import { elementChildren, localName } from "../shared/xml.js"
 import { locateMemoBlocks } from "../memo-notes.js"
 import { percentDecimals, percentText, type PercentDigits } from "./percent-format.js"
 import { nameTable } from "../shared/name-table.js"
+import { openOoxml } from "../shared/ooxml-package.js"
 export { percentDecimals, percentText, type PercentDigits }
 
 // ─── 상수 ────────────────────────────────────────────
@@ -395,9 +395,11 @@ export function dateSerialToIso(serial: number, date1904: boolean, kind: DateKin
 }
 
 /**
- * 0 채움 숫자 서식("000-0000-0000"·"000000-0000000"·"00000") → 칸 모양(0 자리와 글자). 0 과 구분 글자(줄표·빈칸·괄호·빗금,
- * 따옴표·역슬래시로 적은 글자)만 든 한 구역 서식만. 엑셀에 01023456789 를 치면 숫자 1023456789 와 이 서식으로 저장돼, 원시값만 읽으면
- * 앞 0 과 줄표가 빠진 번호가 나왔다(전화·주민번호 가리기가 못 찾음). 따옴표·이스케이프 밖 점은 소수점이다(0.000 서식의 1234).
+ * 자리 채움 숫자 서식("000-0000-0000"·"000000-0000000"·"00000"·"0##-####-####") 한 구역 → 칸 모양(자리 0·# 과 글자). 자리와 구분 글자
+ * (줄표·빈칸·괄호·빗금, 따옴표·역슬래시로 적은 글자, 폭 맞춤 "_x" 는 빈칸, 채움 "*x" 는 없음)만 든 구역만. 엑셀에 01023456789 를 치면
+ * 숫자 1023456789 와 이 서식으로 저장돼, 원시값만 읽으면 앞 0 과 줄표가 빠진 번호가 나왔다(전화·주민번호 가리기가 못 찾음).
+ * 따옴표·이스케이프 밖 점은 소수점이고 쉼표는 천 단위라 받지 않는다(0.000 서식의 1234). hash 가 false 면 # 자리가 든 구역도 받지 않는다.
+ * 자리 글자의 뜻은 ECMA-376 Part 1 §18.8.31: 0 은 숫자가 없으면 0, # 은 비움
  */
 export function digitPattern(code: string, hash = false): string | null {
   if (!code || code.includes(";")) return null
@@ -413,13 +415,14 @@ export function digitPattern(code: string, hash = false): string | null {
       if (end < 0) return null
       out += literal(code.slice(i + 1, end))
       i = end
-    } else if ("- ()/".includes(c)) out += c
+    } else if (hash && (c === "_" || c === "*") && i + 1 < code.length) { out += c === "_" ? " " : ""; i++ }
+    else if ("- ()/".includes(c)) out += c
     else return null
   }
   return zeros >= 4 ? out : null
 }
 
-/** 정수 값을 0 채움 모양에 채운다. 자리보다 길거나 정수가 아니면 null */
+/** 정수 값을 자리 채움 모양에 오른쪽부터 채운다. 자리보다 길거나 정수가 아니면 null */
 export function fillDigits(raw: string, pattern: string): string | null {
   if (!/^\d+$/.test(raw)) return null
   const slots = (pattern.match(/[0#]/g) ?? []).length
@@ -429,19 +432,82 @@ export function fillDigits(raw: string, pattern: string): string | null {
 }
 
 /**
- * 엑셀 "전화번호" 기본 서식 "[<=9999999]###-####;(0##) ###-####" 처럼 값의 크기로 두 구역을 고르는 서식까지 값 → 칸 글(못 채우면 null).
- * 이 서식은 # 자리가 있다: 숫자가 모자라면 자리를 비우고, 그래서 줄표로 시작하게 되는 짧은 값은 음수로 읽히니 원시값으로 둔다
+ * 값의 숫자가 모자라 구분 글자 사이의 # 자리 묶음이 통째로 비는가. 오른쪽부터 채우므로 묶음은 제 오른쪽 자리 수보다 숫자가 많아야 차고, 0 자리가
+ * 든 묶음은 늘 찬다. "0##-####-####" 칸의 0(빈 칸을 가리킨 수식의 값)이 "0--0", 내선 1234 가 "0--1234" 로 나왔다: 번호 꼴이 아니니 원시값으로 둔다
+ */
+function hasEmptyGroup(digits: number, pattern: string): boolean {
+  let right = 0
+  for (const group of pattern.split(/[^0#]+/).reverse()) {
+    if (group && !group.includes("0") && digits <= right) return true
+    right += group.length
+  }
+  return false
+}
+
+/** 서식 코드를 따옴표·역슬래시 밖의 ";" 에서 구역으로 가른다 */
+function formatSections(code: string): string[] {
+  const out: string[] = []
+  let from = 0
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]
+    if (c === "\\") i++
+    else if (c === '"') { const end = code.indexOf('"', i + 1); if (end < 0) break; i = end }
+    else if (c === ";") { out.push(code.slice(from, i)); from = i + 1 }
+  }
+  out.push(code.slice(from))
+  return out
+}
+
+/** 구역 머리의 대괄호 표지: 조건("[<=9999999]")은 값 판정 함수로, 색("[Red]"·"[빨강]"·"[Color3]")과 언어("[$-412]")는 걷는다.
+ *  경과 시간("[h]")·통화 기호("[$₩-412]")처럼 숫자 자리 서식이 아닌 표지면 null */
+function sectionHead(section: string): { test?: (v: number) => boolean; body: string } | null {
+  let body = section, test: ((v: number) => boolean) | undefined
+  for (let m; (m = /^\[([^\]]*)\]/.exec(body)); body = body.slice(m[0].length)) {
+    const cond = /^(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)$/.exec(m[1])
+    if (cond) {
+      const n = Number(cond[2]), op = cond[1]
+      test = v => (op === "<" ? v < n : op === "<=" ? v <= n : op === ">" ? v > n : op === ">=" ? v >= n : op === "=" ? v === n : v !== n)
+    } else if (!/^\$-[0-9A-Fa-f]+$/.test(m[1]) && (/^[hms]+$/i.test(m[1]) || !/^(?:[A-Za-z]+|[가-힣]+)\s?\d*$/.test(m[1]))) return null
+  }
+  return { test, body }
+}
+
+/**
+ * 자리 채움 숫자 서식 → 값을 칸 글로 바꾸는 함수(못 채우면 null 을 돌려 원시값을 쓴다). 엑셀이 구역을 고르는 규칙(ECMA-376 Part 1 §18.8.31)대로:
+ * 조건이 있으면("[<=9999999]###-####;(0##) ###-####") 조건이 맞는 첫 구역, 맞는 것이 없으면 조건 없는 다음 구역. 조건이 없으면 양수는
+ * 첫 구역, 0 은 셋째 구역(없으면 첫 구역). 값은 음이 아닌 정수만 받으므로 음수 구역은 쓰이지 않는다.
+ * # 자리가 든 구역("0##-####-####")은 숫자가 모자라면 자리를 비운다. 그래서 줄표·빗금으로 시작하게 되는 짧은 값은 음수·분수로 읽히니 원시값으로 두고,
+ * 가운데 묶음이 통째로 비는 값(0 → "0--0")도 원시값으로 둔다(hasEmptyGroup).
+ * 종전엔 한 구역 서식에서 # 자리를 받지 않아 "0##-####-####" 칸의 01012345678 이 1012345678 로 나왔다.
+ * 조건 없는 서식은 맨 앞 자리가 0 인 것만 받는다(앞자리 0 을 채워 원시값에 없는 숫자가 생기는 번호 서식). 맨 앞이 # 인 서식
+ * ("# ##0" 빈칸 천 단위·"####-##-##"·"###-##-#####")은 원시값에 숫자가 다 있고 구분 글자만 더하는 것이라 종전대로 원시값을 낸다:
+ * 숫자 칸은 값 그대로 내는 것이 기본 계약이고(formats 게이트 xlsxNumRecall), 이것까지 바꾸면 통계표의 수가 "6 117 784" 로 나온다
  */
 export type DigitFormat = (raw: string) => string | null
 export function digitFormat(code: string): DigitFormat | null {
-  const two = /^\[<(=?)(\d+)\]([^;]+);([^;]+)$/.exec(code)
-  const low = digitPattern(two ? two[3] : code, !!two), high = two && digitPattern(two[4], true)
-  if (!low || (two && !high)) return null
-  if (!two || !high) return raw => fillDigits(raw, low)
-  const limit = Number(two[2]) + (two[1] ? 1 : 0)
+  const heads = formatSections(code).map(sectionHead)
+  if (heads.length > 4 || heads.some(h => !h)) return null
+  const sections = (heads as Array<NonNullable<typeof heads[number]>>).map(h => ({ test: h.test, pattern: digitPattern(h.body, true) }))
+  const conditional = sections.some(s => s.test)
+  // 조건 구역은 앞의 한두 구역에만 온다. 그 밖의 꼴(조건 없는 구역 뒤의 조건)은 엑셀이 암묵 조건을 넣어 읽으므로 받지 않는다
+  if (conditional && (!sections[0].test || sections.length > 3 || sections.slice(1).some((s, i) => s.test && !sections[i].test))) return null
+  const pick = (v: number): string | null | undefined => {
+    if (conditional) return (sections.find(s => s.test?.(v)) ?? sections.find(s => !s.test))?.pattern
+    return (v === 0 && sections.length >= 3 ? sections[2] : sections[0]).pattern
+  }
+  // 값이 갈 구역 가운데 채울 수 있는 것이 하나도 없으면 숫자 자리 서식이 아니다
+  if (!sections.some((s, i) => s.pattern && (conditional || i === 0 || i === 2))) return null
+  if (!conditional && !sections[0].pattern) return null
+  if (!conditional && sections.some((s, i) => (i === 0 || i === 2) && s.pattern && /^[^0#]*#/.test(s.pattern))) return null
   return raw => {
-    const text = fillDigits(raw, Number(raw) < limit ? low : high)?.trim()
-    return text && !/^[-/]/.test(text) ? text : null
+    if (!/^\d+$/.test(raw)) return null
+    const pattern = pick(Number(raw))
+    if (!pattern) return null
+    const text = fillDigits(raw, pattern)
+    if (text === null || !pattern.includes("#")) return text
+    if (hasEmptyGroup(raw.length, pattern)) return null
+    const shown = text.trim()
+    return shown && !/^[-/]/.test(shown) ? shown : null
   }
 }
 
@@ -561,8 +627,9 @@ function parseWorksheet(
   part?: string,
   digitXfs?: Map<number, DigitFormat>,
   percentXfs?: Map<number, PercentDigits>,
-): { rows: Map<number, string[]>; merges: SheetMerge[]; maxCol: number; links: SheetLink[] } {
+): { rows: Map<number, string[]>; merges: SheetMerge[]; maxCol: number; links: SheetLink[]; lost: number } {
   const rows = new Map<number, string[]>()
+  let lost = 0 // 공유 문자열에 없는 번호를 가리켜 글을 잃은 칸
   const links: SheetLink[] = [] // HYPERLINK 수식 칸의 주소
   let maxCol = -1
   let prevRow = -1 // 직전 행 번호 — r 부재 행의 순차 유도용 (ECMA-376: r은 optional)
@@ -599,6 +666,7 @@ function parseWorksheet(
             // shared string
             const idx = parseInt(raw, 10)
             value = sharedStrings[idx] ?? ""
+            if (sharedStrings[idx] === undefined) lost++
           } else if (type === "b") {
             value = raw === "1" ? "TRUE" : "FALSE"
           } else if (type === "str") {
@@ -671,7 +739,7 @@ function parseWorksheet(
     }
   }
 
-  return { rows, merges, maxCol, links }
+  return { rows, merges, maxCol, links, lost }
 }
 
 // ─── 메인 파서 ─────────────────────────────────────────
@@ -683,8 +751,8 @@ export async function parseXlsxDocument(
   // ZIP bomb 사전 검사
   precheckZipSize(buffer, MAX_DECOMPRESS_SIZE)
 
-  const zip = await JSZip.loadAsync(buffer)
   const warnings: ParseWarning[] = []
+  const zip = await openOoxml(buffer, "xlsx", warnings)
 
   // XLSX 구조 검증
   const workbookFile = zip.file("xl/workbook.xml")
@@ -777,7 +845,7 @@ export async function parseXlsxDocument(
       })
       continue
     }
-    const first = readParts.get(sheetPath)
+    const first = readParts.get(sheetFile.name) // 대소문자만 다른 관계 이름도 같은 파트다
     if (first !== undefined) {
       warnings.push({
         page: i + 1,
@@ -786,11 +854,12 @@ export async function parseXlsxDocument(
       })
       continue
     }
-    readParts.set(sheetPath, sheet.name)
+    readParts.set(sheetFile.name, sheet.name)
 
     try {
       const sheetXml = await readZipEntry(sheetFile, "text")
-      const { rows, merges, maxCol, links } = parseWorksheet(sheetXml, sharedStrings, dateXfs, date1904, warnings, sheetPath, digitXfs, percentXfs)
+      const { rows, merges, maxCol, links, lost } = parseWorksheet(sheetXml, sharedStrings, dateXfs, date1904, warnings, sheetPath, digitXfs, percentXfs)
+      if (lost) warnings.push({ page: i + 1, message: `시트 "${sheet.name}": 공유 문자열에 없는 번호를 가리키는 칸 ${lost}개의 글을 읽지 못했습니다`, code: "PARTIAL_PARSE" })
       await applySheetLinks(zip, sheetPath, sheetXml, rows, links)  // 칸 하이퍼링크·HYPERLINK 수식 → "[글](주소)"
       const sheetBlocks = sheetToBlocks(sheet.name, rows, maxCol, merges, i, warnings, options?.keepTrailingEmptyCols, textBudget)
       for (const b of sheetBlocks) blocks.push(b) // 표 칸 예산에 걸린 시트는 칸 글 문단 수십만 개라 펼침 인자로 넘기지 않는다
@@ -812,7 +881,14 @@ export async function parseXlsxDocument(
         if (filename) blocks.push({ type: "image", text: filename, pageNumber: i + 1, ...(item.alt ? { alt: item.alt } : {}) })
       }
       // 칸 메모 — 본문 표에는 섞지 않고 결과 memos 로(HWP·HWPX 메모와 같다)
-      for (const m of await sheetComments(zip, sheetPath, rows, partReads)) memos.push(m) // 칸 메모 수십만 개도 펼침 인자 스택 넘침 없이
+      const brokenMemos = (part: string, err: unknown): void => {
+        warnings.push({
+          page: i + 1,
+          message: `시트 "${sheet.name}": 메모 파트(${part})를 읽지 못해 그 메모가 빠졌을 수 있습니다: ${err instanceof Error ? err.message : "알 수 없는 오류"}`,
+          code: "PARTIAL_PARSE",
+        })
+      }
+      for (const m of await sheetComments(zip, sheetPath, rows, partReads, brokenMemos, warnings)) memos.push(m) // 칸 메모 수십만 개도 펼침 인자 스택 넘침 없이
       if (partReads.repeats > repeats) {
         warnings.push({
           page: i + 1,

@@ -9,7 +9,7 @@
  */
 
 import type { ExtractedCell, TextItem } from "./line-types.js"
-import { sortLineByX, isCjkLatinAutospace, collapseEvenSpacing, isAttachedScripts, isFragmentLine, trackedSpaces, exactGap, tightSyntheticClose, joinTrackedDigits } from "./text-line.js"
+import { sortLineByX, isCjkLatinAutospace, collapseEvenSpacing, isAttachedScripts, isFragmentLine, trackedSpaces, trackingShift, borrowedTracking, exactGap, tightSyntheticClose, joinTrackedDigits } from "./text-line.js"
 import { tagScripts } from "./script-items.js"
 
 /** 시도·전국 이름표 — 두 음절 배분 칸을 문서 어휘 증거 없이도 붙이는 닫힌 목록. "전 체"·"구 분" 같은 표 머리글은 원고에서 띄어 쓰기도
@@ -17,14 +17,21 @@ import { tagScripts } from "./script-items.js"
 export const REGION_LABELS = new Set(["서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기", "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주", "전국"])
 import { type WrapLexicon, cellLineWraps, cellLineFills, softWrapPair, startsNewItem, wrapJoiner } from "./line-wrap.js"
 import { maxOf, minOf } from "./large-arrays.js"
+import { isEvenlySpaced } from "../table/md-escape.js"
 
 /** 셀 경계 내부 판별 여유 (텍스트 매핑용) */
 const CELL_PADDING = 2
 
-/** 셀 텍스트 정리 — 페이지 번호 표시 제거 + 줄별 균등배분 공백 정리 */
-export function cleanCellText(text: string): string {
+/**
+ * 셀 텍스트 정리 — 페이지 번호 표시 제거 + 줄별 균등배분 공백 정리. 문서 어휘 증거가 있으면 공백 글리프로 띄어 친 한 글자 무리는 그대로 둔다.
+ * 줄 하나가 모든 포맷 공통 정리(sanitizeText)의 균등배분 꼴(30자 이하, 한글 한 글자 토큰 70% 이상)이면 띄어 친 것이어도 종전대로 붙인다 —
+ * 원본 문단 하나가 그 꼴이면 HWPX·HWP 출력도 붙여 내는데, 칸 글은 문단이 줄로만 남아 마크다운 단계의 칸 통째 판정으로는 붙지 않는다
+ * (일정표 칸 "○ 개 회 식\n- 국민의례, …" 의 첫 줄 — 원본은 "○개회식")
+ */
+export function cleanCellText(text: string, lex?: WrapLexicon): string {
   const stripped = text.replace(/^[\s]*[-–—]\s*\d+\s*[-–—][\s]*$/gm, "").trim()
-  return stripped.split("\n").map(line => collapseEvenSpacing(line)).join("\n")
+  const typed = lex ? (pair: string) => lex.isTypedPair(pair) : undefined
+  return stripped.split("\n").map(line => collapseEvenSpacing(line, true, typed && !isEvenlySpaced(line.replace(/  +/g, " ").trim()) ? typed : undefined)).join("\n")
 }
 
 /**
@@ -216,10 +223,10 @@ function keepWordsInOneCell(result: Map<ExtractedCell, TextItem[]>): void {
       && ca.col + ca.colSpan === cb.col && Math.abs(ca.bbox.x2 - cb.bbox.x1) <= 1
       && a.x >= ca.bbox.x1 - 1 && b.x >= cb.bbox.x1 - 1
   }
-  // 따로 검출된 OCR 값 상자 둘은 한 낱말이 아니다 — 검출기가 이웃 칸 수를 2px 틈으로 따로 잡았는데 한 칸으로 몰려 "18.43.55.27.5" 가 됐다(연도별 비율 표).
-  // 시각 값도 같다("0:34"·"0:32" → "0:340:32", 생활시간 표)
-  const value = /^[-+−]?[\d.,:]+%?$/
-  const ocrValues = (a: TextItem, b: TextItem): boolean => a.fontName === "ocr" && b.fontName === "ocr" && value.test(a.text.trim()) && value.test(b.text.trim())
+  // 따로 검출된 OCR 상자 둘은 한 낱말이 아니다: 검출 상자는 잉크 둘레에 여백이 붙어 촘촘한 표에서 이웃 칸 상자와 닿는다. 이웃 칸 수를 2px 틈으로
+  // 따로 잡았는데 한 칸으로 몰려 "18.43.55.27.5" 가 됐고(연도별 비율 표, 시각 값 "0:340:32" 도), 직렬 표 머리 칸 "방송 / 통신 | 방재 / 안전" 은
+  // "방송방재 / 통신 | 안전" 이 됐다
+  const ocrBoxes = (a: TextItem, b: TextItem): boolean => a.fontName === "ocr" && b.fontName === "ocr"
   // 천 단위 쉼표나 소수점까지 갖춘 수 둘도 한 낱말이 아니다. 칸보다 넓은 금액이 왼 변을 넘어 옆 칸 금액과 닿으면 "111,111,110110,000,250" 이 됐다
   const amount = /^[-−+△▲▽]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+)%?$/
   const amounts = (a: TextItem, b: TextItem): boolean => amount.test(a.text.trim()) && amount.test(b.text.trim())
@@ -230,7 +237,7 @@ function keepWordsInOneCell(result: Map<ExtractedCell, TextItem[]>): void {
     const line = all.slice(i, j).sort((a, b) => a.x - b.x)
     for (let k = 0; k < line.length;) {
       let e = k + 1
-      while (e < line.length && !line[e].hasSpaceBefore && !separateMarker(line[e - 1], line[e]) && !ocrValues(line[e - 1], line[e]) && !amounts(line[e - 1], line[e])
+      while (e < line.length && !line[e].hasSpaceBefore && !separateMarker(line[e - 1], line[e]) && !ocrBoxes(line[e - 1], line[e]) && !amounts(line[e - 1], line[e])
         && line[e].x - (line[e - 1].x + line[e - 1].w) <= spaceGapThreshold((line[e].fontSize + line[e - 1].fontSize) / 2)) e++
       const word = line.slice(k, e)
       const width = new Map<ExtractedCell, number>()
@@ -307,7 +314,9 @@ export function cellTextToString(items: TextItem[], wrap?: { box: { x1: number; 
 
     // 균등배분 구간 감지 (좌표 기반)
     const evenSpaced = detectEvenSpacedItems(s, true)
-    const tracked = trackedSpaces(s)
+    // 제 줄에 겹침 표본이 모자라면 문서의 같은 글자 크기 줄에서 잰 겹침을 빌린다(짧은 칸 "65세 이상")
+    const lex = wrap?.lex
+    const tracked = trackedSpaces(s, trackingShift([s]) ?? (lex ? borrowedTracking(s, (fs, d) => lex.tracking(fs, d)) : null))
     const hangulLine = s.some(it => /[가-힣]/.test(it.text))
 
     let result = s[0].text

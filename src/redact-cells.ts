@@ -4,7 +4,7 @@
  */
 import { normalizeForDetect, type RedactHit, type RedactRule } from "./redact.js"
 import { isIdHead } from "./redact-table.js"
-import { findPii, type ScrubCtx } from "./redact-scrub.js"
+import { addLiterals, findPii, type ScrubCtx } from "./redact-scrub.js"
 
 /** 번호 종류 라벨. 칸을 넘는 번호를 받으려면 그 행에 있어야 한다 (이름·주소·이메일은 칸을 이어 찾지 않는다) */
 const ROW_LABELS: Partial<Record<RedactRule, RegExp>> = {
@@ -26,7 +26,8 @@ const BOX_RUN = 5
  * 번호 첫 칸의 번호 앞 글일 때, 또는 번호가 걸친 열의 머리가 그 종류일 때만 받는다("주민등록번호(앞) | 주민등록번호(뒤)").
  * 한 글자짜리 칸이 이어진 구간("9 | 0 | 0 | 1 | …")은 빈칸 없이 잇는다. index 는 공백 하나로 이은 글 기준.
  * 한 글자 칸과 "-" 칸은 통계표와 모양이 같다: 빈 값을 "-" 로 적은 "농협은행 | 1523 | - | 2045 | - | 3312" 와 달마다 한 자리 건수
- * 열두 칸이 계좌로 지워졌다. 생년월일을 맞춰 보는 주민번호 말고는 번호 이름으로 끝나는 칸·머리만 라벨로 본다
+ * 열두 칸이 계좌로 지워졌다. 생년월일을 맞춰 보는 주민번호 말고는 번호 이름으로 끝나는 칸·머리만 라벨로 본다. 지역번호 없는 전화("345-6789")는
+ * 칸을 넘어 찾지 않는다: "전화 | 3 | 2 | 1 | 5 | - | 2 | 9 | 8 | 4" 와 갈리지 않는다
  */
 export function crossCellPii(row: ReadonlyArray<string | RowCell>, ctx: ScrubCtx): RedactHit[] {
   if (row.length < 2) return []
@@ -64,7 +65,7 @@ export function crossCellPii(row: ReadonlyArray<string | RowCell>, ctx: ScrubCtx
   return hits.flatMap((h) => {
     const start = back(h.index), end = back(h.index + h.length - 1) + 1
     const first = cellOf(start), last = cellOf(end - 1)
-    if (first === last) return []
+    if (first === last || (h.rule === "phone" && /^[2-9]/.test(normalizeForDetect(text[start])))) return []
     const boxed = end - start > h.length && h.rule !== "rrn"
     const dashed = (h.rule === "account" || h.rule === "card" || h.rule === "driver") && text.slice(start, end).includes("-")
     const label = { test: (t: string): boolean => ROW_LABELS[h.rule]!.test(t) && (!(boxed || dashed) || (isIdHead(t) && (!boxed || h.rule === "phone" || /번\s*호|no\.?$/i.test(t)))) }
@@ -92,15 +93,17 @@ const MAIL_LABEL_RE = /(?:tel|fax|mail|mobile|hp)\.$/i
  *    은행·입금은 번호 이름이 아니다("국민은행 | 12345⏎67890" 은 두 줄로 적은 건수)
  * 3) 열 머리가 번호 종류를 말하는 칸은 줄이 바뀌지 않았어도 머리 문맥으로 다시 본다. 본문 마크다운에 안 나오는 표(머리말·숨은 설명)의
  *    값은 리터럴로 오지 않는다
+ * 4) 본문에서 찾은 값이 줄을 넘은 것(brokenLiterals)
  * left 는 왼쪽 칸 글(라벨), index 는 cell.text 기준
  */
 export function brokenPii(cell: RowCell, left: string, ctx: ScrubCtx): RedactHit[] {
   const gaps = cell.gaps ?? []
   const header = cell.header
   const headed = header !== undefined && isIdHead(header)
-  if ((!gaps.length && !headed) || !/\d|@/.test(normalizeForDetect(cell.text))) return []
+  const lits = brokenLiterals(cell.text, gaps, ctx)
+  if ((!gaps.length && !headed) || !/\d|@/.test(normalizeForDetect(cell.text))) return lits
   const rules = ctx.rules.filter((r) => ROW_LABELS[r] || r === "email")
-  if (!rules.length) return []
+  if (!rules.length) return lits
   const unit: ScrubCtx = { ...ctx, rules, literals: [], found: undefined }
   const head = left ? `${left.slice(-40)} | ` : ""
   /** 앞말을 붙여 찾고 자리를 cell.text 로 되돌린다 (at: 찾은 글 자리 → cell.text 자리) */
@@ -136,5 +139,14 @@ export function brokenPii(cell: RowCell, left: string, ctx: ScrubCtx): RedactHit
     } else if (!(h.rule !== "account" && /[-@]/.test(valueOf(h))) && !labelled(h)) continue
     out.push(h)
   }
-  return out.sort((a, b) => a.index - b.index)
+  return [...out, ...lits].sort((a, b) => a.index - b.index)
+}
+
+/**
+ * 줄이 갈린 자리(gaps: text 안의 빈칸으로 적은 문단 사이·강제 줄바꿈)를 넘는, 본문에서 찾은 값. "서울 광진구 자양로⏎117" 처럼 어느 줄도 혼자서는
+ * 주소가 아니어서 문단마다 보면 남는다. 본문 값은 줄을 이은 꼴로도 온다(literalsFromMarkdown)
+ */
+export function brokenLiterals(text: string, gaps: readonly number[], ctx: ScrubCtx): RedactHit[] {
+  if (!gaps.length) return []
+  return addLiterals(text, [], ctx).filter((h) => gaps.some((g) => g >= h.index && g < h.index + h.length))
 }

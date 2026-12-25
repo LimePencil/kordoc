@@ -38,3 +38,54 @@ test("Claude ships the skill alone and Codex keeps its local MCP server", () => 
   assert.equal(readFileSync(join(root, codex, manifest.skills, "kordoc/SKILL.md"), "utf8"),
     readFileSync(join(root, claude, "skills/kordoc/SKILL.md"), "utf8"))
 })
+
+test("Claude uses its own document guide for the directory and help link", () => {
+  const dir = json(".claude-plugin/marketplace.json").plugins[0].source.path
+  const plugin = json(dir + "/.claude-plugin/plugin.json")
+  const guide = readFileSync(join(root, dir, "README.md"), "utf8")
+  assert.equal(plugin.documentationUrl, plugin.repository.replace(/\.git$/, "") + "/blob/main/" + dir + "/README.md")
+  assert.match(guide, /HWPX/)
+  assert.doesNotMatch(guide, /\bMCP\b|\bkordoc(?:@\S+)?\s+setup\b|claude\s+mcp\s+add/i)
+})
+
+test("Claude links stay scoped and setup instructions identify the client", () => {
+  const entry = json(".claude-plugin/marketplace.json").plugins[0]
+  const plugin = json(entry.source.path + "/.claude-plugin/plugin.json")
+  assert.equal(plugin.homepage, plugin.documentationUrl)
+  assert.equal(entry.homepage, plugin.documentationUrl)
+  for (const file of ["README.md", "README-EN.md"]) {
+    const text = readFileSync(join(root, file), "utf8")
+    assert.doesNotMatch(text, /Claude[^\n]*kordoc(?:@\S+)?\s+setup/i)
+  }
+  for (const file of ["docs/usage.md", "docs/usage-en.md"]) {
+    const text = readFileSync(join(root, file), "utf8")
+    assert.match(text, /Codex[^\n]*MCP/)
+    assert.doesNotMatch(text.split("### Agent skills")[1].split("###")[0], /npx -y kordoc mcp/)
+  }
+})
+
+test("The document skill limits execution to requested files and preserves npm prompts", () => {
+  const skill = readFileSync(join(root, "plugins/kordoc/skills/kordoc/SKILL.md"), "utf8")
+  const description = skill.match(/^description: (.+)$/m)?.[1]
+  assert.ok(description)
+  assert.doesNotMatch(description, /any mention|uploading\/attaching/i)
+  assert.ok(!/\bnpx\s+(?:-y|--yes)\b|\*\.pdf/.test(skill), "Avoid automatic installation and directory-wide file selection")
+  const invocations = [...skill.matchAll(/\bnpx\s+kordoc@([^\s`]+)/g)]
+  assert.ok(invocations.length)
+  for (const [, version] of invocations) assert.equal(version, json("package.json").version)
+  const examples = skill.split("\n").filter(s => /kordoc@\S+ fill /.test(s))
+  assert.ok(examples.some(line => line.includes("--dry-run")))
+  assert.ok(examples.some(line => line.includes("-j ")))
+  for (const line of examples) {
+    if (line.includes("--dry-run")) assert.doesNotMatch(line, /\s-(?:j|f)\s/)
+    else assert.match(line, /\s-o\s/)
+  }
+})
+
+test("Claude directory guide offers three runnable examples and scoped installation", () => {
+  const entry = json(".claude-plugin/marketplace.json").plugins[0]
+  const guide = readFileSync(join(root, entry.source.path, "README.md"), "utf8")
+  const repo = entry.source.url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")
+  assert.ok(guide.includes(`/plugin install ${entry.name} --marketplace ${repo}`))
+  assert.ok((guide.match(/^- 「.+」$/gm) ?? []).length >= 3)
+})

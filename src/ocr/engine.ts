@@ -32,11 +32,12 @@ import { readFile } from "fs/promises"
 import { basename } from "path"
 import { KordocError } from "../utils.js"
 import { DEFAULT_OCR_MODELS, type OcrModelSelection, type OcrModelSource, ocrSelectionKey, ocrSourcePath, parseCharacterDict } from "./models.js"
-import { arrowGlyph, edgeTrim, leadingBullet, tallInkCount, grayCrop, inkBounds, inkStats, leaderRuns, leadingTriangle, leadingRing, splitRowBands, stackedGlyphBands, valleyBands } from "./line-split.js"
+import { arrowGlyph, edgeTrim, leadingBullet, tallInkCount, tallInkRuns, grayCrop, inkBounds, inkStats, leaderRuns, leadingTriangle, leadingRing, splitRowBands, stackedGlyphBands, valleyBands } from "./line-split.js"
 import { restoreGlyphs, ringAsks, ringGlyph, trimInklessEnds } from "./glyph-restore.js"
 import type { RingRead } from "./glyph-restore.js"
 import { dropNestedFragments, isDotFragment, joinLeaderItems, restoreBulletItems, restoreSymbols } from "./postprocess.js"
 import { bandBoxes, splitBoxAtCellRules, splitBoxAtRowRules, lineCrop, type Box, REC_HEIGHT } from "./crop.js"
+import { mergeRowOverlaps, mergedParts } from "./row-merge.js"
 import { createOrtSession, disableOrtTelemetry, ortProvidersSetting } from "./runtime-env.js"
 import { findOcrTextGaps, rememberOcrTextGaps } from "./text-gaps.js"
 import { ctcCandidates } from "./ctc-beam.js"
@@ -54,6 +55,9 @@ export { lineChars, ctcDecode, componentBoxes } from "./engine-decode.js"
 export type { CharScore } from "./engine-decode.js"
 
 export type PageRecognizer = Pick<OcrEngine, "recognizePage">
+
+/** 키 큰 잉크 덩어리(tallInkCount)로 세어지는 글자: 점·쉼표·따옴표·붙임표 말고 전부 */
+const tallCh = (c: string) => !/[\s.,:;\u00b7\u2026'"\u2018-\u201d`\-_~]/.test(c)
 
 export class OcrEngine {
   private det: InferenceSession
@@ -205,7 +209,9 @@ export class OcrEngine {
         }
       }
     }
-    const rows = rowRules.length ? detected.flatMap(b => splitBoxAtRowRules(b, rowRules)) : detected
+    // 검출기가 글자 중간에서 끊은 글줄은 가르기 전에 다시 잇는다(row-merge.ts) — 칸 경계를 넘어 이어진 상자는 아래에서 경계선에 다시 갈린다
+    const lines = tuning.postprocess ? await this.confirmRowMerges(rgba, width, detected, mergeRowOverlaps(rgba, width, detected), tuning) : detected
+    const rows = rowRules.length ? lines.flatMap(b => splitBoxAtRowRules(b, rowRules)) : lines
     const boxes = cellRules.length ? rows.flatMap(b => splitBoxAtCellRules(b, cellRules)) : rows
     const footer = tuning.postprocess ? footerInkBox(rgba, width, height, boxes) : null
 
@@ -666,6 +672,32 @@ export class OcrEngine {
     return items
   }
 
+  /**
+   * 주어진 줄 상자를 검출 없이 읽는다: 괘선 상자 안을 줄 띠로 가른 쪽이 부른다(stacked-cell-lines). 글이 안 나왔거나 부호를 못 읽은 상자는
+   * null. 신뢰도 문턱은 부르는 쪽이 건다
+   */
+  async recognizeLines(rgba: Uint8Array, width: number, boxes: Box[], tuning: Readonly<OcrTuning> = DEFAULT_OCR_TUNING): Promise<Array<OcrItem | null>> {
+    const res = await this.recognizeJobs(rgba, width, boxes.map((box, k) => ({ box, rot: 0 as const, group: k })), tuning.recBatch)
+    return boxes.map((box, k) => {
+      const r = res[k]
+      let text = r ? restoreSymbols(restoreGlyphs(rgba, width, box, r.text, r.steps, r.stepPx).trim()) : ""
+      if (!r || !text) return null
+      if (/\d/.test(text)) {
+        const g = grayCrop(rgba, width, box), ink = inkStats(g), runs = tallInkRuns(g, box.w, box.h, ink)
+        // 숫자 앞 △·▲ 는 사전 밖이라 빈칸으로 빠진다: 맨 앞 모양으로 되살린다(recognizePage 와 같은 규칙)
+        if (/^\d/.test(text)) text = (leadingTriangle(g, box.w, box.h, ink) ?? "") + text
+        // 그래도 못 읽은 키 큰 글자가 남았으면 부호를 모르는 줄이라 버린다: 부호 빠진 감액은 확신해 읽은 그럴듯한 증액이 된다("△26.7%" → "26.7%").
+        // 첫 숫자 앞에 읽힌 글자(여는 괄호)보다 많은 덩어리나 괄호 하나치고 넓은 덩어리(괄호와 △ 가 붙음)가 서 있거나("(△3명)" → "(3명)"), 줄 전체의
+        // 덩어리가 글자보다 많으면 못 읽은 것이다. 줄 전체 비교는 한글 없는 줄만: 한글은 한 글자가 여러 덩어리다
+        const chars = [...r.text], at = chars.findIndex(c => /\d/.test(c)), left = (r.steps[at] + 0.5) * r.stepPx - box.h * 0.4
+        const head = runs.filter(x => (x.x0 + x.x1) / 2 < left)
+        if (/^[([]?\s*\d/.test(text) && (head.length > chars.slice(0, at).filter(tallCh).length || head.some(x => x.x1 - x.x0 > box.h * 0.5))) return null
+        if (!/[가-힣]/.test(text) && runs.length > [...text].filter(tallCh).length) return null
+      }
+      return { text, ...this.itemBox(rgba, width, box, tuning), confidence: r.confidence }
+    })
+  }
+
   /** 결과 좌표 — det 박스 그대로 또는 박스 안 잉크 외곽 (tightBoxes) */
   private itemBox(rgba: Uint8Array, width: number, b: Box, tuning: Readonly<OcrTuning>): Box {
     if (!tuning.tightBoxes) return b
@@ -729,6 +761,52 @@ export class OcrEngine {
 
   // ─── rec ─────────────────────────────────────────────
 
+  /**
+   * 합친 상자(row-merge.ts)를 읽어 보고 받는다. 잉크가 겹쳐도 따로 읽어 멀쩡한 줄은 합치면 오히려 틀렸다: 글자 크기가 다른 이름표와
+   * 설명("PDF" + "스캔 · 도장 · 서식" 에서 가운뎃점 탈락), 작은 글 스캔("홀수형" 0.97 + "(Odd number type)" → "수_(Odd…" 0.95),
+   * 목차 줄과 리더 뒤 쪽 번호("[표 Ⅱ-19] …" 의 Ⅱ 가 II 로). 합친 줄이 이음매에서 먼 바깥 글자와 띄어쓰기를 그대로 읽고,
+   * 원 상자 어느 것보다 또렷하거나(함평 목차 "부서를" 0.79 + "별" 0.99 → "부서별" 1.00), 원 상자들의 글을 이음매 글자만 빼고 그대로
+   * 담으면서 가장 흐린 원 상자보다 또렷할 때만("02-01-01 고" 0.91 + "교통수단별 …" → "02-01-01 교통수단별 …" 0.98) 받는다.
+   * 원 상자도 본 경로처럼 끝자락 지운 crop 과 그대로를 둘 다 읽어 높은 쪽으로 견준다
+   */
+  private async confirmRowMerges(rgba: Uint8Array, width: number, detected: Box[], merged: Box[], tuning: Readonly<OcrTuning>): Promise<Box[]> {
+    const parts = mergedParts(detected, merged)
+    if (!parts.size) return merged
+    const jobs: LineJob[] = []
+    const groupOf = new Map<Box, number>()
+    for (const b of [...parts.keys(), ...[...parts.values()].flat()]) {
+      if (groupOf.has(b)) continue
+      const gray = grayCrop(rgba, width, b)
+      const trim = tuning.trimEdges ? edgeTrim(gray, b.w, b.h, inkStats(gray)) : null
+      if (trim) jobs.push({ box: b, rot: 0, group: groupOf.size, keep: { ...trim, bg: median(gray) } })
+      jobs.push({ box: b, rot: 0, group: groupOf.size })
+      groupOf.set(b, groupOf.size)
+    }
+    const res = await this.recognizeJobs(rgba, width, jobs, tuning.recBatch)
+    const best = new Map<number, { text: string; spaces: number; score: number }>()
+    jobs.forEach((job, i) => {
+      const r = res[i], raw = r?.text.trim() ?? "", text = raw.replace(/\s/g, "")
+      const score = text ? r!.confidence - (job.keep ? KEEP_MARGIN : 0) : 0
+      if (!best.has(job.group) || score > best.get(job.group)!.score) best.set(job.group, { text, spaces: raw.length - text.length, score })
+    })
+    const read = (b: Box) => best.get(groupOf.get(b)!)!
+    return merged.flatMap(u => {
+      const own = parts.get(u)
+      if (!own) return [u]
+      // 안 읽힌 원 상자(점·선 조각)는 신뢰도 견줌에서 뺀다 — 넣으면 가장 흐린 쪽이 0 이 되어 무엇이든 받는다
+      const whole = read(u), each = own.map(read), scores = each.map(r => r.score).filter(v => v > 0)
+      if (!scores.length) return [u]
+      // 이음매에서 먼 바깥 절반은 합쳐 읽어도 그대로여야 한다 — 맨 왼쪽 상자 글의 앞 절반으로 시작하고 맨 오른쪽 상자 글의 뒤 절반으로 끝난다
+      const first = each[own.indexOf(own.reduce((a, b) => (b.x < a.x ? b : a)))].text, last = each[own.indexOf(own.reduce((a, b) => (b.x > a.x ? b : a)))].text
+      const ends = whole.text.startsWith(first.slice(0, Math.ceil(first.length / 2))) && whole.text.endsWith(last.slice(last.length >> 1))
+      // 이음매에 닿는 끝 글자는 조각을 읽은 것일 수 있다 — 왼쪽에 이웃이 있으면 첫 글자, 오른쪽에 있으면 끝 글자를 빼고 견준다
+      const kept = own.every((b, i) => whole.text.includes(each[i].text.slice(own.some(o => o.x < b.x) ? 1 : 0, own.some(o => o.x > b.x) ? -1 : undefined)))
+      // 합친 crop 은 원 상자보다 높아 글자가 작게 들어간다 — 낱말 사이가 붙어 읽히면(이음매마다 하나는 조각 글자 옆 공백일 수 있다) 되돌린다
+      const spaced = whole.spaces >= each.reduce((n, r) => n + r.spaces, 0) - (own.length - 1)
+      return ends && spaced && (whole.score > Math.max(...scores) || kept && whole.score > Math.min(...scores)) ? [u] : own
+    })
+  }
+
   /** 라인 작업들을 폭 비율 순으로 배치 인식 — 결과는 jobs 순서 */
   private async recognizeJobs(
     rgba: Uint8Array,
@@ -788,7 +866,6 @@ export class OcrEngine {
         const last = (crops[ci].w * T) / bw + 1
         const chars = r ? [...r.text] : []
         if (r && job.rot === 0 && chars.length === r.steps.length && r.steps.some(t => t > last) && !r.text.includes("(cid:")) {
-          const tallCh = (c: string) => !/[\s.,:;\u00b7\u2026'"\u2018-\u201d`\-_~]/.test(c)
           const g = grayCrop(rgba, pageW, job.box)
           const inside = chars.filter((c, i) => r.steps[i] <= last && tallCh(c)).length
           let budget = inside <= 2 ? tallInkCount(g, job.box.w, job.box.h, inkStats(g)) - inside : Infinity

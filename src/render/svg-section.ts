@@ -11,7 +11,7 @@ import { DEFAULT_CHAR, docColor, hwpFaceToCssStack, type RenderBorderEdge } from
 import { noteAreas, reflowSection } from "./reflow.js"
 import { pageBottomReserve } from "./reflow-tables.js"
 import { formatHeadNumber } from "./para-number.js"
-import { ln, elements, num, findFirst, buildPara, isDeletedControl, prepareDeletedRanges, measureTableHeight, floatSpanX, sideGap, SIDE_GAP_MIN, pageFieldText, captionOf, captionExtra, paperOrigin, cellContentExtent, belowSplit, floatLead, floatFrom, turnedParas } from "./para-model.js"
+import { ln, elements, num, findFirst, columnGeom, columnLeft, buildPara, isDeletedControl, prepareDeletedRanges, measureTableHeight, floatSpanX, sideGap, SIDE_GAP_MIN, pageFieldText, captionOf, captionExtra, paperOrigin, cellContentExtent, belowSplit, floatLead, floatFrom, turnedParas, noteOnlyPages } from "./para-model.js"
 import { bodyControls, sectionPageNumbers } from "../hwpx/running-stories.js"
 import { endNoteLayout, footNoteStories, hostedNotes, pageStories, type FootNotes, type NoteRule, type PageStory } from "./page-stories.js"
 import { columnLines, globalizeColumnRegions, type ColumnLine } from "./column-regions.js"
@@ -127,8 +127,7 @@ export function renderSectionToPages(
   const multiCol = num(colPr, "colCount", 1) > 1
   // 다단 lineseg 의 horzpos 는 단 기준 지역 좌표일 수 있다(한컴 저장 2단 시험지: 오른쪽 단도 horzpos 0) — 그러면 vertpos 리셋마다 단을 세고
   // 단 오프셋을 더해 그린다. 단 오프셋이 이미 든 문서(오른쪽 단 horzpos ≥ 단 폭)는 종전대로 horzpos 가 왼쪽으로 돌아올 때 새 쪽
-  const nCol = multiCol ? num(colPr, "colCount", 1) : 1, colGap = multiCol ? num(colPr, "sameGap", 0) : 0
-  const colW = (BODY_W - colGap * (nCol - 1)) / nCol
+  const colG = columnGeom(multiCol ? colPr : null, BODY_W), { n: nCol, w: colW } = colG
   let localCols = multiCol && !colSwitch
   if (localCols) for (const p of elements(root)) {
     if (ln(p) !== "p") continue
@@ -207,6 +206,8 @@ export function renderSectionToPages(
       for (const q of topPs) { const l = findChildByLocalName(q, "linesegarray"); for (const sg of l ? elements(l) : []) if (ln(sg) === "lineseg") { if (last) nextRaw.set(last, num(sg, "vertpos")); last = sg } }
     }
     let spillBase = 0, prevRaw = Number.NEGATIVE_INFINITY
+    /** 첫 빈 줄 감추기(secPr visibility hideFirstEmptyLine): 새 쪽 맨 위에 올 빈 문단을 앞 쪽 바닥 아래에 남긴다 */
+    const hideFirstEmpty = findFirst(root, "visibility")?.getAttribute("hideFirstEmptyLine") === "1"
     for (const p of elements(root)) {
       if (ln(p) !== "p") continue
       const lsa = findChildByLocalName(p, "linesegarray")
@@ -225,6 +226,9 @@ export function renderSectionToPages(
       let paraText: boolean | undefined, paraFloat: boolean | undefined
       const hasText = (): boolean => (paraText ??= buildPara(p).chars.some(c => c.ch.trim() !== ""))
       const hasFloat = (): boolean => (paraFloat ??= buildPara(p).objs.some(o => !o.inline))
+      /** 글·개체·컨트롤 글이 없는 빈 문단인가 */
+      let paraBlank: boolean | undefined
+      const isBlank = (): boolean => (paraBlank ??= (() => { const pm = buildPara(p); return !pm.objs.length && !pm.chars.some(c => c.ch.trim() !== "" || !!c.ctrlText) })())
       const pagesOf: number[] = []
       /** 지역 좌표 다단에서 줄마다 단(쪽 × 단 수 + 단) */
       const colsOf: number[] = []
@@ -248,7 +252,7 @@ export function renderSectionToPages(
             // 쪽 나누기 문단은 남은 단을 건너 새 쪽
             if (paraFirst && p.getAttribute("pageBreak") === "1") { col = 0; cur++ } else if (++col >= nCol) { col = 0; cur++ }
           }
-          if (col > 0) s.setAttribute("horzpos", String(h + Math.round(col * (colW + colGap))))
+          if (col > 0) s.setAttribute("horzpos", String(h + Math.round(columnLeft(colG, col))))
         } else {
           // 세로 오프셋으로 앵커 줄 아래 띄운 표 위에 저장된 문단(되돌아가지 않고 표 위보다 위)은 앵커 쪽에 남는다 — 표 끝 쪽으로는 표 아래 문단부터
           // (한컴 PDF: vertOffset 8648 로 앵커 11200 아래 띄운 세 쪽 표 위 15400·17500 문단이 앵커 쪽, 58858 문단이 표 끝 쪽)
@@ -351,7 +355,10 @@ export function renderSectionToPages(
             // 저장 줄 그대로 쓰는 글 문단만 — 떠 있는 개체를 품은 문단 줄은 개체에 밀려 개체 바닥 아래(본문 밖)에 저장된다(쪽을 넘는 표의 앵커 줄)
             // 글 없는 빈 줄은 넘기지 않는다 — 한컴은 본문 아래로 넘친 끝 빈 문단으로 쪽을 늘리지 않는다(코리아 보도자료 156782384 한컴 PDF 4쪽:
             // 본문 72850 아래 72986 에 저장된 끝 빈 문단)
-            const plainSaved = savedTop.has(p) && !hasFloat() && hasText()
+            // 첫 빈 줄 감추기를 끈 구역은 빈 줄도 글 줄처럼 넘긴다: 감추지 않는 빈 문단은 본문 아래에 남지 못한다(rhwp issue7486 pr7487 한컴 2020 PDF:
+            // 빈 문단 91개를 1000·1300 씩, 61개를 1600 씩, 34개를 2000 씩, 23개를 3000 씩 쌓아 저장한 구역이 모두 2쪽. 넘기지 않아 1쪽이었다.
+            // 156782384 는 감추기를 켠 구역이다)
+            const plainSaved = savedTop.has(p) && !hasFloat() && (hasText() || (!hideFirstEmpty && isBlank()))
             const tailOver = nextV === undefined && v < BODY_H && v + num(s, "vertsize") > BODY_H && hasText()
             // 본문 높이가 0 이하인 쪽(여백이 용지보다 큰 합성 입력)은 줄마다 새 쪽이다(rhwp issue9807 same-page-shapes·paper-shapes 한컴 2024 PDF: 59528 × 9000
             // 용지에 위아래 여백 10504 — 49·12쪽, 쪽마다 한 줄. 한 쪽 캔버스를 늘려 1쪽이었다)
@@ -360,6 +367,8 @@ export function renderSectionToPages(
             const lineEach = BODY_H <= 0 && PH > 0 && !multiCol && prevV !== Number.NEGATIVE_INFINITY && v > prevV
             const spill = !brk && !pbrk && !obrk && !covered && !multiCol && (lineEach || (BODY_H > 0 && plainSaved && v > prevV && ((v >= BODY_H && (nextV === undefined || nextV > raw)) || tailOver)))
             if ((brk && !blankKeep) || pbrk || obrk || covered || spill) cur++
+            // 다시 짜기가 이 문단 앞에 둔 각주만 든 쪽은 건너뛴다
+            if (paraFirst && (brk || pbrk)) cur += noteOnlyPages.get(p) ?? 0
             if (spill) { spillBase += v; s.setAttribute("vertpos", "0"); v = 0 }
             if (overflowed) overflowBlank = cur
             // 쪽 바닥을 넘친 줄 다음에서 쪽이 바뀌고 그다음 줄이 그 줄을 새 쪽 맨 위에 둔 자리면(vertpos = 앞 줄 높이 + 간격), 넘친 줄도 새 쪽 맨 위다
@@ -801,14 +810,14 @@ export function renderSectionToPages(
   ctx.page = 0
   const bodyStart = ctx.pages.map(b => b.length)
   if (geom.mirrorDx) ctx.bodyDx = mirrorDx
-  ctx.cols = multiCol ? { w: colW, gap: colGap } : undefined
-  ctx.colFlow = localCols ? { n: nCol, w: colW, gap: colGap, x0: ML } : undefined
+  ctx.cols = multiCol ? colG : undefined
+  ctx.colFlow = localCols ? { ...colG, x0: ML } : undefined
   ctx.paraTops = paraTops
   if (backPlace.size) ctx.objPlace = new Map([...(ctx.objPlace ?? []), ...backPlace])
   for (const p of elements(root)) {
     if (ln(p) !== "p") continue
     // 구역 중간 단 영역 문단은 그 영역의 단 폭으로 개체를 앵커 줄이 든 단에 놓는다
-    if (regions) ctx.cols = regions.paraCols.get(p) ?? (multiCol ? { w: colW, gap: colGap } : undefined)
+    if (regions) ctx.cols = regions.paraCols.get(p) ?? (multiCol ? colG : undefined)
     drawPara(p, ML, MT, BODY_W, ctx, 0, paraSegPages.get(p))
   }
   ctx.cols = undefined
