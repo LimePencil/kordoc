@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -91,35 +91,50 @@ test("Cell8의 빈 --pages는 숨긴 시트를 포함한 전체 데이터를 반
 
 test("Cell8 감시 변환에서 빈 마크다운이 나온 이유를 기록한다", () => checkWatchedSelection("3"))
 test("감시 변환의 빈 --pages는 Cell8에만 빈 선택으로 적용한다", () => checkWatchedSelection(""))
+test("Cell8 감시 변환에서 빈 청크의 이유는 --silent 없이만 기록한다", async () => {
+  await checkWatchedSelection("3", "chunks")
+  await checkWatchedSelection("3", "chunks", true)
+})
+test("Cell8 감시 변환에서 JSON 경고는 파일에만 담는다", () => checkWatchedSelection("3", "json"))
 
-async function checkWatchedSelection(pages: string) {
+async function checkWatchedSelection(pages: string, format: "markdown" | "chunks" | "json" = "markdown", silent = false) {
   const dir = mkdtempSync(join(tmpdir(), "kordoc-cell-watch-"))
   const input = join(dir, "input"), output = join(dir, "output")
   mkdirSync(input)
-  const child = spawn(process.execPath, ["--import", "tsx", cli, "watch", input, "-d", output, "--pages", pages], {
+  const args = ["--import", "tsx", cli, "watch", input, "-d", output, "--pages", pages]
+  if (format !== "markdown") args.push("--format", format)
+  if (silent) args.push("--silent")
+  const child = spawn(process.execPath, args, {
     stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, KORDOC_OFFLINE: "1" },
   })
   const closed = once(child, "close")
   let logs = ""
   child.stderr.setEncoding("utf8").on("data", data => { logs += data })
-  const wait = async (message: string) => {
+  const wait = async (ready: () => boolean) => {
     const end = Date.now() + 30_000
-    while (!logs.includes(message) && child.exitCode === null && Date.now() < end) await delay(50)
-    assert.ok(logs.includes(message), logs)
+    while (!ready() && child.exitCode === null && Date.now() < end) await delay(50)
+    assert.ok(ready(), logs)
   }
   try {
-    await wait("감시 시작")
+    await wait(() => existsSync(output))
     await delay(100)
     copyFileSync(new URL("./fixtures/cell/ledger-native.cell", import.meta.url), join(input, "ledger.cell"))
     if (pages === "") {
       copyFileSync(new URL("./fixtures/xls/budget.xls", import.meta.url), join(input, "budget.xls"))
-      await wait("완료: budget.xls")
+      await wait(() => logs.includes("완료: budget.xls"))
       assert.match(readFileSync(join(output, "budget.md"), "utf8"), /12500000000/)
     }
-    await wait("완료: ledger.cell")
-    assert.equal(readFileSync(join(output, "ledger.md"), "utf8"), "")
-    assert.match(logs, /ledger\.cell: .*겹치지 않습니다 \(PARTIAL_PARSE\)/)
+    const path = join(output, format === "markdown" ? "ledger.md" : format === "chunks" ? "ledger.chunks.json" : "ledger.json")
+    await wait(() => silent ? existsSync(path) : logs.includes("완료: ledger.cell"))
+    const content = readFileSync(path, "utf8")
+    if (format === "markdown") assert.equal(content, "")
+    if (format === "chunks") assert.deepEqual(JSON.parse(content), [])
+    if (format === "json") {
+      assert.ok(JSON.parse(content).warnings.some((w: { code: string }) => w.code === "PARTIAL_PARSE"))
+      assert.doesNotMatch(logs, /PARTIAL_PARSE/)
+    } else if (silent) assert.equal(logs, "")
+    else assert.match(logs, /ledger\.cell: .*겹치지 않습니다 \(PARTIAL_PARSE\)/)
   } finally {
     child.kill()
     await closed

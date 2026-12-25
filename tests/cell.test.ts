@@ -1041,6 +1041,19 @@ test("Cell8 keeps bare query keys, values and padding separate in rendered links
   }
 })
 
+test("Cell8 preserves masked digits in URL labels on explicit links", async () => {
+  const label = "https://example.kr/query?phone=010-****-****"
+  const link = cellRecord(0x01b8, await ledgerLinkPayload())
+  const input = syntheticCell8([savedLabel(13, 1, label), link])
+  const modes: ParseOptions[] = [{}, { tableFormat: "gfm" }]
+  for (const options of modes) {
+    const result = await parse(input, options)
+    if (!result.success) assert.fail(result.error)
+    const anchor = renderHtml(result.markdown).match(/<a href="[^"]+">.*?<\/a>/)?.[0]
+    assert.equal(anchor, `<a href="https://example.invalid/untack">${label}</a>`)
+  }
+})
+
 test("Cell8 leaves line padding outside URLs and preserves an explicit target on a URL label", async () => {
   const url = "https://example.org/list?q=tax"
   const input = syntheticCell8([

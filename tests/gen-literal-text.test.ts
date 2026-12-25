@@ -7,6 +7,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import JSZip from "jszip"
 import { markdownToHwpx, parse } from "../src/index.js"
+import { blocksToMarkdown } from "../src/table/builder.js"
 import { summaryLines } from "../src/hwpx/gen-frame-seoul.js"
 import { resolveTheme } from "../src/hwpx/gen-ids.js"
 import { generateTable } from "../src/hwpx/gen-table.js"
@@ -192,6 +193,22 @@ describe("시트 마크다운의 문자 참조를 HWPX에 한 번만 푼다", ()
     assert.deepEqual(shown(xml), ["거래|내역 &#91;"])
   })
 
+  for (const text of ["[2026] Sales", "[담당부서](https://gov.kr)", "&#91;원문&#93; [안내]"]) {
+    it(`병합 표의 저장된 링크와 표시 글을 함께 보존한다 — ${text}`, async () => {
+      const href = "https://example.invalid/untack"
+      for (const htmlCellLinks of [false, true]) {
+        const md = blocksToMarkdown([{ type: "table", table: {
+          rows: 1, cols: 2, hasHeader: false, literalText: true,
+          cells: [[{ text, href, colSpan: 2, rowSpan: 1 }, { text: "", colSpan: 0, rowSpan: 0 }]],
+        } }], { htmlCellLinks })
+        assert.match(md, /colspan="2"/)
+        const xml = await sectionOf(md)
+        assert.deepEqual([...xml.matchAll(/name="Path">([^<]*)</g)].map(m => m[1]), [href], md)
+        assert.deepEqual(shown(xml), [text], md)
+      }
+    })
+  }
+
   it("이미 읽은 HTML 칸 주소와 꺾쇠 자동 링크의 &amp; 는 주소 일부다", async () => {
     for (const md of [
       "<https://example.org/?v=&amp;#X>",
@@ -199,6 +216,7 @@ describe("시트 마크다운의 문자 참조를 HWPX에 한 번만 푼다", ()
     ]) {
       const xml = await sectionOf(md)
       assert.ok(xml.includes('name="Path">https://example.org/?v=&amp;amp;#X</'), md)
+      if (md.startsWith("<table>")) assert.deepEqual(shown(xml), ["가 &#91;"])
     }
   })
 })

@@ -38,3 +38,15 @@ it("keeps URL masks at the end of a value and before punctuation", () => {
   assert.equal(toPlainMarkdown(`**참조 ${url}**. **끝**`), `참조 ${url}. 끝`)
   assert.equal(toPlainMarkdown(`**참조 ${url}.**`), `참조 ${url}.`)
 })
+
+it("closes bold URLs before adjacent prose without consuming the next bold span", () => {
+  const url = "https://gov.kr/apply"
+  for (const suffix of ["입니다.", "(신청)입니다.", ",콜센터로 주세요.", "here.", "—online"]) {
+    assert.equal(toPlainMarkdown(`문의는 **${url}**${suffix}`), `문의는 ${url}${suffix}`)
+  }
+  assert.equal(toPlainMarkdown(`문의는 **공식 ${url}**또는 **신청**입니다.`), `문의는 공식 ${url}또는 신청입니다.`)
+  const masked = `${url}?id=123******고객&year=2026`
+  assert.equal(toPlainMarkdown(`**${masked}**here`), `${masked}here`)
+  assert.equal(toPlainMarkdown(`**참조 ${masked} 확인**`), `참조 ${masked} 확인`)
+  assert.equal(toPlainMarkdown(`${masked}**입니다. **끝**`), `${masked}**입니다. 끝`)
+})
