@@ -10,7 +10,7 @@
  */
 
 import { parseHtmlTable, htmlCellInnerToLines, splitCellByTopLevelTables, splitHtmlCaption, htmlTablesToText, type HtmlCellRow, type HtmlRowInfo } from "../roundtrip/markdown-units.js"
-import { unescapeLinkLabel } from "../utils.js"
+import { HREF_SCHEME, unescapeLinkLabel } from "../utils.js"
 import { MAX_COLS, MAX_ROWS } from "../table/builder.js"
 import { CELL_BR } from "../table/md-escape.js"
 import { closeAtBreaks } from "../table/break-marks.js"
@@ -135,29 +135,29 @@ const CELL_PAD = 1200
 /** 칸 그림 폭 상한 = 칸 폭 - 표 안쪽 여백 좌우(inMargin 510 × 2, 칸 hasMargin="0") */
 const cellPicW = (cellW: number): number => Math.max(cellW - 1020, 100)
 
-/** GFM 셀 표시문자 — XML 방출과 같은 인라인 파서. 이미지는 별도 pic run이라 폭에서 제외. */
 /** HTML 칸 줄의 링크 [글](주소) — 파서가 칸 글에 넣는 꼴, htmlCellInnerToLines 가 <a href> 를 되돌린 꼴 */
-const HTML_CELL_LINK = /(?<!!)(\[[^[\]\n]*\]\((?:https?:|mailto:|tel:|#)[^)\s]*\))/gi
+const HTML_CELL_LINK = new RegExp(String.raw`(?<!!)\[([^\[\]\n]*)\]\((${HREF_SCHEME}[^)\s]*)\)`, "gi")
+const HTML_LINK_LABEL = new RegExp(String.raw`(<a href="[^"]*">)([^<]*)(?=<\/a>)|(?<!!)\[[^\[\]\n]*(?=\]\(${HREF_SCHEME})`, "gi")
 const escapeMarkdown = (s: string): string => s.replace(/[\\`*_{}[\]()#+\-.!|~<>$]/g, "\\$&")
 
 function protectLiteralLinkEntities(html: string): string {
   if (!html.includes("&amp;#")) return html
   const protect = (label: string) => label.replace(/&amp;(?=#(?:91|93|38);)/g, "&#38;")
-  return html.replace(/(<a href="[^"]*">)([^<]*)(?=<\/a>)|(?<!!)\[[^[\]\n]*(?=\]\((?:https?:|mailto:|tel:|#))/gi,
+  return html.replace(HTML_LINK_LABEL,
     (match, open, label) => open ? open + protect(label) : protect(match))
 }
 
 /** HTML 칸 줄 → 런. 칸 글은 마크다운이 아니라 링크는 하이퍼링크로, 첨자(markHtmlScripts 센티널)는 첨자 글자 모양으로, 나머지는 글 그대로 */
 function htmlCellRuns(text: string, charPr: number, literal = false): string {
-  const parts = literal ? [text] : text.split(HTML_CELL_LINK)
-  if (parts.length === 1 && stripScriptMarks(text) === text) return `<hp:run charPrIDRef="${charPr}"><hp:t>${escapeTextXml(text)}</hp:t></hp:run>`
-  const md = parts.map((p, i) => i % 2
-    ? p.replace(/^\[([^\]]*)\]\((.*)\)$/, (_, label: string, href: string) => {
-      const text = unescapeLinkLabel(label).replaceAll("&#38;", "&")
-      return `[${escapeMarkdown(text)}](${href.replaceAll("&", "&amp;")})`
-    })
-    : escapeMarkdown(p)).join("")
-  return generateRuns(scriptMarksToTags(md), charPr)
+  let md = "", last = 0
+  if (!literal) for (const match of text.matchAll(HTML_CELL_LINK)) {
+    const label = unescapeLinkLabel(match[1]).replaceAll("&#38;", "&")
+    const href = match[2].replaceAll("&", "&amp;")
+    md += escapeMarkdown(text.slice(last, match.index)) + `[${escapeMarkdown(label)}](${href})`
+    last = match.index + match[0].length
+  }
+  if (!last && stripScriptMarks(text) === text) return `<hp:run charPrIDRef="${charPr}"><hp:t>${escapeTextXml(text)}</hp:t></hp:run>`
+  return generateRuns(scriptMarksToTags(md + escapeMarkdown(text.slice(last))), charPr)
 }
 
 function markdownCellLines(text: string): string[] {

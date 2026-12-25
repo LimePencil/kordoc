@@ -8,7 +8,7 @@ import {
   PARA_NORMAL, PARA_CODE,
   escapeXml, escapeTextXml,
 } from "./gen-ids.js"
-import { sanitizeHref, BARE_URL, gfmUrlEnd, isGfmUrl, unescapeHtml } from "../utils.js"
+import { sanitizeHref, BARE_URL, gfmUrlEnd, isGfmUrl, unescapeHtml, unescapeLinkDestination } from "../utils.js"
 import { generateEquationXml, latexLikeToEqEdit } from "./equation-generate.js"
 import { splitGfmRow, splitHtmlCaption } from "../roundtrip/markdown-units.js"
 import { CELL_BR } from "../table/md-escape.js"
@@ -672,7 +672,7 @@ export function parseInlineMarkdown(text: string, opts?: { scripts?: boolean; ru
         else spans.push(...emphasisSpans(m[0])) // 정의 없는 마커 — 리터럴 보존
       } else {
         // 대상 안 이스케이프(\( \_ …)는 센티널로 가려져 있다: 글자로 되살린 뒤 주소로 (센티널째 살균하면 "A_0B1" 이 됐다)
-        const dest = m[3].replaceAll("&amp;", "&").replace(/\x00(\d+)\x00/g, (_, k: string) => literals[+k] ?? "")
+        const dest = unescapeLinkDestination(m[3]).replace(/\x00(\d+)\x00/g, (_, k: string) => literals[+k] ?? "")
         const href = sanitizeHref(dest) ?? undefined
         const sub = emphasisSpans(m[2] || m[3])
         if (href) for (const s of sub) s.href = href

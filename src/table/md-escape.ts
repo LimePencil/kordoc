@@ -1,7 +1,8 @@
 /** 마크다운 출력 글 이스케이프·정리(GFM 표지·블록 첫머리·PUA·도형 대체 글). builder.ts 에서 나눔 */
 
 import type { IRBlock } from "../types.js"
-import { ENTITY_AMPERSAND, maskProtected } from "./gfm-protect.js"
+import { ENTITY_AMPERSAND } from "../utils.js"
+import { maskProtected } from "./gfm-protect.js"
 import { mapPuaText } from "../shared/pua.js"
 
 const WORD_CHAR = /[\p{L}\p{N}]/u

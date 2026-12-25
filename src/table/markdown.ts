@@ -1,9 +1,8 @@
 /** IRBlock[] → Markdown 변환과 표 → GFM·HTML 표. builder.ts 에서 나눔 */
 
 import type { IRBlock, IRCell, IRSpan, IRTable } from "../types.js"
-import { BARE_URL, gfmUrlEnd, isGfmUrl, sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
+import { BARE_URL, gfmUrlEnd, isGfmUrl, sanitizeHref, escapeHtml, escapeLinkDestination, escapeLinkLabel } from "../utils.js"
 import { PLAIN_BOLD_BOUNDARY } from "../plain-markdown.js"
-import { escapeLinkDestination } from "./gfm-protect.js"
 import { softWrappedText } from "./soft-wraps.js"
 import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizePua, sanitizeText, sanitizeBlockText } from "./md-escape.js"
 

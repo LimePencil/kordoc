@@ -237,7 +237,8 @@ export function stripDtd(xml: string): string {
 }
 
 /** 하이퍼링크 URL 살균 — javascript: 등 XSS 위험 스킴 차단 */
-const SAFE_HREF_RE = /^(?:https?:|mailto:|tel:|#)/i
+export const HREF_SCHEME = "(?:https?:|mailto:|tel:|#)"
+const SAFE_HREF_RE = new RegExp("^" + HREF_SCHEME, "i")
 const HREF_ESCAPE: Record<string, string> = { "(": "%28", ")": "%29", "<": "%3C", ">": "%3E", "\"": "%22", "'": "%27", "`": "%60" }
 export function sanitizeHref(href: string): string | null {
   const trimmed = href.trim()
@@ -252,6 +253,16 @@ export function sanitizeHref(href: string): string | null {
 /** 스크립트·이벤트 속성이 든 SVG 인가. 그런 SVG 는 그림(image/svg+xml)으로 내보내지 않는다: 추출 파일을 브라우저로 열면 그 스크립트가 돈다 */
 export function isScriptedSvg(data: Uint8Array): boolean {
   return /<script|\son[a-z]+\s*=|javascript:|<foreignObject/i.test(Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8"))
+}
+
+export const ENTITY_AMPERSAND = /&(?=#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};|[A-Za-z][A-Za-z0-9]{1,31};)/g
+
+export function escapeLinkDestination(href: string): string {
+  return href.replace(ENTITY_AMPERSAND, "&amp;")
+}
+
+export function unescapeLinkDestination(href: string): string {
+  return href.replaceAll("&amp;", "&")
 }
 
 /** 마크다운 링크 라벨의 [·] → 문자 참조 &#91;·&#93;: 라벨 안 "]" 가 링크를 일찍 닫고("[a]b](주소)"), "[" 가 안쪽 링크처럼 읽혔다.

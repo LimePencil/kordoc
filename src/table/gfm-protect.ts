@@ -1,22 +1,9 @@
-/**
- * escapeGfm(table/builder) 이 이스케이프하지 않는 스팬 찾기: 그림 참조 `![…](…)`·안전 스킴 링크 주소 `](https:…)`·수식 `$$…$$`·`$…$`,
- * GFM 이 링크로 읽는 맨 http(s) 주소. 종전 정규식 하나
- *   /!\[[^\]<>\n]*\]\([^)\s<>"'\x60:]*\)|\]\((?:https?:|mailto:|tel:|#)[^)\s<>"'\x60]*\)|(?<!\\)\$\$(?:\\[\s\S]|[^\\$])*\$\$|(?<!\\)\$(?:\\[^\n]|[^\\$\n])*\$|(BARE_URL)/gi
- * 와 같은 자리·같은 고르기 차례를 한 번 훑기로 찾는다. 정규식은 여는 "![" 마다 같은 꼬리를 끝까지 다시 훑어 "![" 8만 번에 10초였다
- */
-
-import { BARE_URL, charStop, isGfmUrl } from "../utils.js"
+import { BARE_URL, HREF_SCHEME, charStop, escapeLinkDestination, isGfmUrl } from "../utils.js"
 import { breakMathMarkup } from "../math-span.js"
-
-export const ENTITY_AMPERSAND = /&(?=#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};|[A-Za-z][A-Za-z0-9]{1,31};)/g
-
-export function escapeLinkDestination(href: string): string {
-  return href.replace(ENTITY_AMPERSAND, "&amp;")
-}
 
 /** 보호 스팬을 열 수 있는 글자: 그림 참조 "![", 링크 주소 "](", 수식 "$", 맨 주소 http·www (대소문자 무시) */
 const PROTECT_OPEN = /[!\]$hw]/gi
-const LINK_SCHEME = /https?:|mailto:|tel:|#/iy
+const LINK_SCHEME = new RegExp(HREF_SCHEME, "iy")
 const BARE_URL_AT = new RegExp(BARE_URL, "iy")
 
 /** $$…$$ 의 끝. 못 닫으면 같은 자리 "$$" 가 빈 $…$ 다. 본문은 역슬래시 짝이거나 \·$ 아닌 글자 */
