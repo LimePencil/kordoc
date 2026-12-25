@@ -21,7 +21,11 @@ function pipeCellToHtml(cell: string): string {
     .split(KEEP_TAG)
     .map((part, i) => i % 2 ? part : part
       .split(/(?<!\\)<(https?:\/\/[^\s<>]*)>/i)
-      .map((seg, k) => escapeText(k % 2 ? seg.replace(/\\\|/g, "|") : seg.replace(/\\([\\`*_{}[\]()#+\-.!|~<>$=&])/g, "$1")))
+      .map((seg, k) => {
+        if (k % 2) return escapeText(seg.replace(/\\\|/g, "|"))
+        const text = seg.replace(/\]\((?:https?:|mailto:|tel:|#)[^()\s<>]*\)/gi, dest => dest.replaceAll("&amp;", "&"))
+        return escapeText(text.replace(/\\([\\`*_{}[\]()#+\-.!|~<>$=&])/g, "$1"))
+      })
       .join(""))
     .join("")
 }

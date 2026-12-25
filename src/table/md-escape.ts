@@ -1,7 +1,7 @@
 /** 마크다운 출력 글 이스케이프·정리(GFM 표지·블록 첫머리·PUA·도형 대체 글). builder.ts 에서 나눔 */
 
 import type { IRBlock } from "../types.js"
-import { maskProtected } from "./gfm-protect.js"
+import { ENTITY_AMPERSAND, maskProtected } from "./gfm-protect.js"
 import { mapPuaText } from "../shared/pua.js"
 
 const WORD_CHAR = /[\p{L}\p{N}]/u
@@ -116,7 +116,7 @@ export function escapeGfm(text: string, inCell = false, label = false): string {
     // 원문의 HTML 문자 참조 모양("&lt;"·"&copy;"·"&#65;")은 CommonMark 가 글자로 풀어 "<"·"©"·"A" 가 됐다 → \&
     // 링크 라벨 안의 &#91;·&#93;(utils escapeLinkLabel 이 칸·슬라이드 글에 넣는다)는 kordoc 표기라 그대로. 라벨 밖의 같은 꼴은
     // 원문 글자다: 종전엔 라벨 밖에서도 그대로 두어 원문 "&#91;" 가 렌더러에서 "[" 로 보이고 표기와 가를 수 없었다
-    .replace(/&(?=#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};|[A-Za-z][A-Za-z0-9]{1,31};)/g, (m: string, at: number, s: string) =>
+    .replace(ENTITY_AMPERSAND, (m: string, at: number, s: string) =>
       s[at + 2] === "9" && (s[at + 3] === "1" || s[at + 3] === "3") && s[at + 4] === ";" && inLabel(s, at) ? m : "\\&")
     .replace(/([~*`])/g, "\\$1")
     // _ 묶음은 양옆이 글자·숫자(단어 안)거나 양옆이 공백·줄 끝(빈칸 선 "성명: ______")이면 CommonMark 에서 강조를 열지도 닫지도

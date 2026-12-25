@@ -148,8 +148,8 @@ function protectLiteralLinkEntities(html: string): string {
 }
 
 /** HTML 칸 줄 → 런. 칸 글은 마크다운이 아니라 링크는 하이퍼링크로, 첨자(markHtmlScripts 센티널)는 첨자 글자 모양으로, 나머지는 글 그대로 */
-function htmlCellRuns(text: string, charPr: number): string {
-  const parts = text.split(HTML_CELL_LINK)
+function htmlCellRuns(text: string, charPr: number, literal = false): string {
+  const parts = literal ? [text] : text.split(HTML_CELL_LINK)
   if (parts.length === 1 && stripScriptMarks(text) === text) return `<hp:run charPrIDRef="${charPr}"><hp:t>${escapeTextXml(text)}</hp:t></hp:run>`
   const md = parts.map((p, i) => i % 2
     ? p.replace(/^\[([^\]]*)\]\((.*)\)$/, (_, label: string, href: string) => {
@@ -529,6 +529,7 @@ interface PlacedHtmlCell {
   colSpan: number
   rowSpan: number
   inner: string
+  literalText?: boolean
   isHeader: boolean
 }
 
@@ -558,7 +559,7 @@ function layoutHtmlRows(rows: HtmlRowInfo[]): { placed: PlacedHtmlCell[]; rowCnt
       // 위 행의 세로 병합이 차지한 열에 닿으면 그 앞까지만 병합한다(견본 모드 gridFromHtml 과 같다). 두 칸이 한 자리를 겹쳐 차지했다
       for (let dc = 1; dc < colSpan; dc++) if (occ[r]?.[c + dc]) { colSpan = dc; break }
       const rowSpan = Math.min(clampSpan(cell.rowSpan, MAX_ROWS), rows.length - r)
-      placed.push({ r, c, colSpan, rowSpan, inner: cell.inner, isHeader: rows[r].tag === "th" })
+      placed.push({ r, c, colSpan, rowSpan, inner: cell.inner, literalText: cell.literalText, isHeader: rows[r].tag === "th" })
       for (let dr = 0; dr < rowSpan; dr++) (occ[r + dr] ??= new Uint8Array(MAX_COLS)).fill(1, c, c + colSpan)
       c += colSpan
       colCnt = Math.max(colCnt, c)
@@ -699,7 +700,7 @@ export function generateHtmlTableXml(rawHtml: string, theme: ResolvedTheme, tota
       }
       return nestedXml
     })
-    const segRows = segTexts.map((t) => htmlCellInnerToLines(protectLiteralLinkEntities(t)).rows)
+    const segRows = segTexts.map((t) => htmlCellInnerToLines(cell.literalText ? t : protectLiteralLinkEntities(t)).rows)
     // 셀폭 기준 줄바꿈 수 — <br> 분리 각 줄이 폭을 넘으면 추가로 접힌다
     const usable = Math.max(spanW(cell) - CELL_PAD, 1000)
     let wrapLines = 0
@@ -733,7 +734,7 @@ export function generateHtmlTableXml(rawHtml: string, theme: ResolvedTheme, tota
         const urls = [...row.images]
         // 그림으로 넣지 못하는 참조("![별표](제3조 관련)"·한글이 못 읽는 형식·외부 주소 <img>)는 GFM 칸처럼 대체 글로 남긴다
         if (urls.length) text = row.parts.map((t, i) => (i && !images.take(urls[i - 1]) ? row.alts[i - 1] : "") + t).join("").trim()
-        text = text.replace(MD_IMAGE_REF_RE, (_, alt: string, dest: string) => {
+        if (!cell.literalText) text = text.replace(MD_IMAGE_REF_RE, (_, alt: string, dest: string) => {
           const url = imageRefUrl(dest)
           if (!images.take(url)) return alt
           urls.push(url)
@@ -742,7 +743,7 @@ export function generateHtmlTableXml(rawHtml: string, theme: ResolvedTheme, tota
         pics = urls.map((u) => { const part = images.take(u); return part ? images.inlinePicXml(part, cellPicW(spanW(cell))) : "" }).join("")
       }
       if (!text.trim() && !pics) return
-      paras.push(`<hp:p paraPrIDRef="${paraPrId}" styleIDRef="0">${text.trim() ? htmlCellRuns(text, charPrId) : ""}${pics && `<hp:run charPrIDRef="${charPrId}">${pics}</hp:run>`}</hp:p>`)
+      paras.push(`<hp:p paraPrIDRef="${paraPrId}" styleIDRef="0">${text.trim() ? htmlCellRuns(text, charPrId, cell.literalText) : ""}${pics && `<hp:run charPrIDRef="${charPrId}">${pics}</hp:run>`}</hp:p>`)
     }
     // 글·그림·중첩표를 원문 배치 순서대로 방출 (#49). 종전 텍스트 전량 선방출은 표가 앞선 원문에서 순서를 역전시켰고, 그림은
     // 칸의 모든 글과 표 뒤에 한 문단으로 모았다. segRows[i] = i번째 중첩표 앞 구간

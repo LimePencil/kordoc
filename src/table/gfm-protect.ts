@@ -8,6 +8,12 @@
 import { BARE_URL, charStop, isGfmUrl } from "../utils.js"
 import { breakMathMarkup } from "../math-span.js"
 
+export const ENTITY_AMPERSAND = /&(?=#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};|[A-Za-z][A-Za-z0-9]{1,31};)/g
+
+export function escapeLinkDestination(href: string): string {
+  return href.replace(ENTITY_AMPERSAND, "&amp;")
+}
+
 /** 보호 스팬을 열 수 있는 글자: 그림 참조 "![", 링크 주소 "](", 수식 "$", 맨 주소 http·www (대소문자 무시) */
 const PROTECT_OPEN = /[!\]$hw]/gi
 const LINK_SCHEME = /https?:|mailto:|tel:|#/iy
@@ -67,7 +73,8 @@ export function maskProtected(text: string, spans: string[], nul: string, label:
     }
     if (end < 0) continue
     PROTECT_OPEN.lastIndex = end
-    const span = text.slice(i, end)
+    let span = text.slice(i, end)
+    if (c === "]") span = escapeLinkDestination(span)
     if (url && !isGfmUrl(span, text, end)) continue
     out += text.slice(last, i) + nul + spans.length + nul
     spans.push(c === "$" ? breakMathMarkup(span) : url ? span.replace(/\\\$/g, "$") : span)

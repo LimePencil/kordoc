@@ -3,6 +3,7 @@
 import type { IRBlock, IRCell, IRSpan, IRTable } from "../types.js"
 import { BARE_URL, gfmUrlEnd, isGfmUrl, sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
 import { PLAIN_BOLD_BOUNDARY } from "../plain-markdown.js"
+import { escapeLinkDestination } from "./gfm-protect.js"
 import { softWrappedText } from "./soft-wraps.js"
 import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizePua, sanitizeText, sanitizeBlockText } from "./md-escape.js"
 
@@ -278,7 +279,7 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
         const href = block.href ? sanitizeHref(block.href) : null
         const spans = href ? block.spans.map(s => s.code ? s : { ...s, text: escapeLinkLabel(s.text ?? "") }) : block.spans
         let rendered = spansToMarkdown(spans, options, false, !!href)
-        if (href) rendered = `[${rendered}](${href})`
+        if (href) rendered = `[${rendered}](${escapeLinkDestination(href)})`
         if (block.footnoteText) rendered += noteTable || escapeGfm(` (주: ${block.footnoteText})`)
         lines.push(block.quote ? "> " + escapeBlockStart(rendered) : listHead(escapeBlockStart(rendered)), "")
         continue
@@ -490,10 +491,15 @@ function tableToHtml(table: IRTable, options?: MarkdownOptions): string {
         }
       }
 
-      const text = cellInnerHtml(cell, isLiteralCell(table, cell), options)
+      const literal = isLiteralCell(table, cell)
+      const text = cellInnerHtml(cell, literal, options)
       const attrs: string[] = []
       if (cell.colSpan > 1) attrs.push(`colspan="${cell.colSpan}"`)
       if (cell.rowSpan > 1) attrs.push(`rowspan="${cell.rowSpan}"`)
+      const needsLiteralText = literal && (options?.plain
+        ? /&#(?:42|93);/.test(text)
+        : cell.text.includes("](") && (!cell.href || !sanitizeHref(cell.href)))
+      if (needsLiteralText) attrs.push("data-kordoc-literal")
       const attrStr = attrs.length ? " " + attrs.join(" ") : ""
       rowHtml.push(`<${tag}${attrStr}>${text}</${tag}>`)
     }
