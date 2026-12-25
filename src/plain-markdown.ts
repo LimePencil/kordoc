@@ -5,7 +5,6 @@
  * 이미지 바이트를 저장하지 않는 호출에서 그림 자리 표시는 가리키는 파일이 없는 링크다.
  */
 
-import type { FileType } from "./types.js"
 import { plainScripts } from "./script-tags.js"
 import { BARE_URL, charStop, gfmUrlEnd, stopFinder } from "./utils.js"
 
@@ -73,9 +72,9 @@ function classifyUrlStars(s: string): Uint8Array | undefined {
   return protectedStars
 }
 
-function unbold(s: string, protectUrls: boolean): string {
+function unbold(s: string): string {
   if (!s.includes("**")) return s
-  const protectedStars = protectUrls ? classifyUrlStars(s) : undefined
+  const protectedStars = classifyUrlStars(s)
   const newline = charStop(s, /\n/)
   const pair = (i: number) => s[i] === "*" && s[i + 1] === "*" && s[i - 1] !== "\\"
   const next = stopFinder(s.length, i => s[i] === "\n" || (pair(i) && (!protectedStars?.[i] || protectedStars[i] === closeOnly)))
@@ -114,13 +113,11 @@ function outsideHtmlTables(s: string, f: (part: string) => string): string {
   return out.join("\n")
 }
 
-export function toPlainMarkdown(md: string, fileType: FileType = "unknown"): string {
-  // 서식 문서에서는 URL 후보 하나에 여러 굵은 글 구간이 들어갈 수 있다. 시트와 출처를 모르는 글에서만 URL 가림 별표를 보호한다.
-  const protectUrls = fileType === "cell" || fileType === "xls" || fileType === "xlsx" || fileType === "unknown"
+export function toPlainMarkdown(md: string, preserveCellBreaks = false): string {
   const unlinked = unlinkUrls(dropImgTags(dropImageRefs(plainScripts(md))))
-  const text = outsideHtmlTables(unlinked.replace(/(?<!\\)<\/?u>/g, ""), part => unbold(part, protectUrls))
+  const text = outsideHtmlTables(unlinked.replace(/(?<!\\)<\/?u>/g, ""), unbold)
   // 한셀의 줄바꿈과 공백은 저장된 값이다. $/m은 셀 안 U+2028·U+2029 앞의 공백까지 지운다.
-  const cleaned = fileType === "cell" ? text : text
+  const cleaned = preserveCellBreaks ? text : text
     // 묶음 머리에서만 시도한다(묶음 안 자리마다 끝까지 다시 세어 빈칸 10만 개에 19초였다)
     .replace(/(?<!<br>)(<br>)+(?=<\/t[dh]>)/g, "")
     .replace(/(?<![ \t])[ \t]+$/gm, "")

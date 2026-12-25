@@ -133,7 +133,7 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
   const literal = out.fileType === "cell"
   // plain: 그림 자리 표시·링크 URL·밑줄/굵게 표기를 걷은 글 위주 Markdown (블록 IR 은 그대로)
   if (out.success && opts?.plain) {
-    out = { ...out, markdown: toPlainMarkdown(out.markdown, out.fileType), ...(out.pages ? { pages: out.pages.map(p => ({ ...p, markdown: toPlainMarkdown(p.markdown, out.fileType) })) } : {}) }
+    out = { ...out, markdown: toPlainMarkdown(out.markdown, literal), ...(out.pages ? { pages: out.pages.map(p => ({ ...p, markdown: toPlainMarkdown(p.markdown, literal) })) } : {}) }
   }
   // joinSpacedLabels: 폭을 맞추려고 띄어 친 이름표("성 명"·"○ 사 업 비 :")를 붙인다 (블록 IR 은 그대로, 모든 형식이 같은 함수)
   if (out.success && opts?.joinSpacedLabels) {
@@ -215,7 +215,7 @@ async function dispatch(
         return { success: false, fileType: "unknown", error: "지원하지 않는 Office 문서 형식입니다(XLSB 등). DOCX·XLSX·PPTX 로 저장한 뒤 다시 시도하세요.", code: "UNSUPPORTED_FORMAT" }
       }
       // unknown은 손상 ZIP·비표준 섹션 경로의 HWPX 복구를 위해 기존 파서로 전달
-      return parseHwpx(buffer, opts)
+      return parseHwpxResult(buffer, opts)
     }
     case "hwp": {
       // OLE2 기반 포맷 세분화: HWP 5.x, 한셀 Cell8, XLS (Excel 97-2003), PPT (PowerPoint 97-2003). 그 밖 OLE2(Word 97-2003 등)는
@@ -226,7 +226,7 @@ async function dispatch(
       if (ole2Format === "cell") return parseCellResult(buffer, opts)
       const other = OTHER_OLE2[ole2Format]
       if (other) return { success: false, fileType: "unknown", error: other, code: ole2Format === "encrypted-ooxml" ? "ENCRYPTED" : "UNSUPPORTED_FORMAT" }
-      return parseHwp(buffer, opts)
+      return parseHwpResult(buffer, opts)
     }
     case "hwp3":
       return parseHwp3(buffer, opts)
@@ -294,7 +294,7 @@ async function withImageFormat(
 
 /** 블록에서 마크다운을 다시 만든다 — 그림 인라인은 `images` 를 넘길 때만 다시 건다 */
 function blocksMarkdown(blocks: IRBlock[], options: ParseOptions | undefined, images: ParseSuccess["images"], budget: PixelBudget): string {
-  const md = blocksToMarkdown(blocks, { tableFormat: options?.tableFormat })
+  const md = blocksToMarkdown(blocks, { tableFormat: options?.tableFormat, plain: options?.plain })
   if (!(options?.inlineImages && options.images !== false && images?.length)) return md
   try { return inlineImagesIntoMarkdown(md, images, { compress: true, budget }) } catch { return md /* 파서 경로와 같이 원본 참조로 둔다 */ }
 }
@@ -456,6 +456,10 @@ export async function parseHwp3(buffer: ArrayBuffer, options?: ParseOptions): Pr
 /** HWPX 파일을 Markdown으로 변환.
  *  파서 옵션만 적용(parse() 의 후처리 옵션은 보지 않음, docs/usage.md 형식별 함수) */
 export async function parseHwpx(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
+  return parseHwpxResult(buffer, options?.plain ? { ...options, plain: false } : options)
+}
+
+async function parseHwpxResult(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
   const optionError = rejectedOptions(options)
   if (optionError) return { success: false, fileType: "hwpx", error: optionError }
   try {
@@ -489,6 +493,10 @@ function withoutReflowNotice<T extends { warnings?: ParseWarning[] }>(doc: T, op
 /** HWP 5.x 바이너리 파일을 Markdown으로 변환.
  *  파서 옵션만 적용(parse() 의 후처리 옵션은 보지 않음, docs/usage.md 형식별 함수) */
 export async function parseHwp(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
+  return parseHwpResult(buffer, options?.plain ? { ...options, plain: false } : options)
+}
+
+async function parseHwpResult(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
   const optionError = rejectedOptions(options)
   if (optionError) return { success: false, fileType: "hwp", error: optionError }
   try {

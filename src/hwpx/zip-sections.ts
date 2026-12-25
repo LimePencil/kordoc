@@ -106,7 +106,7 @@ export function extractFromBrokenZip(buffer: ArrayBuffer, options?: ParseOptions
   const budgetWarning = tableBudgetWarning(shared.tableBudget)
   if (budgetWarning) warnings.push(budgetWarning)
   applyPageText(blocks, shared)
-  const markdown = blocksToMarkdown(blocks, { tableFormat: options?.tableFormat })
+  const markdown = blocksToMarkdown(blocks, { tableFormat: options?.tableFormat, plain: options?.plain })
   return { markdown, blocks, warnings: warnings.length > 0 ? warnings : undefined }
 }
 

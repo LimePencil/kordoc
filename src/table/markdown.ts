@@ -9,7 +9,7 @@ import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizeP
  * 왕복 채널 run-span → 강조 마커 재방출. 마커는 텍스트에 밀착해야 유효하므로
  * span 가장자리 공백은 마커 밖으로 옮긴다. 코드 span 내부는 이스케이프 없이 원문.
  */
-function spansToMarkdown(spans: IRSpan[], inCell = false, label = false): string {
+function spansToMarkdown(spans: IRSpan[], options?: MarkdownOptions, inCell = false, label = false): string {
   let out = ""
   for (const s of spans) {
     if (s.placeholder) continue // 미기입 누름틀 안내문 — 인쇄되지 않는 글 (IR 글에는 남는다)
@@ -18,7 +18,8 @@ function spansToMarkdown(spans: IRSpan[], inCell = false, label = false): string
     // (hwp3-sample10-hwpx: U+F080F·U+F0827 116자)
     const text = sanitizePua(s.text ?? "")
     if (!text) continue
-    let marker = s.code ? "`" : s.bold && s.italic ? "***" : s.bold ? "**" : s.italic ? "*" : ""
+    const bold = s.bold && !options?.plain
+    let marker = s.code ? "`" : bold && s.italic ? "***" : bold ? "**" : s.italic ? "*" : ""
     if (s.strike && !s.code) marker = `~~${marker}` // 닫힘은 아래 close 에서 역순 조합 (~~**…**~~)
     const uWrap = !!s.underline && !s.code // 밑줄은 태그 쌍이라 역순 조합 불가 — 별도 최외곽 래핑
     if (!marker && !uWrap) {
@@ -91,7 +92,7 @@ export interface MarkdownOptions {
   /** 표 출력 형식 (`ParseOptions.tableFormat`). "gfm": 모든 표를 HTML 없이 GFM 파이프 표로 — 셀 안 표는 부모 뒤 독립 표로 꺼내고
    *  부모·자식 관계를 HTML 주석 표지로 남긴다. 기본(미지정)은 병합·중첩 표를 HTML 로 */
   tableFormat?: "gfm"
-  /** 셀 하이퍼링크의 주소를 출력하지 않고 표시 글만 남긴다. */
+  /** 굵게 표지와 셀 하이퍼링크 주소를 생략한다. URL 안 가림 별표와 굵게 표지는 직렬화 뒤 구분할 수 없다. */
   plain?: boolean
   htmlTables?: boolean
   htmlCellLinks?: boolean
@@ -266,7 +267,8 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
       if (block.spans?.length) {
         // 링크 라벨이 될 글의 [·] 는 문자 참조로 (escapeLinkLabel): 코드 span 안 괄호는 링크를 닫지 못해 그대로
         const href = block.href ? sanitizeHref(block.href) : null
-        let rendered = href ? spansToMarkdown(block.spans.map(s => s.code ? s : { ...s, text: escapeLinkLabel(s.text ?? "") }), false, true) : spansToMarkdown(block.spans)
+        const spans = href ? block.spans.map(s => s.code ? s : { ...s, text: escapeLinkLabel(s.text ?? "") }) : block.spans
+        let rendered = spansToMarkdown(spans, options, false, !!href)
         if (href) rendered = `[${rendered}](${href})`
         if (block.footnoteText) rendered += noteTable || escapeGfm(` (주: ${block.footnoteText})`)
         lines.push(block.quote ? "> " + escapeBlockStart(rendered) : listHead(escapeBlockStart(rendered)), "")
@@ -531,14 +533,14 @@ function altLine(alt: string, inCell = false): string {
   return `*그림: ${escapeGfm(alt, inCell)}*`
 }
 
-function cellBlockToMarkdown(b: IRBlock, inCell: boolean): string {
+function cellBlockToMarkdown(b: IRBlock, inCell: boolean, options?: MarkdownOptions): string {
   if (b.type === "image" && b.text) return `![image](${b.text})` + (b.alt ? "<br>" + altLine(b.alt, inCell) : "") + (b.qr ?? []).map(v => {
     const url = qrUrl(v)
     return "<br>" + (url ? `<${url}>` : escapeGfm(v, inCell).replace(/\r?\n/g, "<br>"))
   }).join("")
   const marker = escapeGfm(listMarkerPrefix(b), inCell)
   return marker + (b.spans?.length
-    ? spansToMarkdown(b.spans, inCell) + escapeGfm(noteSuffix(b), inCell)
+    ? spansToMarkdown(b.spans, options, inCell) + escapeGfm(noteSuffix(b), inCell)
     : escapeGfm(visibleBlockText(b) + noteSuffix(b), inCell))
 }
 
@@ -596,7 +598,7 @@ export function cellToMarkdown(cell: IRCell, separator: string, options?: Markdo
     return `[${label.replace(/\n/g, "<br>")}](${target})`
   }
   return blocks
-    .map(b => cellBlockToMarkdown(b, inCell))
+    .map(b => cellBlockToMarkdown(b, inCell, options))
     .filter(Boolean)
     .join(separator)
 }
@@ -639,7 +641,7 @@ function gfmCellText(cell: IRCell, parent: IRTable, nested: { table: IRTable; md
       nested.push({ table: b.table!, md })
       part = `<!-- <table parent_id="${parent.markdownId}" child_id="${b.table!.markdownId}" /> -->`
     } else {
-      part = cellBlockToMarkdown(b, true)
+      part = cellBlockToMarkdown(b, true, options)
       if (!part) continue
       text += text ? "<br>" + part : part
     }
