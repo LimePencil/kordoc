@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { cellFixture } from "./fixtures/cell.js"
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
 
@@ -19,8 +20,8 @@ function run(file: string, ...args: string[]) {
 
 test("Cell8 변환에서 -o로 지정한 다른 .cell 장부를 덮어쓰지 않는다", () => {
   const dir = mkdtempSync(join(tmpdir(), "kordoc-cell-output-"))
-  const input = fileURLToPath(new URL("./fixtures/cell/ledger-native.cell", import.meta.url))
-  const ledger = new URL("./fixtures/cell/partial-native.cell", import.meta.url)
+  const input = cellFixture("ledger")
+  const ledger = cellFixture("partial")
   try {
     for (const ext of [".cell", ".CELL"]) {
       const output = join(dir, "other" + ext)
@@ -119,7 +120,7 @@ async function checkWatchedSelection(pages: string, format: "markdown" | "chunks
   try {
     await wait(() => existsSync(output))
     await delay(100)
-    copyFileSync(new URL("./fixtures/cell/ledger-native.cell", import.meta.url), join(input, "ledger.cell"))
+    copyFileSync(cellFixture("ledger"), join(input, "ledger.cell"))
     if (pages === "") {
       copyFileSync(new URL("./fixtures/xls/budget.xls", import.meta.url), join(input, "budget.xls"))
       await wait(() => logs.includes("완료: budget.xls"))

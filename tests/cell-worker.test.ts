@@ -5,11 +5,12 @@ import { Worker } from "node:worker_threads"
 import { readCell8 } from "../src/cell/runtime.js"
 import { parseCell } from "../src/parse.js"
 import { toArrayBuffer } from "../src/utils.js"
+import { cellFixture } from "./fixtures/cell.js"
 
 test("parseCell rejects unsupported input before and after reading a Cell8 workbook", async () => {
   const invalid = new ArrayBuffer(2)
   const cold = await parseCell(invalid)
-  const input = toArrayBuffer(await readFile(new URL("./fixtures/cell/ledger-native.cell", import.meta.url)))
+  const input = toArrayBuffer(await readFile(cellFixture("ledger")))
   assert.equal((await parseCell(input)).success, true)
   const warm = await parseCell(invalid)
   for (const result of [cold, warm]) {
@@ -20,7 +21,7 @@ test("parseCell rejects unsupported input before and after reading a Cell8 workb
 })
 
 test("Cell8 releases all failed jobs before the caller retries a full batch", async t => {
-  const input = toArrayBuffer(await readFile(new URL("./fixtures/cell/ledger-native.cell", import.meta.url)))
+  const input = toArrayBuffer(await readFile(cellFixture("ledger")))
   const batch = () => Array.from({ length: 8 }, () => readCell8(input, { sheetIndices: [1] }))
 
   // Simulate a missing WASI asset without touching package files or other test processes.

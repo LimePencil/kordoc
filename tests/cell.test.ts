@@ -3,7 +3,6 @@ import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
@@ -15,8 +14,7 @@ import { MAX_SHEETS, workerReply } from "../src/cell/projection.js"
 import { registerParseTools } from "../src/mcp/tools-parse.js"
 import { toArrayBuffer } from "../src/utils.js"
 import { DOMParser } from "../src/xml/dom.js"
-
-const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/cell/${name}-native.cell`, import.meta.url))
+import { cellFixture as fixture, withLedgerLabel } from "./fixtures/cell.js"
 
 test("Cell8 keeps saved values, hidden content, sparse coordinates, merge, comment and hyperlink", async () => {
   const input = await readFile(fixture("ledger"))
@@ -317,9 +315,6 @@ test("Cell8 whitespace-only tables retain their requested chunk cells", async ()
 
 test("Cell8 preserves independently saved hyperlinks on bracketed labels", async () => {
   const source = await readFile(fixture("ledger"))
-  const original = Buffer.from("Example link", "utf16le")
-  const offset = source.indexOf(original)
-  assert.ok(offset >= 0)
   const href = "https://example.invalid/untack"
   const renderer = new MarkdownIt({ html: true })
   const modes: ParseOptions[] = [{ tableFormat: "gfm" }, { htmlCellLinks: true }, { htmlTables: true, htmlCellLinks: true }]
@@ -328,9 +323,7 @@ test("Cell8 preserves independently saved hyperlinks on bracketed labels", async
     "[2026] Path\\", "R&D &amp; Co", "A\\|B for you", "[Budget] $20", "[x] **AbC**!",
   ]
   for (const label of labels) {
-    const input = Buffer.from(source)
-    assert.equal(original.length, Buffer.byteLength(label, "utf16le"))
-    input.write(label, offset, "utf16le")
+    const input = withLedgerLabel(source, label)
     const shown = renderer.utils.escapeHtml(label)
     for (const options of modes) {
       const result = await parse(input, { ...options, pages: "2" })
@@ -355,17 +348,16 @@ test("Cell8 preserves independently saved hyperlinks on bracketed labels", async
 })
 
 test("Cell8 sparse sheet paragraphs retain literal hyperlink labels", async t => {
-  const input = await readFile(fixture("ledger"))
+  const source = await readFile(fixture("ledger"))
   // Ledger의 F3 LABELSST를 1000열로 옮겨 빈 열을 보존하면 표 대신 문단으로 읽는다.
-  const header = input.indexOf(Buffer.from("fd000c00020000000500", "hex"))
-  const offset = input.indexOf(Buffer.from("Example link", "utf16le"))
-  assert.ok(header >= 0 && offset >= 0)
-  input.writeUInt16LE(999, header + 8)
+  const header = source.indexOf(Buffer.from("fd000c00020000000500", "hex"))
+  assert.ok(header >= 0)
+  source.writeUInt16LE(999, header + 8)
   const renderer = new MarkdownIt({ html: true })
   const href = "https://example.invalid/untack"
   for (const label of ["[별표 1] Terms", "[2026] Path\\"]) {
     await t.test(label, async () => {
-      input.write(label, offset, "utf16le")
+      const input = withLedgerLabel(source, label)
       for (const plain of [false, true]) {
         const result = await parse(input, { keepTrailingEmptyCols: true, pages: "2", plain })
         if (!result.success) assert.fail(result.error)
@@ -769,11 +761,8 @@ test("Cell8 uses a single hyperlink's display only when its cell has no value", 
 })
 
 test("Cell8 keeps a link-only column and its memo beyond the last saved value", async () => {
-  const payload = await ledgerLinkPayload()
   const label = " <u>$2</u>  "
-  const start = payload.indexOf(Buffer.from("Example link", "utf16le"))
-  assert.ok(start >= 0)
-  payload.write(label, start, "utf16le")
+  const payload = withLedgerLabel(await ledgerLinkPayload(), label)
   const input = syntheticCell8([savedLabel(0, 0, "제목"), cellRecord(0x01b8, payload), ...savedComment(13, 1)])
   const result = await parse(input, { keepTrailingEmptyCols: true, memos: true })
   if (!result.success) assert.fail(result.error)
