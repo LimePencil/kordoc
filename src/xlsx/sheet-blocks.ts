@@ -10,16 +10,10 @@
  * 칸 수로는 예산의 3%·29%).
  */
 
-import type { CellContext, IRBlock, ParseWarning } from "../types.js"
+import type { CellContext, IRBlock, ParseWarning, SheetMerge } from "../types.js"
 import { buildTable, claimTableCells, MAX_TABLE_CELLS, newTableCellBudget, SPARSE_GRID_RATIO, type TableCellBudget } from "../table/builder.js"
 
-/** 병합 범위 (0부터, 양끝 포함) */
-export interface SheetMerge {
-  r1: number
-  c1: number
-  r2: number
-  c2: number
-}
+export type { SheetMerge } from "../types.js"
 
 interface SheetFormatting {
   preserveWhitespace: true
@@ -62,6 +56,8 @@ export interface SheetTextBudget {
   left: number
   /** 예산을 넘어 뺀 도형 글 수(sheetShapeTexts) */
   shapeCut?: number
+  /** 문서의 BIFF8 시트 표에 보존한 원본 병합 범위의 누계. */
+  sourceMergeCount?: number
   /** 통합 문서 표 격자 칸 예산(HWP·HWPX 와 같은 claimTableCells). 처음 쓰는 시트가 만든다 */
   cells?: TableCellBudget
   rowOverflow?: "truncate" | "paragraphs"

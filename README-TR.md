@@ -10,7 +10,7 @@
 
 > *Kore'nin belge cehennemi eşsizdir. Orada yedi yıl hayatta kalan bir kamu görevlisi tarafından geliştirildi.*
 
-kordoc, yapay zekanın Kore kamu belgelerini okuyup yazmasını sağlar. HWP 3.x/5.x, HWPX, HWPML, PDF, XLS/XLSX, HanCell (CELL), DOCX, PPT/PPTX ve görselleri (PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX) Markdown ve yapılandırılmış veriye dönüştürür; Markdown'dan HWPX veya HWP resmi belgeleri üretir. Kütüphane, CLI, HTTP API veya MCP sunucusu olarak kullanılabilir.
+kordoc, yapay zekanın Kore kamu belgelerini okuyup yazmasını sağlar. HWP 3.x/5.x, HWPX, HWPML, PDF, XLS/XLSX, HanCell (CELL), Nexcel (NXL), DOCX, PPT/PPTX ve görselleri (PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX) Markdown ve yapılandırılmış veriye dönüştürür; Markdown'dan HWPX veya HWP resmi belgeleri üretir. Kütüphane, CLI, HTTP API veya MCP sunucusu olarak kullanılabilir.
 
 [한국어](README.md) · [English](README-EN.md) · [Kullanım kılavuzu](docs/usage-en.md) · [Kıyaslamalar](docs/benchmarks-en.md) · [Değişiklik günlüğü](CHANGELOG.md)
 
@@ -62,6 +62,7 @@ npx kordoc document.hwpx -o document.md
 npx kordoc *.pdf --jobs 4 -d ./output
 npx kordoc document.pdf --format json --pages 1-3
 npx kordoc ledger.cell --pages 2 --memos   # İkinci sayfayı hücre açıklamalarıyla oku
+npx kordoc ledger.nxl --pages 2   # Nexcel (BIFF8) dosyasının ikinci sayfasını oku
 npx kordoc scan.pdf --ocr-mode on -o scan.md
 npx kordoc generate report.md --preset report -o report.hwpx
 npx kordoc to-hwpx document.hwp -o document.hwpx

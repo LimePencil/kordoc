@@ -232,7 +232,7 @@ export { detectFormat, detectOle2Format, detectZipFormat, isHwpxFile, isOldHwpFi
 export type {
   ParseResult, ParseSuccess, ParseFailure, FileType,
   PageMarkdown, PageQuality, DocumentQualitySummary,
-  IRBlock, IRBlockType, IRTable, IRCell, CellContext, RowPageRange,
+  IRBlock, IRBlockType, IRTable, IRCell, CellContext, RowPageRange, SheetMerge,
   BoundingBox, InlineStyle, ImageData, ExtractedImage,
   DocumentMetadata, ParseOptions, ErrorCode, MemoNote, InvisibleText,
   ParseWarning, WarningCode, OutlineItem,

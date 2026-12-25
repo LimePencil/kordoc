@@ -172,6 +172,14 @@ export interface TableClassificationSummary {
   reasons: TableClassificationReason[]
 }
 
+/** 시트의 병합 범위 (0부터, 양끝 포함) */
+export interface SheetMerge {
+  r1: number
+  c1: number
+  r2: number
+  c2: number
+}
+
 export interface IRTable {
   rows: number
   cols: number
@@ -193,6 +201,8 @@ export interface IRTable {
   sourceRows?: number[]
   /** XLSX·XLS·Cell8 시트 표에서만: 표 열 j 가 원본 시트의 몇 번째 열인가(0부터, 길이 = cols). `sourceRows` 참고 */
   sourceCols?: number[]
+  /** BIFF8(XLS·NXL) 시트 표의 원본 병합 범위. 빈 행·열이 표에서 빠져도 원본 시트 좌표를 쓴다. */
+  sourceMerges?: SheetMerge[]
   /**
    * `ParseOptions.rowPages` 를 켰을 때만: 표 행 i(`cells[i]`)가 놓인 원본 쪽 범위 (#373, 길이 = rows). 문서 `blocks` 의 표 블록에 달고,
    * 칸 안 중첩 표에는 달지 않는다. 블록 `pageNumber` 는 그대로 표가 시작하는 쪽이다. PDF 와 조판 쪽(`metadata.pageMode: "layout"`)으로 읽은 HWP·HWPX

@@ -10,7 +10,7 @@
 
 > *Korea's document hell is second to none. Built by a civil servant who survived seven years in it.*
 
-kordoc lets AI read and write Korean government documents. It converts HWP 3.x/5.x, HWPX, HWPML, PDF, XLS/XLSX, HanCell (CELL), DOCX, PPT/PPTX and images (PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX) to Markdown and structured data, and writes HWPX or HWP government documents from Markdown. Use it as a library, CLI, HTTP API, or MCP server.
+kordoc lets AI read and write Korean government documents. It converts HWP 3.x/5.x, HWPX, HWPML, PDF, XLS/XLSX, HanCell (CELL), Nexcel (NXL), DOCX, PPT/PPTX and images (PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX) to Markdown and structured data, and writes HWPX or HWP government documents from Markdown. Use it as a library, CLI, HTTP API, or MCP server.
 
 [한국어](README.md) · [Türkçe](README-TR.md) · [Usage guide](docs/usage-en.md) · [Benchmarks](docs/benchmarks-en.md) · [Changelog](CHANGELOG.md)
 
@@ -95,6 +95,7 @@ npx kordoc document.hwpx -o document.md
 npx kordoc *.pdf --jobs 4 -d ./output
 npx kordoc document.pdf --format json --pages 1-3
 npx kordoc ledger.cell --pages 2 --memos   # Read the second sheet and its cell comments
+npx kordoc ledger.nxl --pages 2   # Read the second sheet of a Nexcel (BIFF8) workbook
 npx kordoc scan.pdf --ocr-mode on -o scan.md
 npx kordoc generate report.md --preset report -o report.hwpx
 npx kordoc to-hwpx document.hwp -o document.hwpx

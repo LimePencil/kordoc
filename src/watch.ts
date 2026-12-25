@@ -14,7 +14,7 @@ import { stringifyWithBase64 } from "./shared/bytes-json.js"
 import { linkSavedImages, saveImageFiles, writeResult } from "./shared/write-result.js"
 import type { WatchOptions, ParseOptions } from "./types.js"
 
-export const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".hml", ".pdf", ".xls", ".xlsx", ".docx", ".pptx", ".ppt", ".cell", ".odt"])
+export const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".hml", ".pdf", ".xls", ".nxl", ".xlsx", ".docx", ".pptx", ".ppt", ".cell", ".odt"])
 const DEBOUNCE_MS = 1000
 /** 파일 쓰기 완료 판정: 연속 2회 동일 크기 확인 간격 */
 const STABLE_CHECK_MS = 300

@@ -10,3 +10,7 @@ These project-authored fixtures come from [Untack v0.1.8](https://github.com/Lim
 [Untack's Cell8 chart tests](https://github.com/LimePencil/untack/blob/v0.1.8/crates/untack-core/src/legacy/chart_content.rs)
 in a one-sheet Cell8 workbook. Its saved chart has three categories, with
 values `4.5` and `8.5` on the outer categories and no value for the middle one.
+
+[`mixed-nexcel.nxl`](https://github.com/LimePencil/untack/blob/v0.1.10/fixtures/hancell/README.md#nexcel-workbook)
+is an MIT-licensed Untack v0.1.10 fixture saved in Nexcel format. Its four BIFF8 sheets
+use the 1904 date system, contain cached formula results and merge D2:E3 across an empty column.
