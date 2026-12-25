@@ -175,3 +175,30 @@ describe("원문 글자 <br>", () => {
     }
   })
 })
+
+describe("시트 마크다운의 문자 참조를 HWPX에 한 번만 푼다", () => {
+  it("칸과 문단에 저장한 글은 링크·그림·줄바꿈으로 다시 읽지 않는다", async () => {
+    const md = "| &#91;2025&#93; 12월 | 비고 |\n|---|---|\n| A&#124;B | R&D &#38;amp; Co |\n\n" +
+      "&#91;거래&#93;(&#104;ttps://example.org) &#60;img> &#60;br> &#38;#91; \\&#91; `&#91;`"
+    const xml = await sectionOf(md)
+    assert.deepEqual(shown(xml), ["[2025] 12월", "비고", "A|B", "R&D &amp; Co",
+      "[거래](https://example.org) <img> <br> &#91; &#91; &#91;"])
+    assert.doesNotMatch(xml, /type="HYPERLINK"|<hp:pic\b/)
+  })
+
+  it("링크의 표시 글과 쿼리 구분자는 복원하고 중첩 참조는 보존한다", async () => {
+    const xml = await sectionOf("[거래&#124;내역 &#38;#91;](https://example.org/list?group=A&amp;year=2025&amp;v=&amp;amp;)")
+    assert.match(xml, /name="Path">https:\/\/example\.org\/list\?group=A&amp;year=2025&amp;v=&amp;amp;<\//)
+    assert.deepEqual(shown(xml), ["거래|내역 &#91;"])
+  })
+
+  it("이미 읽은 HTML 칸 주소와 꺾쇠 자동 링크의 &amp; 는 주소 일부다", async () => {
+    for (const md of [
+      "<https://example.org/?v=&amp;#X>",
+      '<table><tr><td><a href="https://example.org/?v=&amp;amp;#X">가 &amp;#91;</a></td></tr></table>',
+    ]) {
+      const xml = await sectionOf(md)
+      assert.ok(xml.includes('name="Path">https://example.org/?v=&amp;amp;#X</'), md)
+    }
+  })
+})

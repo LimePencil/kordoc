@@ -14,3 +14,19 @@ describe("toPlainMarkdown", () => {
     assert.equal(toPlainMarkdown("**중요** <u>밑줄</u> \\*\\*별표\\*\\*"), "중요 밑줄 \\*\\*별표\\*\\*")
   })
 })
+
+it("keeps masking stars inside bare spreadsheet URLs and strips surrounding bold", async () => {
+  const { parse, renderHtml } = await import("../src/index.js")
+  const { inlineCell, makeXlsx } = await import("./review46-ooxml.js")
+  const { makeXls, label } = await import("./review51-xls.js")
+  const url = "https://example.org/q?items[]=123456******7890&year=2026"
+  const rows = `<row r="1">${inlineCell("A1", url.replace("&", "&amp;"))}</row>`
+  const xlsx = await makeXlsx([{ name: "S", rows }])
+  const xls = makeXls([{ name: "S", records: [label(0, 0, url)] }])
+  for (const bytes of [xls, xlsx]) {
+    const result = await parse(bytes, { plain: true, tableFormat: "gfm" })
+    if (!result.success) assert.fail(result.error)
+    assert.ok(renderHtml(result.markdown).includes(`>${url.replace("&", "&amp;")}</a>`), result.markdown)
+  }
+  assert.equal(toPlainMarkdown(`**참조 ${url}** **끝**`), `참조 ${url} 끝`)
+})

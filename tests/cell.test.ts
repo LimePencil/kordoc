@@ -784,11 +784,12 @@ test("Cell8 keeps a link-only column and its memo beyond the last saved value", 
   assert.deepEqual(result.memos?.[0].sourceCell, { sheetNumber: 1, address: "B14" })
 })
 
+const mergeB14E14 = cellRecord(0x00e5, Buffer.from("01000d0000000d00000001000400", "hex"))
+
 test("Cell8 merged cells prefer saved text over a link display and retain the head link", async () => {
   const link = cellRecord(0x01b8, await ledgerLinkPayload())
-  const merge = cellRecord(0x00e5, Buffer.from("01000d0000000d00000001000400", "hex")) // B14:E14
   for (const saved of [[savedLabel(13, 2, "SAVED_TOTAL")], []]) {
-    const result = await parse(syntheticCell8([...saved, link, merge]))
+    const result = await parse(syntheticCell8([...saved, link, mergeB14E14]))
     if (!result.success) assert.fail(result.error)
     const table = result.blocks.find(b => b.table)?.table
     const shown = saved.length ? "SAVED_TOTAL" : "Example link"
@@ -798,6 +799,62 @@ test("Cell8 merged cells prefer saved text over a link display and retain the he
     assert.ok(result.markdown.includes(`[${shown}](https://example.invalid/untack)`), result.markdown)
   }
 })
+
+test("Cell8 external links preserve a separate location in IR and rendered links", async () => {
+  for (const location of ["section3", "#Budget!B14"]) {
+    const payload = await ledgerLinkPayload()
+    payload.writeUInt32LE(payload.readUInt32LE(32) | 8, 32)
+    const length = Buffer.alloc(4)
+    length.writeUInt32LE(location.length + 1)
+    const link = cellRecord(0x01b8, Buffer.concat([payload, length, Buffer.from(location + "\0", "utf16le")]))
+    const result = await parse(syntheticCell8([savedLabel(13, 1, "제목"), link]))
+    if (!result.success) assert.fail(result.error)
+    const href = "https://example.invalid/untack#" + location.replace(/^#/, "")
+    assert.equal(result.blocks.find(b => b.table)?.table?.cells[0][0].href, href)
+    assert.ok(result.markdown.includes(`[제목](${href})`), result.markdown)
+  }
+})
+
+test("Cell8 keeps the saved column when the merge head has no display", async () => {
+  for (const comments of [[], savedComment(13, 1)]) {
+    const result = await parse(syntheticCell8([savedLabel(13, 2, "합계"), mergeB14E14, ...comments]), { memos: true })
+    if (!result.success) assert.fail(result.error)
+    assert.deepEqual(result.blocks.find(b => b.table)?.table?.sourceCols, [2])
+    if (comments.length) assert.equal(result.memos?.[0].anchor, "합계")
+  }
+})
+
+for (const display of [true, false]) {
+  test(`Cell8 merges a head link (display=${display}) with the saved value and memo locations`, async () => {
+    const payload = await ledgerLinkPayload()
+    const link = display ? payload : Buffer.concat([payload.subarray(0, 36), payload.subarray(66)])
+    if (!display) link.writeUInt32LE(1, 32)
+    const value = "분기 합계"
+    const input = syntheticCell8([
+      savedLabel(13, 2, value), cellRecord(0x01b8, link), mergeB14E14, savedLabel(100, 16383, "끝"),
+      ...savedComment(13, 1), ...savedComment(13, 2, 2), ...savedComment(13, 4, 3),
+    ], ["Jan", "Feb"])
+    for (const keepTrailingEmptyCols of [false, true]) {
+      const result = await parse(input, { pages: "2", memos: true, keepTrailingEmptyCols })
+      if (!result.success) assert.fail(result.error)
+      const blockIndex = result.blocks.findIndex(b => keepTrailingEmptyCols ? b.text === value : b.table)
+      const block = result.blocks[blockIndex]
+      const shown = keepTrailingEmptyCols ? block : block.table!.cells[0][0]
+      assert.equal(shown.text, value)
+      assert.equal(shown.href, "https://example.invalid/untack")
+      if (keepTrailingEmptyCols) assert.deepEqual(block.sourceCell, { row: 13, col: 2 })
+      assert.doesNotMatch(result.markdown, /Example link/)
+      assert.ok(result.markdown.includes("[분기 합계](https://example.invalid/untack)"), result.markdown)
+      assert.deepEqual(result.memos?.map(m => m.sourceCell?.address).sort(), ["B14", "C14", "E14"])
+      for (const memo of result.memos!) {
+        assert.equal(memo.sourceCell?.sheetNumber, 2)
+        assert.equal(memo.anchor, value)
+        assert.equal(memo.paragraph, value)
+        assert.equal(memo.blockIndex, blockIndex)
+      }
+    }
+  })
+}
 
 test("Cell8 range hyperlinks cover populated cells even with a blank upper-left cell", async () => {
   // B14 링크의 대상은 그대로 두고 적용 범위만 A1:B3으로 바꾼다.
@@ -931,4 +988,41 @@ test("Cell8 memo Markdown keeps literal text in the anchor and the comment", asy
     assert.ok(renderer.utils.unescapeAll(html).includes("「" + value + "」 — 검토 " + value), html)
     assert.equal(result.memos?.[0].text, "검토 " + value)
   }
+})
+
+test("Cell8 keeps bare query keys, values and padding separate in rendered links", async () => {
+  const urls = ["filter[지역]=seoul", "q=[세금]", "$select=name", "items[]=123456******7890", "q=tax", "조건[지역]=[서울]"]
+    .map(query => "https://example.org/list?" + query + "&year=2025")
+  const input = syntheticCell8(urls.flatMap((url, i) => [savedLabel(i, 0, i === 4 ? url + " " : url), savedLabel(i, 1, String(i))]))
+  const modes: ParseOptions[] = [{}, { tableFormat: "gfm" }, { htmlTables: true, htmlCellLinks: true }]
+  const { escapeHtml } = new MarkdownIt().utils
+  for (const mode of modes) for (const plain of [false, true]) {
+    const result = await parse(input, { ...mode, plain })
+    if (!result.success) assert.fail(result.error)
+    for (const md of [result.markdown, result.pages?.[0].markdown ?? ""]) {
+      const html = renderHtml(md)
+      const links = [...html.matchAll(/<a href="([^"]+)">(.*?)<\/a>/g)]
+      if (plain && mode.htmlTables) {
+        assert.equal(links.length, 0)
+        for (const url of urls) assert.ok(html.replaceAll("&#42;", "*").includes(escapeHtml(url)), md)
+        continue
+      }
+      assert.deepEqual(links.map(m => m[2]), urls.map(escapeHtml))
+      assert.deepEqual(links.map(m => decodeURI(m[1].replaceAll("&amp;", "&"))), urls)
+    }
+  }
+})
+
+test("Cell8 leaves line padding outside URLs and preserves an explicit target on a URL label", async () => {
+  const url = "https://example.org/list?q=tax"
+  const input = syntheticCell8([
+    savedLabel(13, 0, url + " \n=[값](https://example.com)"),
+    savedLabel(13, 1, url + " "), cellRecord(0x01b8, await ledgerLinkPayload()),
+  ])
+  const result = await parse(input, { tableFormat: "gfm" })
+  if (!result.success) assert.fail(result.error)
+  const html = renderHtml(result.markdown)
+  assert.deepEqual([...html.matchAll(/<a href="([^"]+)">/g)].map(m => m[1]), [url, "https://example.invalid/untack"])
+  assert.ok(html.includes(`${url}</a> <br>=[값](https://example.com)`), result.markdown)
+  assert.ok(html.includes(`>${url} </a>`), result.markdown)
 })
