@@ -216,13 +216,13 @@ describe("시트 마크다운의 문자 참조를 HWPX에 한 번만 푼다", ()
     const literal = "[거래처](#안내시트1) [주문](https://shop.example/1) &#93;( 010-****-****"
     for (const options of [{}, { htmlCellLinks: true }, { plain: true }]) {
       const md = blocksToMarkdown([{ type: "table", table: {
-        rows: 1, cols: 3, hasHeader: false, literalText: true,
+        rows: 1, cols: 4, hasHeader: false, literalText: true,
         cells: [[{ text: literal, colSpan: 2, rowSpan: 1 }, { text: "", colSpan: 0, rowSpan: 0 },
-          { text: "실제 링크", href, colSpan: 1, rowSpan: 1 }]],
+          { text: "010-****-1234 &#42;", colSpan: 1, rowSpan: 1 }, { text: "실제 링크", href, colSpan: 1, rowSpan: 1 }]],
       } }], options)
       const xml = await sectionOf(md)
       assert.deepEqual(paths(xml), options.plain ? [] : [href], md)
-      assert.deepEqual(shown(xml), [literal, "실제 링크"], md)
+      assert.deepEqual(shown(xml), [literal, "010-****-1234 &#42;", "실제 링크"], md)
     }
   })
 
