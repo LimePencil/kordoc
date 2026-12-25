@@ -37,7 +37,7 @@ export async function readCell8(buffer: ArrayBuffer, options: ReadOptions): Prom
     throw new KordocError("한셀 파싱 작업이 처리 한도를 초과했습니다. 완료 후 다시 시도하세요")
   }
   // A Worker transfer detaches its buffer. Copy the caller's buffer before the transfer.
-  const bytes = new Uint8Array(buffer.slice(0))
+  const bytes = new Uint8Array(buffer).slice()
   jobs++
   admittedBytes += size
   return new Promise((resolve, reject) => {
