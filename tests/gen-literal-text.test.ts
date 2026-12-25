@@ -178,6 +178,8 @@ describe("원문 글자 <br>", () => {
 })
 
 describe("시트 마크다운의 문자 참조를 HWPX에 한 번만 푼다", () => {
+  const paths = (xml: string) => [...xml.matchAll(/name="Path">([^<]*)</g)].map(m => m[1])
+
   it("칸과 문단에 저장한 글은 링크·그림·줄바꿈으로 다시 읽지 않는다", async () => {
     const md = "| &#91;2025&#93; 12월 | 비고 |\n|---|---|\n| A&#124;B | R&D &#38;amp; Co |\n\n" +
       "&#91;거래&#93;(&#104;ttps://example.org) &#60;img> &#60;br> &#38;#91; \\&#91; `&#91;`"
@@ -203,11 +205,34 @@ describe("시트 마크다운의 문자 참조를 HWPX에 한 번만 푼다", ()
         } }], { htmlCellLinks })
         assert.match(md, /colspan="2"/)
         const xml = await sectionOf(md)
-        assert.deepEqual([...xml.matchAll(/name="Path">([^<]*)</g)].map(m => m[1]), [href], md)
+        assert.deepEqual(paths(xml), [href], md)
         assert.deepEqual(shown(xml), [text], md)
       }
     })
   }
+
+  it("병합 표에서 링크처럼 생긴 일반 글은 링크로 바꾸지 않는다", async () => {
+    const href = "https://example.invalid/untack"
+    const literal = "[거래처](#안내시트1) [주문](https://shop.example/1) &#93;("
+    for (const htmlCellLinks of [false, true]) {
+      const md = blocksToMarkdown([{ type: "table", table: {
+        rows: 1, cols: 3, hasHeader: false, literalText: true,
+        cells: [[{ text: literal, colSpan: 2, rowSpan: 1 }, { text: "", colSpan: 0, rowSpan: 0 },
+          { text: "실제 링크", href, colSpan: 1, rowSpan: 1 }]],
+      } }], { htmlCellLinks })
+      const xml = await sectionOf(md)
+      assert.deepEqual(paths(xml), [href], md)
+      assert.deepEqual(shown(xml), [literal, "실제 링크"], md)
+    }
+  })
+
+  it("HWPX 왕복 시 링크 주소의 &amp; 원문과 쿼리 구분자를 구별한다", async () => {
+    const url = "https://gov.kr/?a=1&v=&amp;#X"
+    const parsed = await parse(await markdownToHwpx(`<${url}>`))
+    const xml = await sectionOf(parsed.markdown)
+    assert.deepEqual(paths(xml), ["https://gov.kr/?a=1&amp;v=&amp;amp;#X"])
+    assert.deepEqual(shown(xml), [url])
+  })
 
   it("이미 읽은 HTML 칸 주소와 꺾쇠 자동 링크의 &amp; 는 주소 일부다", async () => {
     for (const md of [
