@@ -858,12 +858,12 @@ for (const display of [true, false]) {
 }
 
 test("Cell8 sparse merge memos follow each saved paragraph and use the merge value for blank cells", async () => {
-  const merge = cellRecord(0x00e5, Buffer.from("01000d0000001000000001000100", "hex")) // B14:B17
+  const mergeB14B17 = cellRecord(0x00e5, Buffer.from("01000d0000001000000001000100", "hex"))
   const head = "1분기 합계", detail = "3월분 $5 <u>"
   const link = cellRecord(0x01b8, await ledgerLinkPayload())
   for (const links of [[], [link]]) {
     const input = syntheticCell8([
-      savedLabel(13, 1, head), savedLabel(15, 1, detail), savedLabel(100, 16383, "끝"), ...links, merge,
+      savedLabel(13, 1, head), savedLabel(15, 1, detail), savedLabel(100, 16383, "끝"), ...links, mergeB14B17,
       ...savedComment(13, 1), ...savedComment(15, 1, 2), ...savedComment(16, 1, 3),
     ])
     for (const keepTrailingEmptyCols of [false, true]) {
@@ -1019,6 +1019,8 @@ test("Cell8 memo Markdown keeps literal text in the anchor and the comment", asy
 test("Cell8 keeps bare query keys, values and padding separate in rendered links", async () => {
   const urls = ["filter[지역]=seoul", "q=[세금]", "$select=name", "items[]=123456******7890", "q=tax", "조건[지역]=[서울]"]
     .map(query => "https://example.org/list?" + query + "&year=2025")
+  urls.push("https://example.org/files/2025[final].pdf?download=1", "https://example.org/search?q=tax&amp;year=2025",
+    "https://example.org/search?year=2025&item[]=A|B&sort=asc", "https://example.org/doc?year=2025\\$select")
   const input = syntheticCell8(urls.flatMap((url, i) => [savedLabel(i, 0, i === 4 ? url + " " : url), savedLabel(i, 1, String(i))]))
   const modes: ParseOptions[] = [{}, { tableFormat: "gfm" }, { htmlTables: true, htmlCellLinks: true }]
   const { escapeHtml } = new MarkdownIt().utils
