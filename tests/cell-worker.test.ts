@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 import { Worker } from "node:worker_threads"
 import { readCell8 } from "../src/cell/runtime.js"
-import { parseCell } from "../src/parse.js"
+import { parse, parseCell } from "../src/parse.js"
 import { toArrayBuffer } from "../src/utils.js"
 import { cellFixture } from "./fixtures/cell.js"
 
@@ -18,6 +18,17 @@ test("parseCell rejects unsupported input before and after reading a Cell8 workb
     assert.equal(result.fileType, "cell")
     assert.equal(result.code, "UNSUPPORTED_FORMAT")
   }
+})
+
+test("parse reads a Cell8 workbook from an offset shared Buffer without changing it", async () => {
+  const ledger = await readFile(cellFixture("ledger"))
+  const input = Buffer.from(new SharedArrayBuffer(ledger.length + 2), 1, ledger.length)
+  input.set(ledger)
+
+  const result = await parse(input)
+  assert.equal(result.success, true)
+  assert.deepEqual(result, await parse(ledger))
+  assert.deepEqual(input, ledger)
 })
 
 test("Cell8 releases all failed jobs before the caller retries a full batch", async t => {
