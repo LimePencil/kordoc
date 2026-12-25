@@ -61,15 +61,18 @@ const URL_IN_TEXT = new RegExp(BARE_URL, "gi")
 /** /(?<!\\)\*\*(?=\S)([^\n]*?\S)(?<!\\)\*\*\/g → "$1": 여는 ** 뒤 같은 줄에서 가장 가까운, 빈칸·역슬래시 아닌 글자 뒤 ** 까지 */
 function unbold(s: string): string {
   if (!s.includes("**")) return s
-  // URL 안의 가림 별표는 여는 표지도 닫는 표지도 아니다. 주소 뒤의 **는 강조를 닫을 수 있다.
+  // URL 후보의 별표는 강조를 열지 않는다. GFM이 주소에서 뺀 꼬리의 마지막 **만 앞선 강조를 닫을 수 있다.
+  const literal = 1, closeOnly = 2
   let protectedStars: Uint8Array | undefined
   for (const m of s.matchAll(URL_IN_TEXT)) {
-    if (!m[0].includes("**")) continue
+    const last = m[0].lastIndexOf("**")
+    if (last < 0) continue
     protectedStars ??= new Uint8Array(s.length)
-    protectedStars.fill(1, m.index, m.index + gfmUrlEnd(m[0]))
+    protectedStars.fill(literal, m.index, m.index + m[0].length)
+    if (last >= gfmUrlEnd(m[0])) protectedStars[m.index + last] = closeOnly
   }
   const newline = charStop(s, /\n/)
-  const closer = stopFinder(s.length, e => !protectedStars?.[e] && s[e] === "*" && s[e + 1] === "*" && e > 0 && s[e - 1] !== "\\" && /\S/.test(s[e - 1]))
+  const closer = stopFinder(s.length, e => protectedStars?.[e] !== literal && s[e] === "*" && s[e + 1] === "*" && e > 0 && s[e - 1] !== "\\" && /\S/.test(s[e - 1]))
   return replaceEach(s, /(?<!\\)\*\*(?=\S)/g, i => {
     if (protectedStars?.[i]) return -1
     const e = closer(i + 3)

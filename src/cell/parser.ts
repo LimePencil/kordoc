@@ -44,7 +44,7 @@ function lowerBound(sorted: number[], value: number): number {
 }
 
 type Position = { row: number; col: number }
-type MemoTarget = Position & { paragraph: string; blockIndex?: number; merge?: SheetMerge }
+type MemoTarget = Position & { paragraph: string; blockIndex?: number; merge?: SheetMerge; sparseParagraph?: string }
 const key = (row: number, col: number) => row + "," + col
 
 function sparseRange<T>(rows: Map<number, T[]>, budget: { visits: number }) {
@@ -164,7 +164,13 @@ function sheetValues(sheet: Cell8Sheet, merges: SheetMerge[], budget: { visits: 
     if (href) setLink(row, col, href)
     if (notes.length) {
       const target = { row, col, merge, paragraph: display.trim() }
-      for (const id of notes) targets.set(id, target)
+      for (const id of notes) {
+        const note = targets.get(id)!
+        const own = rows.get(note.row)?.[note.col]
+        targets.set(id, own && (note.row !== row || note.col !== col)
+          ? { ...target, sparseParagraph: own.trim() }
+          : target)
+      }
       targets.set(key(source.row, source.col), target)
     }
   }
@@ -193,7 +199,9 @@ function cellMemos(
   } else blocks.forEach((block, index) => {
     if (!block.sourceCell) return
     const target = targets.get(key(block.sourceCell.row, block.sourceCell.col))
-    if (target) target.blockIndex = firstBlock + index
+    if (!target) return
+    target.blockIndex = firstBlock + index
+    target.paragraph = target.sparseParagraph ?? target.paragraph
   })
   const memos: MemoNote[] = []
   for (const comment of sheet.comments) {
@@ -202,7 +210,7 @@ function cellMemos(
     const text = author && note.startsWith(author + ":") ? note.slice(author.length + 1).trim() : note
     if (!text) continue
     const { paragraph, blockIndex } = targets.get(key(...a1ToZeroBasedCell(comment.address)))!
-    const clipped = claimMemo({ text, anchor: paragraph || comment.address, paragraph, offset: 0 }, budget)
+    const clipped = claimMemo({ text, author, anchor: paragraph || comment.address, paragraph, offset: 0 }, budget)
     if (clipped) memos.push({
       text, ...clipped,
       sourceCell: { sheetNumber: sheet.order + 1, address: comment.address },

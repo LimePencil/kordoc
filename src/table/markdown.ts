@@ -1,7 +1,7 @@
 /** IRBlock[] → Markdown 변환과 표 → GFM·HTML 표. builder.ts 에서 나눔 */
 
 import type { IRBlock, IRCell, IRSpan, IRTable } from "../types.js"
-import { BARE_URL, BRACKET_QUERY, gfmUrlEnd, isGfmUrl, sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
+import { BARE_URL, gfmUrlEnd, isGfmUrl, sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
 import { softWrappedText } from "./soft-wraps.js"
 import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizePua, sanitizeText, sanitizeBlockText } from "./md-escape.js"
 
@@ -544,13 +544,21 @@ function cellBlockToMarkdown(b: IRBlock, inCell: boolean): string {
 
 // 자동 링크는 문자 참조의 #부터 URL 조각으로 읽는다. 쿼리 구분자 &와 item[sort]= 같은 키의 괄호는 그대로 둔다.
 const LITERAL_URL = new RegExp(BARE_URL, "gi")
-const LITERAL_ESCAPE = new RegExp(String.raw`(${BRACKET_QUERY})|&(?=#?[a-z0-9]+;)|<(?=img\b)|\\(?!\$|<\/?(?:u|sup|sub)>)|[\[\]|]`, "gi")
+const LITERAL_ESCAPE = /&(?=#?[a-z0-9]+;)|<(?=img\b)|\\(?!\$|<\/?(?:u|sup|sub)>)|[\[\]|]/gi
 
 /** 시트명과 저장된 표시 글의 링크·그림·문자 참조 모양도 글자 그대로 보인다. */
 export function literalLabel(text: string, inCell: boolean, linked = false): string {
   const entity = (ch: string) => "&#" + ch.charCodeAt(0) + ";"
-  const entityEncodedLabel = text.replace(/\r\n?/g, "\n")
-    .replace(LITERAL_ESCAPE, (token, key) => key ?? entity(token))
+  const normalized = text.replace(/\r\n?/g, "\n")
+  const encode = (s: string) => s.replace(LITERAL_ESCAPE, entity)
+  let encoded = "", last = 0
+  if (!linked) for (const match of normalized.matchAll(LITERAL_URL)) {
+    const url = match[0], end = match.index + url.length
+    if (!isGfmUrl(url, normalized, end)) continue
+    encoded += encode(normalized.slice(last, match.index)) + (inCell ? url.replace(/\|/g, "\\|") : url)
+    last = end
+  }
+  const entityEncodedLabel = (encoded + encode(normalized.slice(last)))
     .replace(/(&#93;\(\s*<?)([a-z0-9/])/gi, (_, prefix, first) => prefix + entity(first))
   const label = escapeGfm(entityEncodedLabel, inCell).replaceAll("\\&", "&")
   // 줄 끝 공백의 &#32;가 주소에 붙어 #부터 조각 식별자가 되지 않게 자동 링크 경계를 표시한다.
