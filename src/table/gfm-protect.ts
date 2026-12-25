@@ -69,7 +69,7 @@ export function maskProtected(text: string, spans: string[], nul: string): strin
     const span = text.slice(i, end)
     if (url && !isGfmUrl(span, text, end)) continue
     out += text.slice(last, i) + nul + spans.length + nul
-    spans.push(c === "$" ? breakMathMarkup(span) : span)
+    spans.push(c === "$" ? breakMathMarkup(span) : url ? span.replace(/\\\$/g, "$") : span)
     last = end
   }
   return out + text.slice(last)

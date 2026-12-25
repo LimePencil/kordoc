@@ -24,7 +24,7 @@ export interface SheetMerge {
 interface SheetFormatting {
   preserveWhitespace: true
   links: ReadonlyMap<number, ReadonlyMap<number, string>>
-  linkLabels: ReadonlyMap<number, readonly string[]>
+  origins: ReadonlyMap<string, { row: number; col: number }>
 }
 
 /** XLSX 열 끝(XFD) — 시트 칸은 표 열 상한(MAX_COLS 200)이 아니라 칸 예산(sheetRowCap)으로 막는다. 종전엔 200열 밖 칸을 경고 없이
@@ -176,7 +176,7 @@ export function sheetToBlocks(
         const href = links?.get(+key)
         blocks.push({
           type: "paragraph", text: row[+key], pageNumber: sheetIndex + 1,
-          ...(formatting ? { preserveWhitespace: true, sourceCell: { row: r, col: +key } } : {}),
+          ...(formatting ? { preserveWhitespace: true, sourceCell: formatting.origins.get(r + "," + key) ?? { row: r, col: +key } } : {}),
           ...(href ? { href } : {}),
         })
       }
@@ -203,22 +203,15 @@ export function sheetToBlocks(
     while (j2 < j1 && !covered[i0 * width + j2]) j2++
     let i2 = i0 + 1
     grow: for (; i2 < i1; i2++) for (let j = j0; j < j2; j++) if (covered[i2 * width + j]) break grow
-    // 병합 안 첫 저장값을 우선하고 값이 없을 때만 링크 표시 글을 쓴다. 머리 칸의 링크는 유지한다.
     let text = ""
-    const headHref = formatting?.links.get(m.r1)?.get(m.c1)
-    let href = headHref
+    let href: string | undefined
     findText: for (let i = i0; i < i2; i++) {
-      const row = keepRows[i]
-      const cells = rows.get(row)!
-      const labels = formatting?.linkLabels.get(row)
+      const cells = rows.get(keepRows[i])!
       for (let j = j0; j < j2; j++) {
-        const col = keepCols[j]
-        if (!cells[col]) continue
-        const fallback = labels?.[col] !== undefined
-        if (fallback && text) continue
-        text = cells[col]
-        href = headHref ?? formatting?.links.get(row)?.get(col)
-        if (!fallback) break findText
+        if (!cells[keepCols[j]]) continue
+        text = cells[keepCols[j]]
+        href = formatting?.links.get(keepRows[i])?.get(keepCols[j])
+        break findText
       }
     }
     mergeMap.set(i0 * width + j0, { colSpan: j2 - j0, rowSpan: i2 - i0, text, ...(href ? { href } : {}) })
@@ -236,7 +229,7 @@ export function sheetToBlocks(
       const merge = covered[key] ? mergeMap.get(key) : undefined
       if (covered[key] && !merge) continue // 병합 머리가 아닌 덮인 칸
       const column = keepCols[ci]
-      const href = links?.get(column)
+      const href = cells?.[column] ? links?.get(column) : undefined
       row.push(merge ?? { text: cells?.[column] ?? "", colSpan: 1, rowSpan: 1, ...(href ? { href } : {}) })
     }
     cellRows.push(row)

@@ -6,7 +6,7 @@
  */
 
 import { plainScripts } from "./script-tags.js"
-import { charStop, stopFinder } from "./utils.js"
+import { BARE_URL, charStop, gfmUrlEnd, stopFinder } from "./utils.js"
 
 /**
  * 정규식 replace(전역)와 같은 결과를 한 번 훑기로: open 이 찾은 여는 자리마다 end(i) 가 일치 끝(없으면 -1)을 주면 to 로 바꾸고
@@ -56,11 +56,22 @@ function unlinkUrls(s: string): string {
   }, i => s.slice(i + 1, text(i + 1)).replace(/(?<!\\)&(?:amp;)?#9([13]);/g, (_, d: string) => (d === "1" ? "[" : "]")))
 }
 
+const URL_IN_TEXT = new RegExp(BARE_URL, "gi")
+
 /** /(?<!\\)\*\*(?=\S)([^\n]*?\S)(?<!\\)\*\*\/g → "$1": 여는 ** 뒤 같은 줄에서 가장 가까운, 빈칸·역슬래시 아닌 글자 뒤 ** 까지 */
 function unbold(s: string): string {
+  if (!s.includes("**")) return s
+  // URL 안의 가림 별표는 여는 표지도 닫는 표지도 아니다. 주소 뒤의 **는 강조를 닫을 수 있다.
+  let protectedStars: Uint8Array | undefined
+  for (const m of s.matchAll(URL_IN_TEXT)) {
+    if (!m[0].includes("**")) continue
+    protectedStars ??= new Uint8Array(s.length)
+    protectedStars.fill(1, m.index, m.index + gfmUrlEnd(m[0]))
+  }
   const newline = charStop(s, /\n/)
-  const closer = stopFinder(s.length, e => s[e] === "*" && s[e + 1] === "*" && e > 0 && s[e - 1] !== "\\" && /\S/.test(s[e - 1]))
+  const closer = stopFinder(s.length, e => !protectedStars?.[e] && s[e] === "*" && s[e + 1] === "*" && e > 0 && s[e - 1] !== "\\" && /\S/.test(s[e - 1]))
   return replaceEach(s, /(?<!\\)\*\*(?=\S)/g, i => {
+    if (protectedStars?.[i]) return -1
     const e = closer(i + 3)
     return e < newline(i + 2) ? e + 2 : -1
   }, (i, e) => s.slice(i + 2, e - 2))

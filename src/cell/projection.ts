@@ -30,7 +30,7 @@ const sheet = z.object({
   observed_bounds: range.nullable(),
   cells: z.array(cell),
   merges: z.array(range),
-  hyperlinks: z.array(z.object({ range, target: text, display: text })),
+  hyperlinks: z.array(z.object({ range, target: text, location: text, display: text })),
   comments: z.array(z.object({ address, text: z.string(), author: text })),
   drawing_text: z.array(z.object({ paragraphs: z.array(z.string()) })),
   charts: z.array(z.object({

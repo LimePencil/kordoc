@@ -1,7 +1,7 @@
 /** IRBlock[] → Markdown 변환과 표 → GFM·HTML 표. builder.ts 에서 나눔 */
 
 import type { IRBlock, IRCell, IRSpan, IRTable } from "../types.js"
-import { BRACKET_QUERY_KEY, sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
+import { BARE_URL, BRACKET_QUERY, gfmUrlEnd, isGfmUrl, sanitizeHref, escapeHtml, escapeLinkLabel } from "../utils.js"
 import { softWrappedText } from "./soft-wraps.js"
 import { escapeItemHead, gfmCellMarkdown, escapeGfm, escapeBlockStart, sanitizePua, sanitizeText, sanitizeBlockText } from "./md-escape.js"
 
@@ -543,15 +543,25 @@ function cellBlockToMarkdown(b: IRBlock, inCell: boolean): string {
 }
 
 // 자동 링크는 문자 참조의 #부터 URL 조각으로 읽는다. 쿼리 구분자 &와 item[sort]= 같은 키의 괄호는 그대로 둔다.
-const LITERAL_ESCAPE = new RegExp(String.raw`(${BRACKET_QUERY_KEY})|&(?=#?[a-z0-9]+;)|<(?=img\b)|\\(?!\$|<\/?(?:u|sup|sub)>)|[\[\]|]`, "gi")
+const LITERAL_URL = new RegExp(BARE_URL, "gi")
+const LITERAL_ESCAPE = new RegExp(String.raw`(${BRACKET_QUERY})|&(?=#?[a-z0-9]+;)|<(?=img\b)|\\(?!\$|<\/?(?:u|sup|sub)>)|[\[\]|]`, "gi")
 
 /** 시트명과 저장된 표시 글의 링크·그림·문자 참조 모양도 글자 그대로 보인다. */
-export function literalLabel(text: string, inCell: boolean): string {
+export function literalLabel(text: string, inCell: boolean, linked = false): string {
   const entity = (ch: string) => "&#" + ch.charCodeAt(0) + ";"
   const entityEncodedLabel = text.replace(/\r\n?/g, "\n")
     .replace(LITERAL_ESCAPE, (token, key) => key ?? entity(token))
     .replace(/(&#93;\(\s*<?)([a-z0-9/])/gi, (_, prefix, first) => prefix + entity(first))
-  return escapeGfm(entityEncodedLabel, inCell).replaceAll("\\&", "&").replace(/^[^\S\n]|[^\S\n]$/gm, entity)
+  const label = escapeGfm(entityEncodedLabel, inCell).replaceAll("\\&", "&")
+  // 줄 끝 공백의 &#32;가 주소에 붙어 #부터 조각 식별자가 되지 않게 자동 링크 경계를 표시한다.
+  const padded = linked || !/[^\S\n]$/m.test(label) ? label : label.replace(LITERAL_URL, (url, at) => {
+    const end = at + url.length
+    if (!/^https?:/i.test(url) || !/[^\S\n]/.test(label[end]) || (end + 1 < label.length && label[end + 1] !== "\n")) return url
+    if (!isGfmUrl(url, label, end)) return url
+    const n = gfmUrlEnd(url)
+    return `<${url.slice(0, n)}>${url.slice(n)}`
+  })
+  return padded.replace(/^[^\S\n]|[^\S\n]$/gm, entity)
 }
 
 function isLiteralCell(table: IRTable, cell: IRCell): boolean {
@@ -566,7 +576,7 @@ export function cellToMarkdown(cell: IRCell, separator: string, options?: Markdo
     const text = visibleCellText(cell, inCell)
     const href = cell.href && sanitizeHref(cell.href)
     if (!href && !preserveLiteralText) return escapeGfm(text, inCell)
-    const label = literalLabel(text, inCell)
+    const label = literalLabel(text, inCell, !!href && !options?.plain)
     if (!href || options?.plain) {
       if (inCell) return label
       // 한 열 시트와 희소 시트는 문단으로 풀린다. 행 경계에서 붙는 밑줄도 제목으로 오인하지 않게 한다.

@@ -67,6 +67,12 @@ export async function applySheetLinks(
 /** 칸 링크 하나: 칸(0 기준 행·열)과 거르기 전 주소, 그 주소 문서 안 위치(XLSX location·XLS HLink location) */
 export interface SheetLink { row: number; col: number; target: string; location?: string }
 
+/** 외부 문서 안 위치는 # 뒤에 붙인다. 주소에 이미 조각이 있으면 그대로 둔다. */
+export function sheetLinkHref(target: string, location?: string | null) {
+  const loc = location?.replace(/^#/, "")
+  return sanitizeHref(loc && !target.includes("#") ? `${target}#${loc}` : target)
+}
+
 /**
  * 칸 링크를 rows(행 → 열별 글)에 "[글](주소)" 로 입힌다. XLSX·XLS 가 같이 쓴다. 주소는 sanitizeHref 로 거르고(허용 스킴이 아니면 평문),
  * 글 없는 칸은 건너뛰며, 같은 칸에 링크가 둘이면 첫 것만. 입힌 칸 수
@@ -76,9 +82,7 @@ export function linkSheetCells(rows: Map<number, string[]>, links: SheetLink[]):
   // 이미 링크를 입힌 칸(같은 칸에 hyperlink 가 둘이면 첫 것만). 종전엔 "[" 로 시작하는 칸 글을 입힌 칸으로 보고 링크를 버렸다
   const linked = new Set<string>()
   for (const l of links) {
-    // 위치는 주소 뒤 #위치 로. 주소에 이미 # 조각이 있으면 그 조각을 둔다
-    const loc = l.location?.replace(/^#/, "")
-    const href = sanitizeHref(loc && !l.target.includes("#") ? `${l.target}#${loc}` : l.target)
+    const href = sheetLinkHref(l.target, l.location)
     if (!href) continue
     const row = rows.get(l.row), text = row?.[l.col]
     if (!row || !text || linked.has(`${l.row},${l.col}`)) continue

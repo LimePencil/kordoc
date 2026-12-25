@@ -265,15 +265,16 @@ export function unescapeLinkLabel(label: string): string {
   return label.replace(/&#91;/g, "[").replace(/&#93;/g, "]")
 }
 
-/** 쿼리 키의 대괄호는 URL의 일부다. ?나 &에서만 시작해 [a][a]… 뒤에 =가 없어도 한 번만 훑는다. */
-export const BRACKET_QUERY_KEY = String.raw`[?&][\w.%~-]+(?:\[[\w.%~-]*\])+=`
+const QUERY_WORD = String.raw`(?:(?!\s)[\w.%~+\-\u0080-\uffff])`
+const QUERY_BRACKETS = String.raw`(?:\[${QUERY_WORD}*\](?!\())+`
+export const BRACKET_QUERY = String.raw`(?:[?&]${QUERY_WORD}+${QUERY_BRACKETS}(?==)|=${QUERY_WORD}*${QUERY_BRACKETS})`
 
 /**
  * 본문 URL 후보 — GFM 확장 자동 링크(cmark-gfm)와 같은 시작 조건: http(s):// 는 앞이 영문자가 아닐 때("xhttps:" 는 링크가 아니다),
  * www. 는 줄 맨 앞이나 공백·"(" 뒤일 때. escapeGfm 은 링크가 될 URL 을 이스케이프하지 않고(자동 링크 안의 \ 는 글자로 읽혀 주소에 섞인다),
  * md-runs 는 강조로 읽지 않는다
  */
-export const BARE_URL = String.raw`(?:(?<![A-Za-z])https?:\/\/|(?<![^\s(])www\.)(?:${BRACKET_QUERY_KEY}|[^\s<>\\[\]\x00])+`
+export const BARE_URL = String.raw`(?:(?<![A-Za-z])https?:\/\/|(?<![^\s(])www\.)(?:${BRACKET_QUERY}|\\\$|[^\s<>\\[\]\x00])+`
 
 /**
  * isGfmUrl 의 줄 문맥: 같은 글에서 앞→뒤로 부르는 호출(정규식 replace·matchAll)이 앞서 읽은 자리를 이어 쓴다. 호출마다 줄 머리까지

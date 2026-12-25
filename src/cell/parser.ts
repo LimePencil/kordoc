@@ -4,8 +4,9 @@ import { escapeLiteralTags } from "../script-tags.js"
 import { budgetedChartBlocks } from "../shared/chart-budget.js"
 import { blocksToMarkdown, escapeLiteralDollar, literalLabel, MAX_COLS, MAX_ROWS, MAX_TABLE_CELLS, newTableCellBudget, type TableCellBudget } from "../table/builder.js"
 import type { DocumentMetadata, InternalParseResult, IRBlock, MemoNote, ParseOptions, ParseWarning } from "../types.js"
-import { KordocError, sanitizeHref } from "../utils.js"
-import { a1ToZeroBasedCell, MAX_SHEET_TEXT, sheetToBlocks } from "../xlsx/sheet-blocks.js"
+import { KordocError } from "../utils.js"
+import { sheetLinkHref } from "../xlsx/sheet-links.js"
+import { a1ToZeroBasedCell, MAX_SHEET_TEXT, sheetToBlocks, type SheetMerge } from "../xlsx/sheet-blocks.js"
 import { MAX_SHEETS, type Cell8Sheet, type Cell8Workbook } from "./projection.js"
 import { readCell8 } from "./runtime.js"
 
@@ -42,32 +43,14 @@ function lowerBound(sorted: number[], value: number): number {
   return lo
 }
 
-function cellLinks(sheet: Cell8Sheet, rows: Map<number, string[]>, budget: { visits: number; text: number }) {
-  const links = new Map<number, Map<number, string>>()
+type Position = { row: number; col: number }
+type MemoTarget = Position & { paragraph: string; blockIndex?: number; merge?: SheetMerge }
+const key = (row: number, col: number) => row + "," + col
+
+function sparseRange<T>(rows: Map<number, T[]>, budget: { visits: number }) {
   const columns = new Map<number, number[]>()
   let rowNumbers: number[] | undefined
-  function add(row: number, column: number, href: string) {
-    if (!rows.get(row)?.[column]) return
-    let perRow = links.get(row)
-    if (!perRow) links.set(row, perRow = new Map())
-    if (perRow.has(column)) return
-    // 한 주소가 여러 칸에 반복되어도 통합 문서 전체의 출력 크기를 제한한다.
-    budget.text -= href.length
-    if (budget.text < 0) throw oversizedResult()
-    perRow.set(column, href)
-  }
-
-  for (const link of sheet.hyperlinks) {
-    const href = link.target ? sanitizeHref(link.target) : null
-    if (!href) continue
-    const [from, to] = link.range.split(":")
-    const [r1, c1] = a1ToZeroBasedCell(from)
-    if (!to) {
-      add(r1, c1, href)
-      continue
-    }
-    // 범위 안의 실제 값만 찾는다. 빈 행·열을 펼치지 않고 겹친 범위의 반복 방문도 제한한다.
-    const [r2, c2] = a1ToZeroBasedCell(to)
+  return function visit({ r1, c1, r2, c2 }: SheetMerge, apply: (row: number, col: number) => void) {
     rowNumbers ??= [...rows.keys()].sort((a, b) => a - b)
     for (let i = lowerBound(rowNumbers, r1); i < rowNumbers.length && rowNumbers[i] <= r2; i++) {
       if (--budget.visits < 0) throw oversizedResult()
@@ -79,38 +62,135 @@ function cellLinks(sheet: Cell8Sheet, rows: Map<number, string[]>, budget: { vis
       }
       for (let j = lowerBound(cols, c1); j < cols.length && cols[j] <= c2; j++) {
         if (--budget.visits < 0) throw oversizedResult()
-        add(row, cols[j], href)
+        apply(row, cols[j])
       }
     }
   }
-  return links
+}
+
+function sheetValues(sheet: Cell8Sheet, merges: SheetMerge[], budget: { visits: number; text: number }) {
+  const rows = new Map<number, string[]>()
+  let maxCol = -1
+  function put(row: number, col: number, display: string) {
+    let cells = rows.get(row)
+    if (!cells) rows.set(row, cells = [])
+    cells[col] = display
+    maxCol = Math.max(maxCol, col)
+  }
+  for (const [row, col, display] of sheet.cells) {
+    if (display) put(row - 1, col - 1, display)
+  }
+  const labels = new Set<string>()
+  const annotations = new Map<number, boolean[]>()
+  function mark(row: number, col: number) {
+    if (!merges.length) return
+    let cells = annotations.get(row)
+    if (!cells) annotations.set(row, cells = [])
+    cells[col] = true
+  }
+  const targets = new Map<string, MemoTarget>()
+  for (const comment of sheet.comments) {
+    const [row, col] = a1ToZeroBasedCell(comment.address)
+    targets.set(key(row, col), { row, col, paragraph: "" })
+    mark(row, col)
+  }
+  for (const link of sheet.hyperlinks) {
+    if (link.range.includes(":")) continue
+    const [row, col] = a1ToZeroBasedCell(link.range)
+    mark(row, col)
+    if (!link.display || rows.get(row)?.[col]) continue
+    put(row, col, link.display)
+    labels.add(key(row, col))
+  }
+
+  const visit = sparseRange(rows, budget)
+  const links = new Map<number, Map<number, string>>()
+  function setLink(row: number, col: number, href: string) {
+    let perRow = links.get(row)
+    if (!perRow) links.set(row, perRow = new Map())
+    perRow.set(col, href)
+  }
+  for (const { target, location, range } of sheet.hyperlinks) {
+    if (!target) continue
+    const href = sheetLinkHref(target, location)
+    if (!href) continue
+    const [from, to] = range.split(":")
+    const [r1, c1] = a1ToZeroBasedCell(from)
+    const add = (row: number, col: number) => {
+      if (links.get(row)?.has(col)) return
+      budget.text -= href.length
+      if (budget.text < 0) throw oversizedResult()
+      setLink(row, col, href)
+    }
+    if (to) {
+      const [r2, c2] = a1ToZeroBasedCell(to)
+      visit({ r1, c1, r2, c2 }, add)
+    } else if (merges.length || rows.get(r1)?.[c1]) add(r1, c1)
+  }
+
+  const origins = new Map<string, Position>()
+  const visitAnnotations = sparseRange(annotations, budget)
+  if (annotations.size) for (const merge of merges) {
+    const notes: string[] = []
+    let linked = false
+    visitAnnotations(merge, (row, col) => {
+      const id = key(row, col)
+      if (targets.has(id)) notes.push(id)
+      if (labels.has(id) || links.get(row)?.has(col)) linked = true
+    })
+    if (!linked && !notes.length) continue
+    let destination: Position | undefined
+    let savedSource: Position | undefined
+    let fallbackLabel = ""
+    visit(merge, (row, col) => {
+      const cells = rows.get(row)!
+      if (!cells[col]) return
+      destination ??= { row, col }
+      if (labels.has(key(row, col))) {
+        fallbackLabel ||= cells[col]
+        delete cells[col]
+      } else savedSource ??= { row, col }
+    })
+    if (!destination) continue
+    const source = savedSource ?? destination
+    const { row, col } = destination
+    const display = rows.get(source.row)![source.col] || fallbackLabel
+    if (source.row !== row || source.col !== col) {
+      origins.set(key(row, col), source)
+      delete rows.get(source.row)![source.col]
+    }
+    put(row, col, display)
+    const href = links.get(merge.r1)?.get(merge.c1) ?? links.get(source.row)?.get(source.col)
+    if (href) setLink(row, col, href)
+    if (notes.length) {
+      const target = { row, col, merge, paragraph: display.trim() }
+      for (const id of notes) targets.set(id, target)
+      targets.set(key(source.row, source.col), target)
+    }
+  }
+  for (const target of targets.values()) {
+    if (!target.merge) target.paragraph = rows.get(target.row)?.[target.col]?.trim() ?? ""
+  }
+  for (const cells of rows.values()) {
+    for (const column of Object.keys(cells)) cells[+column] = literalText(cells[+column])
+  }
+  return { rows, links, targets, origins, maxCol }
 }
 
 function cellMemos(
-  sheet: Cell8Sheet, linkLabels: Map<number, string[]>, blocks: IRBlock[], firstBlock: number, budget: MemoBudget,
+  sheet: Cell8Sheet, targets: Map<string, MemoTarget>, blocks: IRBlock[], firstBlock: number, budget: MemoBudget,
 ): MemoNote[] {
   if (!sheet.comments.length) return []
   const tableIndex = blocks.findIndex(block => block.type === "table")
   const table = blocks[tableIndex]?.table
-  const sourceRows = new Set(table?.sourceRows)
-  const sourceCols = new Set(table?.sourceCols)
-  // 중복된 표시 글도 원본 좌표로 구분한다. 큰 희소 시트는 메모가 있는 칸만 색인한다.
-  const key = (row: number, col: number) => row + "," + col
-  const targets = new Map<string, { paragraph: string; blockIndex?: number }>()
-  for (const comment of sheet.comments) {
-    const [row, col] = a1ToZeroBasedCell(comment.address)
-    targets.set(key(row, col), {
-      paragraph: linkLabels.get(row)?.[col] ?? "",
-      ...(sourceRows.has(row) && sourceCols.has(col) ? { blockIndex: firstBlock + tableIndex } : {}),
-    })
-  }
-  // IR의 \$·\<u> 대신 저장된 표시 글을 메모 원문으로 쓴다.
-  for (const [row, col, display] of sheet.cells) {
-    if (!display) continue
-    const target = targets.get(key(row - 1, col - 1))
-    if (target) target.paragraph = display.trim()
-  }
-  if (!table) blocks.forEach((block, index) => {
+  if (table) {
+    const rows = table.sourceRows!, cols = table.sourceCols!
+    for (const target of targets.values()) {
+      const { row, col, merge } = target
+      if (rows[lowerBound(rows, merge?.r1 ?? row)] <= (merge?.r2 ?? row)
+        && cols[lowerBound(cols, merge?.c1 ?? col)] <= (merge?.c2 ?? col)) target.blockIndex = firstBlock + tableIndex
+    }
+  } else blocks.forEach((block, index) => {
     if (!block.sourceCell) return
     const target = targets.get(key(block.sourceCell.row, block.sourceCell.col))
     if (target) target.blockIndex = firstBlock + index
@@ -217,48 +297,25 @@ export async function parseCellDocument(buffer: ArrayBuffer, options?: ParseOpti
       if (diagnostic.severity !== "info") warnings.push({ code: "PARTIAL_PARSE", message: diagnostic.message, page })
     }
 
-    const rows = new Map<number, string[]>()
-    let maxCol = -1
-    function put(row: number, col: number, display: string) {
-      let cells = rows.get(row)
-      if (!cells) rows.set(row, cells = [])
-      cells[col] = literalText(display)
-      maxCol = Math.max(maxCol, col)
-    }
-    // Untack supplies the saved display, including the result stored in a formula cache.
-    for (const [row, col, display] of sheet.cells) {
-      if (display) put(row - 1, col - 1, display)
-    }
-    // 단일 셀의 링크에만 표시 글이 저장되기도 한다.
-    const linkLabels = new Map<number, string[]>()
-    for (const link of sheet.hyperlinks) {
-      if (!link.display || link.range.includes(":")) continue
-      const [row, col] = a1ToZeroBasedCell(link.range)
-      if (rows.get(row)?.[col]) continue
-      put(row, col, link.display)
-      if (sheet.comments.length || sheet.merges.length) {
-        let labels = linkLabels.get(row)
-        if (!labels) linkLabels.set(row, labels = [])
-        labels[col] = link.display.trim()
-      }
-    }
+    const merges = sheet.merges.map(ref => {
+      const [from, to = from] = ref.split(":")
+      const [r1, c1] = a1ToZeroBasedCell(from)
+      const [r2, c2] = a1ToZeroBasedCell(to)
+      return { r1, c1, r2, c2 }
+    })
+    const values = sheetValues(sheet, merges, linkBudget)
+    let maxCol = values.maxCol
     const keepEmptyCols = options?.keepTrailingEmptyCols
     if (keepEmptyCols && sheet.observed_bounds) {
       const [from, to = from] = sheet.observed_bounds.split(":")
       maxCol = Math.max(maxCol, a1ToZeroBasedCell(to)[1])
     }
-    const merges = sheet.merges.map(ref => {
-      const [from, to = from] = ref.split(":")
-      const [r1, c1] = a1ToZeroBasedCell(from)
-      const [r2, c2] = a1ToZeroBasedCell(to)
-      if (keepEmptyCols) maxCol = Math.max(maxCol, c2)
-      return { r1, c1, r2, c2 }
-    })
-    const sheetBlocks = sheetToBlocks(literalText(sheet.name), rows, maxCol, merges, sheet.order, warnings, keepEmptyCols, budget, {
-      preserveWhitespace: true, links: cellLinks(sheet, rows, linkBudget), linkLabels,
+    if (keepEmptyCols) for (const merge of merges) maxCol = Math.max(maxCol, merge.c2)
+    const sheetBlocks = sheetToBlocks(literalText(sheet.name), values.rows, maxCol, merges, sheet.order, warnings, keepEmptyCols, budget, {
+      preserveWhitespace: true, links: values.links, origins: values.origins,
     })
     // A sparse sheet can produce one paragraph per populated cell, above the argument limit.
-    for (const memo of cellMemos(sheet, linkLabels, sheetBlocks, blocks.length, notes)) memos.push(memo)
+    for (const memo of cellMemos(sheet, values.targets, sheetBlocks, blocks.length, notes)) memos.push(memo)
     for (const block of sheetBlocks) blocks.push(block)
     if (charts) appendCharts(sheet, blocks, budget.cells, warnings)
     for (const drawing of sheet.drawing_text) {

@@ -143,13 +143,16 @@ const escapeMarkdown = (s: string): string => s.replace(/[\\`*_{}[\]()#+\-.!|~<>
 function htmlCellRuns(text: string, charPr: number): string {
   const parts = text.split(HTML_CELL_LINK)
   if (parts.length === 1 && stripScriptMarks(text) === text) return `<hp:run charPrIDRef="${charPr}"><hp:t>${escapeTextXml(text)}</hp:t></hp:run>`
-  return generateRuns(scriptMarksToTags(parts.map((p, i) => i % 2 ? p.replace(/^\[([^[\]\n]*)\]/, (_, l: string) => `[${escapeMarkdown(l)}]`) : escapeMarkdown(p)).join("")), charPr)
+  const md = parts.map((p, i) => i % 2
+    ? p.replace(/^\[([^\]]*)\]\((.*)\)$/, (_, label: string, href: string) => `[${escapeMarkdown(label)}](${href.replaceAll("&", "&amp;")})`)
+    : escapeMarkdown(p)).join("")
+  return generateRuns(scriptMarksToTags(md), charPr)
 }
 
 function markdownCellLines(text: string): string[] {
   return closeAtBreaks(text).split(CELL_BR).map((seg) => {
     // 평문은 인라인 파서의 모든 전처리·강조·링크 패턴과 무관하다.
-    if (!/[\\`*_!\[<~\x00]/.test(seg)) return seg.trim()
+    if (!/[\\`*_!\[<~&\x00]/.test(seg)) return seg.trim()
     return parseInlineMarkdown(seg.replace(IMAGE_RE, "")).map((span) => span.text).join("").trim()
   })
 }
