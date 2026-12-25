@@ -50,3 +50,19 @@ it("closes bold URLs before adjacent prose without consuming the next bold span"
   assert.equal(toPlainMarkdown(`**참조 ${masked} 확인**`), `참조 ${masked} 확인`)
   assert.equal(toPlainMarkdown(`${masked}**입니다. **끝**`), `${masked}**입니다. 끝`)
 })
+
+it("strips adjacent bold runs even when a bare URL spans their separators", async () => {
+  const { parse } = await import("../src/parse.js")
+  const { markdownToHwpx } = await import("../src/hwpx/generator.js")
+  const { default: JSZip } = await import("jszip")
+  const url = "https://gov.kr/apply"
+  const help = "https://gov.kr/help"
+  const lines = [`신청은 **${url}** (**온라인**)으로 하세요.`, `신청은 **${url}** , **방문** 둘 다 가능합니다.`, `참고 **${url}** / **${help}**`]
+  const zip = await JSZip.loadAsync(await markdownToHwpx(lines.join("\n\n")))
+  const path = "Contents/section0.xml"
+  const xml = await zip.file(path)!.async("string")
+  zip.file(path, xml.replace("<hp:t> (", "<hp:t>(").replace("<hp:t> , </hp:t>", "<hp:t>,</hp:t>").replace("<hp:t> / </hp:t>", "<hp:t>/</hp:t>"))
+  const result = await parse(await zip.generateAsync({ type: "nodebuffer" }), { plain: true })
+  if (!result.success) assert.fail(result.error)
+  assert.equal(result.markdown, `신청은 ${url}(온라인)으로 하세요.\n\n신청은 ${url},방문 둘 다 가능합니다.\n\n참고 ${url}/${help}`)
+})
