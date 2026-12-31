@@ -104,3 +104,34 @@ test("BIFF8 차트 캐시의 참과 거짓, 오류, 문자열을 계열과 행�
   assert.ok(r.success, r.error)
   assert.deepEqual(r.blocks.slice(1).map(b => b.text), ["차트 1\n계열 1\nFALSE · TRUE\n제외 · #N/A\n기호 · \\$\\<u>"])
 })
+
+test("BIFF8 독립 차트와 내장 차트의 글상자를 자기 차트 뒤에 한 번만 읽는다", async () => {
+  const shape = (id: number, s: string, flags = 0x212) => [
+    rec(0xec, art(0, 0xf011)), obj(30, id), rec(0xec, art(0, 0xf00d)), ...txo(s, flags),
+  ]
+  const title = (s: string) => rec(0x100d, Buffer.concat([Buffer.of(0, 0, s.length, 1), Buffer.from(s, "utf16le")]))
+  const chartBof = rec(0x0809, words(0x600, 0x20, 0, 0, 0, 0, 0, 0))
+  const chartEnd = rec(0x000a)
+  const file = makeXls([
+    { name: "차트", dt: 2, bofType: 0x20, records: [
+      ...shape(1, "단위 <u>"), ...shape(2, "출처 $"), ...shape(3, "비공개", 0x8212),
+      obj(25, 4), ...txo("주석"), title("연간"),
+    ] },
+    { name: "본문", records: [
+      number(0, 0, 7), ...shape(1, "앞"), obj(5, 2), chartBof, ...shape(1, "근거"),
+      chartBof, ...shape(2, "중첩"), chartEnd, title("월별"), chartEnd,
+      obj(5, 3), chartBof, ...shape(1, "기간"), title("분기별"), chartEnd, ...shape(4, "뒤"),
+    ] },
+  ])
+  const r = await parse(file, { charts: true })
+  assert.ok(r.success, r.error)
+  assert.deepEqual(r.blocks.filter(b => b.type === "paragraph").map(b => [b.pageNumber, b.text]), [
+    [1, "차트 1\n연간"], [1, "단위 \\<u>"], [1, "출처 \\$"],
+    [2, "앞"], [2, "차트 1\n월별"], [2, "근거"], [2, "차트 2\n분기별"], [2, "기간"], [2, "뒤"],
+  ])
+  for (const opts of [{}, { charts: true, layoutTables: "keep" as const }]) {
+    const off = await parse(file, opts)
+    assert.ok(off.success, off.error)
+    assert.deepEqual(off.blocks.filter(b => b.type === "paragraph").map(b => b.text), ["앞", "뒤"])
+  }
+})

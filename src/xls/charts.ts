@@ -4,7 +4,7 @@ import { escapeLiteralDollar } from "../table/builder.js"
 import { fmtNum, MAX_CHART_POINTS, MAX_CHART_SERIES } from "../shared/chart-xml.js"
 import type { SheetTextBudget } from "../xlsx/sheet-blocks.js"
 import { errorCodeToText } from "./cell.js"
-import { keepDrawingText, type DrawingText } from "./notes.js"
+import { drawingTexts, keepDrawingText, type DrawingText } from "./notes.js"
 import { decodeBof, DT_CHART, OP_BLANK, OP_BOF, OP_BOOLERR, OP_EOF, OP_LABEL, OP_NUMBER, type BiffRecord } from "./record.js"
 
 const OP_SERIES = 0x1003, OP_SERIESTEXT = 0x100d, OP_BEGIN = 0x1033, OP_SERTOCRT = 0x1045, OP_BRAI = 0x1051, OP_SIINDEX = 0x1065
@@ -66,6 +66,8 @@ function readChart(records: BiffRecord[], start: number, index: number, out: Dra
       if (depth) { depth--; continue }
       const text = chartLines(index, labels, series)
       if (text && keepDrawingText(text, budget)) out.push({ record: start, text })
+      // 독립·내장 차트 모두 자기 BOF 안에 별도 글상자(OBJECTS)가 있다. 바깥 시트는 이 하위 흐름을 건너뛴다.
+      for (const item of drawingTexts(records, start, budget)) out.push(item)
       if (capped) budget.shapeCut = (budget.shapeCut ?? 0) + 1
       return i
     }
