@@ -57,6 +57,25 @@ test("BIFF8 삭제된 시트의 좌표를 보존하고 외부 범위 초과·매
   assert.deepEqual(result.sheetCells?.slice(0, records.length).map(c => [c.raw, c.formula]), records.map((_, i) => [33, i === 1 ? "#REF!C$5" : true]))
 })
 
+test("BIFF8 대화상자나 잘린 WsBool이 있으면 해당 시트와 목록 밖 참조를 복원하지 않는다", async () => {
+  const globals = [self, self, xti([1, 1, 1], [0, 2, 2], [0, 0, 0])]
+  const records = [ref(0, 0), ref(1, 1), ref(2, 2)]
+  async function read(...header: Buffer[]) {
+    const file = makeXls([{ ...source, records }, { ...table, records: [...header, ...table.records] }], globals)
+    const result = await parse(file, { sheetCells: true })
+    assert.ok(result.success)
+    assert.deepEqual(result.sheetCells?.map(c => c.raw), [33, 33, 33, 41])
+    return result.sheetCells?.slice(0, 3).map(c => c.formula)
+  }
+  const valid = ["'영업 ''1팀'!C$5", "#REF!C$5", "'원본'!C$5"]
+  const dialog = rec(0x0081, words(0x10))
+  assert.deepEqual(await read(rec(0x0081, words(1))), valid)
+  assert.deepEqual(await read(rec(0x0809, words(0x0600, 0x20)), dialog, rec(0x0a)), valid)
+  for (const wsBool of [dialog, rec(0x0081, Buffer.of(0)), rec(0x0081, words(0, 0))]) {
+    assert.deepEqual(await read(wsBool), [true, true, "'원본'!C$5"])
+  }
+})
+
 test("BIFF8 잘린 XTI, 중복된 연결 표, 잘못된 주소에는 시트 이름을 붙이지 않는다", async () => {
   const link = xti([0, 0, 0], [0, 1, 1])
   for (const { globals, col } of [
