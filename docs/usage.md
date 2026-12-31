@@ -121,10 +121,10 @@ if (result.success) {
 | `imageAlt` | `--image-alt` | 그림 설명(대체 텍스트)을 그림 블록 `alt` 와 Markdown 그림 자리 다음 줄 `*그림: 설명*` 으로(표 칸은 `<br>` 뒤). `![image](…)` 꼴은 그대로. 켜도 PowerPoint·Word 자동 생성 설명·경로(`C:\`·`\\`·`/` 로 시작)·그림 파일 이름·숫자만·문장 부호만인 설명은 뺌(만든 사람의 사용자 이름·폴더가 새지 않게). 확장자 없는 파일 이름은 가르지 못함(옛 PowerPoint 는 그림을 넣을 때 설명 칸에 파일 이름을 채우기도 함). 지금은 PPTX·DOCX·PPT·ODT(그림 프레임의 svg:desc, 없으면 svg:title)·HWPX·HWP(그림 개체 설명문, 한컴 자동 설명 "그림입니다."·"사각형입니다."·영문판 "This is Picture."·원본 그림 이름과 "…pixel" 크기가 든 설명은 뺌)·XLSX(시트 그림의 xdr:cNvPr descr)·XLS(그림 도형 속성표의 wzDescription, XLSX·XLS 는 `xlsxImages` 를 켰을 때), `images: false` 여도 냄. 기본 끔(끄면 출력 불변) |
 | `xlsxLinks` | 라이브러리 전용 | XLSX·XLS에서 칸 링크와 `HYPERLINK` 수식을 `[글](주소)`로 표시합니다. 기본값은 `true`입니다. `false`면 칸에 보이는 글만 읽습니다. 직접 입력한 `[글](주소)`는 그대로 둡니다. |
 | `xlsxPercent` | `--xlsx-percent` | XLSX·XLS 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 `25%`·`12.34%` 로. 기본 끔(칸의 원래 값 `0.25` 그대로) |
-| `xlsxFormat` | `--xlsx-format` | 날짜·금액·백분율과 일부 사용자 숫자 서식을 표시값에 적용합니다. MCP `parse_document`와 `parse_pages`에서는 `xlsx_format`을 사용합니다. |
+| `xlsxFormat` | `--xlsx-format` | 날짜·금액·백분율·과학 표기·공학 표기와 일부 사용자 숫자 서식을 표시값에 적용합니다. MCP `parse_document`와 `parse_pages`에서는 `xlsx_format`을 사용합니다. |
 | `sheetCells` | `--sheet-cells` | 시트별 원본 값과 좌표를 함께 받습니다. CLI에서는 `--format json`과 함께 사용합니다. 숨긴 값이나 수식이 들어갈 수 있습니다. |
 | `xlsMacroFormulas` | 라이브러리 전용 | `sheetCells: true`와 함께 켜면 BIFF8 매크로 시트에서 지원하는 수식을 텍스트로 읽습니다. 기본값은 `false`입니다. |
-| `xlsxImages` | `--xlsx-images` | XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트 MsoDrawing 의 그림 도형)을 시트 표 뒤 그림 블록과 `images` 로. 패키지 밖 링크 그림은 읽지 않고 `SKIPPED_IMAGE`. 기본 끔(끄면 출력 불변, 그림 파트를 읽지 않음) |
+| `xlsxImages` | `--xlsx-images` | XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트의 그림 도형과 그림·질감 채우기)을 시트 표 뒤 그림 블록과 `images` 로. 패키지 밖 링크 그림은 읽지 않고 `SKIPPED_IMAGE`. 기본 끔(끄면 출력 불변, 그림 파트를 읽지 않음) |
 | `pptxOrder` | `--pptx-order position` | PPTX·PPT 슬라이드 안 도형을 읽는 순서. 기본 `"xml"`: 슬라이드 XML 에 저장된 순서(만든 순서). `"position"`: 화면 위 자리로 위→아래·왼→오른쪽, 제목 개체 틀 먼저(그룹·mc:AlternateContent 는 한 덩어리, 위치 없는 개체 틀은 레이아웃·마스터 자리를 물려받음). 겹쳐서 자를 수 없거나 위치를 모르는 도형이 있는 슬라이드·그룹 안은 저장 순서, `layoutTables: "keep"` 에서는 저장 순서 (#316). PPT 는 도형의 OfficeArtClientAnchor(슬라이드)·OfficeArtChildAnchor(그룹 안) 자리로 같은 규칙(제목 글 먼저, 그룹은 한 덩어리, 표 그룹 안은 그리는 순서) |
 | `charts` | `--charts` | 차트 값을 표로(캡션 "차트: 제목 (종류)", 첫 열 항목·분산형은 x 값, 그 뒤 계열 열. 계열들의 x 가 달라 한 표에 맞추면 빈칸이 대부분인 분산형·거품형은 x 가 같은 계열끼리 표를 나눔), SmartArt 를 중첩 목록으로. HWP·HWPX·DOCX·PPTX·XLSX·ODT(차트 개체 `Object N/content.xml` 의 자체 표를 계열·항목 칸 범위대로, 끄면 미리보기 그림). HWP·HWPX·PPT·PPTX·DOCX 안 엑셀 개체(OLE)도 시트 표로(캡션 "엑셀 개체: 시트 이름", PPT 는 바깥 개체 저장소 ExOleObjStg 의 Workbook, PPTX·DOCX 는 `embeddings` 폴더의 .xlsx·.xls 통합 문서, 엑셀 개체가 아니거나 못 읽으면 미리보기 그림). 기본 끔(끄면 출력 불변), `layoutTables: "keep"` 에서는 내지 않음 |
 | `chartImages` | `--chart-images` | HWP 5.x·HWPX 차트를 그림(`image_chart_쪽_순번.png`)으로 그려 `images` 와 그 쪽 끝 그림 블록·Markdown 그림 자리로. 쪽은 저장된 문단·표 행의 쪽을 따르고, 조판 쪽 수가 달라 자리를 확인할 수 없는 OLE 차트는 전체 변환이면 문서 끝에 모으고 `pages` 를 주면 뺀다(`SKIPPED_IMAGE` 경고). 값으로 다시 그린 차트는 글꼴·배치가 원본과 다를 수 있음. 문서당 200개·128MB·앞 1,000쪽까지. 문서 조판은 차트를 담은 개체가 있을 때만 worker 스레드에서 실행하고, 시간 상한(30초 + 입력 1MB 마다 10초, 많아야 5분)·메모리 상한(wasm 1.5GB, JS 힙 512MB)·`signal` 취소에 스레드를 끝내 남은 차트 그림만 뺀다(`SKIPPED_IMAGE` 경고, 본문은 그대로). worker 스레드를 만들 수 없는 환경에서는 같은 스레드에서 상한 없이 실행한다. optional peer `@rhwp/core` 와 optional dependency `sharp` 필요(없으면 `SKIPPED_IMAGE` 경고만), `imageFormat` 으로 PNG·WebP, `charts` 와 함께 켜면 값 표도 낸다. `images: false` 면 끈다. 기본 끔(끄면 출력 불변) |
@@ -860,13 +860,13 @@ if (result.success) {
 - 저장된 결과가 없으면 `type`은 `uncached`, `raw`는 `null`입니다. 결과가 빈 문자열인 칸에는 `""`가 들어갑니다. BIFF8의 유한하지 않은 64비트 숫자는 `type`이 `nonfinite`이고 `raw`가 `null`입니다. `bits`에 원본 비트를 16진수로 남기고 읽기 경고를 냅니다.
 - 원본에는 숨긴 칸, 제어 문자, 수식의 참조가 포함될 수 있습니다. 외부로 전달할 때 확인하세요. 통합 문서에서 원본 칸이 200만 개 또는 원본 글이 16,777,216자를 넘으면 수집을 멈추고 경고합니다.
 
-`xlsxFormat`은 지원하는 숫자 서식을 표시값에만 적용합니다. 해석할 수 없는 형식은 원래 값으로 둡니다. 금액의 통화 기호는 문서에 명시된 경우에 사용합니다. XML 시트는 칸·행·열·표 순서로 서식을 찾습니다. [XML Spreadsheet 명세](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-xp/aa140066%28v%3Doffice.10%29)
+`xlsxFormat`은 지원하는 숫자 서식을 표시값에만 적용합니다. 예를 들어 12345는 `0.00E+00`에서 `1.23E+04`로, `##0.0E+0`에서 `12.3E+3`으로 보입니다. `sheetCells`의 원본 값은 그대로입니다. 해석할 수 없는 형식은 원래 값으로 둡니다. 금액의 통화 기호는 문서에 명시된 경우에 사용합니다. XML 시트는 칸·행·열·표 순서로 서식을 찾습니다. [XML Spreadsheet 명세](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-xp/aa140066%28v%3Doffice.10%29)
 
 #### 지원 범위와 경고
 
-BIFF8과 XLSX는 시트 표 뒤에 글상자와 요청한 차트·그림을 원본에 저장된 순서로 둡니다. 메모는 결과의 `memos`에서 읽고, Markdown에도 넣으려면 `--memos`를 사용합니다. `--charts`는 지원하는 차트의 제목·계열·항목과 저장된 값을 읽습니다. BIFF8에서는 차트 안에 놓인 글상자도 읽습니다. `layoutTables: "keep"`에서는 차트를 생략합니다.
+BIFF8과 XLSX는 시트 표 뒤에 글상자와 요청한 차트·그림을 원본에 저장된 순서로 둡니다. 메모는 결과의 `memos`에서 읽고, Markdown에도 넣으려면 `--memos`를 사용합니다. `--charts`는 지원하는 차트의 제목·계열·항목과 저장된 값을 읽습니다. BIFF8에서는 차트 안에 놓인 글상자도 읽습니다. 내장 차트에 계열 값이 따로 저장되지 않았다면 같은 시트에서 직접 가리킨 한 행이나 한 열을 읽습니다. 숨긴 시트·행·열과 보이지 않는 칸의 값은 이때 가져오지 않습니다. `layoutTables: "keep"`에서는 차트를 생략합니다.
 
-BIFF8과 XLSX에서 그림도 읽으려면 `parse(file, { xlsxImages: true })` 또는 `kordoc 자료.cell --xlsx-images`를 사용하세요.
+BIFF8과 XLSX에서 그림도 읽으려면 `parse(file, { xlsxImages: true })` 또는 `kordoc 자료.cell --xlsx-images`를 사용하세요. BIFF8 도형의 그림·질감 채우기는 문서 안의 그림 저장소를 가리킬 때 읽습니다. 무늬를 만드는 작은 조각은 제외합니다.
 
 XML 시트는 50MB까지 읽습니다. UTF-8·UTF-16과 인코딩 선언이 있는 EUC-KR·CP949를 지원합니다. 행·열 번호와 병합 범위를 원본 좌표로 남깁니다. 시트 전체가 숨겨져 있으면 표에 `sourceSheetHidden: true`를 기록합니다. 숨긴 행·열의 글은 결과에 포함되며 해당 블록의 `invisibleText`에서 확인할 수 있습니다. [XML Spreadsheet 2003으로 저장할 때 사라지는 그림과 그리기 개체](https://support.microsoft.com/en-gb/excel/what-s-lost-when-i-save-my-workbook-as-an-xml-spreadsheet-2003-file)는 복원할 수 없습니다. XML 시트의 메모는 읽지 않습니다. 한 시트에 표가 여러 개면 첫 표만 읽고 해당 시트에 경고를 남깁니다. DOCX·PPTX에 삽입한 XML 시트도 `charts: true`로 읽을 수 있습니다.
 

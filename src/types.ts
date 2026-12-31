@@ -505,7 +505,7 @@ export interface ParseOptions {
   imageAlt?: boolean
   /** XLSX·XLS 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 "25%"·"12.34%" 로 낸다. 기본 false: 끄면 원래 값(0.25) 그대로 */
   xlsxPercent?: boolean
-  /** 지원하는 날짜·금액·백분율·사용자 숫자 서식을 표시값에 적용한다. */
+  /** 지원하는 날짜·금액·백분율·과학 표기·공학 표기·사용자 숫자 서식을 표시값에 적용한다. */
   xlsxFormat?: boolean
   /** 숨긴 값과 수식을 포함할 수 있는 시트 원본을 결과의 sheetCells로 받는다. 기본은 생략한다. */
   sheetCells?: boolean
@@ -513,7 +513,7 @@ export interface ParseOptions {
   xlsMacroFormulas?: boolean
   /** XLSX·XLS 칸 링크와 HYPERLINK 수식을 "[글](주소)" 로 낸다. 기본 true. false 면 표 칸에 보이는 글만 남긴다 */
   xlsxLinks?: boolean
-  /** XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트 MsoDrawing 의 그림 도형)을 시트 표 뒤 그림 블록과 결과 `images` 로 낸다.
+  /** XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트의 그림 도형과 그림·질감 채우기)을 시트 표 뒤 그림 블록과 결과 `images` 로 낸다.
    *  기본 false: 끄면 출력 불변(그림 파트를 읽지 않는다). 시트 그림은 본문 칸 밖 자료라 켤 때만 낸다 */
   xlsxImages?: boolean
   /** PPTX·PPT 슬라이드 안 도형을 읽는 순서 (#316). PPT 는 OfficeArtClientAnchor·OfficeArtChildAnchor 자리로 같은 규칙. 기본 `"xml"`: 슬라이드 XML 에 저장된 순서(만든 순서) 그대로.
@@ -521,6 +521,7 @@ export interface ParseOptions {
    *  레이아웃·마스터 자리를 물려받는다. 겹쳐서 자를 수 없거나 위치를 모르는 도형이 있는 슬라이드·그룹 안은 저장 순서. `layoutTables: "keep"` 에서는 저장 순서 */
   pptxOrder?: "xml" | "position"
   /** 차트 값을 표로("차트: 제목 (종류)" 캡션, 항목 열 + 계열 열), SmartArt 를 중첩 목록으로 낸다. HWP·HWPX·DOCX·PPTX·XLSX·ODT(차트 개체의 자체 표).
+   *  BIFF8 차트는 제목·계열·항목을 글로 낸다. 저장된 값이 없으면 같은 시트에서 직접 가리킨 보이는 칸을 읽는다.
    *  HWP·HWPX·PPT·PPTX·DOCX 안 엑셀 개체(OLE, BIFF8 통합 문서)도 시트 표로("엑셀 개체: 시트 이름" 캡션).
    *  기본 false — 끄면 출력 불변(차트는 본문 글이 아니라 별도 파트의 그림 자료다). `layoutTables: "keep"` 에서는 내지 않는다 */
   charts?: boolean
