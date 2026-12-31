@@ -67,6 +67,7 @@ const MAX_SUMMARY_BYTES = 1024 * 1024
 
 interface BoundSheet {
   name: string
+  complete: boolean
   /** Workbook 스트림 절대 오프셋 — 본 시트 BOF 위치 */
   lbPlyPos: number
   /** [MS-XLS] 2.4.28: 0=Worksheet/Dialog, 1=Macro, 2=Chart, 6=VBA */
@@ -103,7 +104,8 @@ function decodeBoundSheet(data: Buffer): BoundSheet | null {
     name = decodeUtf16Le(padded)
   }
 
-  return { name, lbPlyPos, dt, hidden }
+  const complete = flags <= 1 && data.length === start + cch * (highByte ? 2 : 1)
+  return { name, complete, lbPlyPos, dt, hidden }
 }
 
 // ─── Globals 처리 ────────────────────────────────
@@ -230,6 +232,46 @@ export function findSheetBofIndex(records: BiffRecord[], lbPlyPos: number): numb
   const start = records[lo]
   if (start?.opcode !== OP_BOF) return -1
   return start.offset === lbPlyPos || records[lo - 1]?.opcode === OP_EOF ? lo : -1
+}
+
+// [MS-XLS] SupBook·ExternSheet·XTI. 자기 문서의 단일 워크시트만 연결한다.
+// 시트 번호는 손상되거나 선택하지 않은 항목도 포함한 BoundSheet8 순서다.
+function formulaSheets(records: BiffRecord[], globals: GlobalsResult, pages: ReadonlySet<number>) {
+  let book = -1, self = -1, table: Buffer | undefined
+  for (let i = 1; i < globals.endIndex; i++) {
+    const { opcode, data } = records[i]
+    if (opcode === 0x01ae) { // SupBook
+      book++
+      if (data.length === 4 && data.readUInt16LE(2) === 0x0401) {
+        if (self !== -1) return
+        self = book
+      }
+    } else if (opcode === 0x0017) { // ExternSheet
+      if (table || self < 0 || data.length < 2 || data.length !== 2 + data.readUInt16LE(0) * 6) return
+      table = data
+    }
+  }
+  if (!table || globals.sheets.length > 0x8000) return // XTI의 시트 번호는 부호 있는 16비트다.
+  const names = new Set<string>(), offsets = new Set<number>()
+  for (const sheet of globals.sheets) {
+    if (!sheet) continue
+    const key = sheet.name.toUpperCase()
+    if (names.has(key) || offsets.has(sheet.lbPlyPos)) return
+    names.add(key)
+    offsets.add(sheet.lbPlyPos)
+  }
+  const sheets = new Map<number, string>()
+  for (let at = 2; at < table.length; at += 6) {
+    const index = table.readInt16LE(at + 2)
+    if (table.readUInt16LE(at) !== self || index !== table.readInt16LE(at + 4) || !pages.has(index + 1)) continue
+    const sheet = globals.sheets[index]
+    if (!sheet?.complete || sheet.dt !== 0 || !sheet.name || sheet.name.length > 31) continue
+    if (/^'|'$|[\u0000-\u001f\ud800-\udfff\\/:?*[\]]/u.test(sheet.name)) continue
+    const bof = records[findSheetBofIndex(records, sheet.lbPlyPos)]
+    if (bof?.offset !== sheet.lbPlyPos || decodeBof(bof.data)?.dt !== DT_WORKSHEET || bof.data.readUInt16LE(0) !== 0x0600) continue
+    sheets.set((at - 2) / 6, "'" + sheet.name.replaceAll("'", "''") + "'!")
+  }
+  return sheets.size ? sheets : undefined
 }
 
 // ─── RawSheet → IRBlock[] ────────────────────────
@@ -362,6 +404,7 @@ export function parseXlsDocumentSync(
   }
 
   const { pages, pageCount } = selectSheets(globals.sheets.length, options, warnings)
+  const sheetNames = collector && formulaSheets(records, globals, pages)
 
   const allBlocks: IRBlock[] = []
   const invisible = invisibleLog()
@@ -453,7 +496,7 @@ export function parseXlsDocumentSync(
         continue
       }
       const hides = sheetHides(meta.hidden)
-      const capture = collector && { collector, pageNumber: i + 1, formats: globals.cellFormats }
+      const capture = collector && { collector, pageNumber: i + 1, formats: globals.cellFormats, sheetNames }
       const { sheet } = extractSheetCells(records, bofIdx, globals.sst, convertNum, globals.sstRuns, { styles: globals.hiding.styles, hides }, capture)
       if (sheet.firstErrorRowByKind) {
         const reasons = {

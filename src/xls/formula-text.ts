@@ -93,7 +93,7 @@ function call(stack: Expression[], name: string, count: number, end: number): Ex
 /**
  * [MS-XLS] 2.5.198.104 Rgce의 크기·스택·함수 중첩 한도를 적용한다.
  */
-export function formulaText(tokens: Buffer, sharedCell?: Position): string | undefined {
+export function formulaText(tokens: Buffer, sharedCell?: Position, sheetNames?: ReadonlyMap<number, string>): string | undefined {
   let size = tokens.length
   if (size > 1800) return
   const stack: Expression[] = []
@@ -174,6 +174,14 @@ export function formulaText(tokens: Buffer, sharedCell?: Position): string | und
       const result = call(stack, name, count ?? min, at)
       if (!result) return
       stack.push(result)
+    } else if (kind === 0x3a) { // PtgRef3d = ixti + RgceLoc
+      if (at + 6 > tokens.length || !sheetNames) return
+      const sheet = sheetNames.get(tokens.readUInt16LE(at))
+      const ref = address(tokens.readUInt16LE(at + 2), tokens.readUInt16LE(at + 4))
+      if (!sheet || !ref) return
+      literal(sheet + ref.text)
+      at += 6
+      size += 2
     } else if (kind === 0x24 || kind === 0x25 || kind === 0x2c || kind === 0x2d) {
       const relative = kind === 0x2c || kind === 0x2d
       if (relative && !sharedCell) return

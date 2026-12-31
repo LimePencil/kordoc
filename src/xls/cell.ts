@@ -204,7 +204,7 @@ export function extractSheetCells(
   convertNum?: (n: number, ixfe: number) => CellValue,
   sstRuns?: Map<number, SstRun[]>,
   look?: { styles: HidingStyles; hides: SheetHides },
-  capture?: { collector: SheetCells; pageNumber: number; formats: SheetCell["numberFormat"][] },
+  capture?: { collector: SheetCells; pageNumber: number; formats: SheetCell["numberFormat"][]; sheetNames?: ReadonlyMap<number, string> },
 ): { sheet: RawSheet; endIndex: number } {
   const cells: RawCell[] = []
   const merges: MergeRange[] = []
@@ -237,13 +237,20 @@ export function extractSheetCells(
     else if (typeof raw === "boolean") cell = { ...at, type: "boolean", raw }
     else cell = { ...at, type: kind === "other" ? "error" : "string", raw }
     if (formats[ixfe]) cell.numberFormat = formats[ixfe]
+    let expanded: string | undefined
     if (rec.opcode === OP_FORMULA) {
       const end = rec.data.length >= 22 ? 22 + rec.data.readUInt16LE(20) : 0
-      cell.formula = !macro && !(rec.data[14] & 8) && end > 22 && end <= rec.data.length
-        ? formulaText(rec.data.subarray(22, end)) ?? true : true
+      cell.formula = true
       if (rec.data[22] === 1) groups?.add(cell, rec.data, records[i + 1])
+      else if (!macro && end > 22 && end <= rec.data.length) {
+        // 공유 표시가 남아 있어도 PtgExp 대신 식을 직접 저장한 칸이 있다.
+        const tokens = rec.data.subarray(22, end)
+        cell.formula = formulaText(tokens) ?? true
+        if (cell.formula === true && capture.sheetNames) expanded = formulaText(tokens, undefined, capture.sheetNames)
+      }
     }
     collector.add(cell)
+    if (expanded) collector.expandFormula(cell, expanded)
   }
   const add = (h: CellHeader, value: CellValue, kind: ValueKind, isst?: number, linkLabel?: string): void => {
     const { row, col, ixfe } = h
