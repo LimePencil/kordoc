@@ -9,18 +9,27 @@ const FUNCTIONS: Record<number, [name: string, min: number, max?: number]> = {
   28: ["LOOKUP", 2, 3], 29: ["INDEX", 2, 4], 30: ["REPT", 2], 31: ["MID", 3],
   32: ["LEN", 1], 33: ["VALUE", 1], 34: ["TRUE", 0], 35: ["FALSE", 0],
   36: ["AND", 1, 30], 37: ["OR", 1, 30], 38: ["NOT", 1], 39: ["MOD", 2],
-  46: ["VAR", 1, 30], 48: ["TEXT", 2], 63: ["RAND", 0], 64: ["MATCH", 2, 3],
+  40: ["DCOUNT", 3], 41: ["DSUM", 3], 42: ["DAVERAGE", 3], 43: ["DMIN", 3], 44: ["DMAX", 3],
+  45: ["DSTDEV", 3], 46: ["VAR", 1, 30], 47: ["DVAR", 3], 48: ["TEXT", 2],
+  56: ["PV", 3, 5], 57: ["FV", 3, 5], 58: ["NPER", 3, 5], 59: ["PMT", 3, 5], 60: ["RATE", 3, 6],
+  61: ["MIRR", 3], 62: ["IRR", 1, 2], 63: ["RAND", 0], 64: ["MATCH", 2, 3],
   65: ["DATE", 3], 66: ["TIME", 3], 67: ["DAY", 1], 68: ["MONTH", 1], 69: ["YEAR", 1],
   70: ["WEEKDAY", 1, 2], 71: ["HOUR", 1], 72: ["MINUTE", 1], 73: ["SECOND", 1],
   74: ["NOW", 0], 76: ["ROWS", 1], 77: ["COLUMNS", 1], 78: ["OFFSET", 3, 5],
-  82: ["SEARCH", 2, 3], 101: ["HLOOKUP", 3, 4], 102: ["VLOOKUP", 3, 4], 109: ["LOG", 1, 2],
+  82: ["SEARCH", 2, 3], 83: ["TRANSPOSE", 1], 86: ["TYPE", 1],
+  101: ["HLOOKUP", 3, 4], 102: ["VLOOKUP", 3, 4], 105: ["ISREF", 1], 109: ["LOG", 1, 2],
   111: ["CHAR", 1], 112: ["LOWER", 1], 113: ["UPPER", 1], 114: ["PROPER", 1],
   115: ["LEFT", 1, 2], 116: ["RIGHT", 1, 2], 117: ["EXACT", 2], 118: ["TRIM", 1],
   119: ["REPLACE", 4], 120: ["SUBSTITUTE", 3, 4], 121: ["CODE", 1], 124: ["FIND", 2, 3],
   126: ["ISERR", 1], 127: ["ISTEXT", 1], 128: ["ISNUMBER", 1], 129: ["ISBLANK", 1],
-  169: ["COUNTA", 1, 30], 183: ["PRODUCT", 1, 30], 193: ["STDEVP", 1, 30],
-  212: ["ROUNDUP", 2], 213: ["ROUNDDOWN", 2], 216: ["RANK", 2, 3], 221: ["TODAY", 0],
-  227: ["MEDIAN", 1, 30], 228: ["SUMPRODUCT", 1, 30], 321: ["SUMSQ", 1, 30],
+  140: ["DATEVALUE", 1], 141: ["TIMEVALUE", 1], 148: ["INDIRECT", 1, 2],
+  162: ["CLEAN", 1], 163: ["MDETERM", 1], 164: ["MINVERSE", 1], 165: ["MMULT", 2],
+  169: ["COUNTA", 1, 30], 183: ["PRODUCT", 1, 30], 184: ["FACT", 1], 190: ["ISNONTEXT", 1],
+  193: ["STDEVP", 1, 30], 194: ["VARP", 1, 30], 195: ["DSTDEVP", 3], 196: ["DVARP", 3],
+  197: ["TRUNC", 1, 2], 198: ["ISLOGICAL", 1], 199: ["DCOUNTA", 3],
+  212: ["ROUNDUP", 2], 213: ["ROUNDDOWN", 2], 216: ["RANK", 2, 3],
+  219: ["ADDRESS", 2, 5], 220: ["DAYS360", 2, 3], 221: ["TODAY", 0],
+  227: ["MEDIAN", 1, 30], 228: ["SUMPRODUCT", 1, 30], 235: ["DGET", 3], 321: ["SUMSQ", 1, 30],
   325: ["LARGE", 2], 326: ["SMALL", 2], 336: ["CONCATENATE", 1, 30], 337: ["POWER", 2],
   344: ["SUBTOTAL", 2, 30], 345: ["SUMIF", 2, 3], 346: ["COUNTIF", 2],
   347: ["COUNTBLANK", 1], 359: ["HYPERLINK", 1, 2],
@@ -43,12 +52,24 @@ type Expression = {
   branch?: { kind: "if" | "goto"; after: number; target: number }
 }
 
-// RgceLoc·RgceArea의 ColRelU는 상대 참조도 좌표로 저장한다. 행과 열의 상대 여부만 따로 읽는다.
-function address(row: number, field: number): string {
-  const col = field & 0x3fff
-  if (col > 255) return ""
+type Position = { row: number; col: number }
+
+export function a1(row: number, col: number, flags = 0xc000): string {
   const letters = (col >= 26 ? String.fromCharCode(64 + Math.floor(col / 26)) : "") + String.fromCharCode(65 + col % 26)
-  return (field & 0x4000 ? "" : "$") + letters + (field & 0x8000 ? "" : "$") + (row + 1)
+  return (flags & 0x4000 ? "" : "$") + letters + (flags & 0x8000 ? "" : "$") + (row + 1)
+}
+
+// [MS-XLS] 2.5.198.106·111. RefN·AreaN만 상대 축을 오프셋으로 저장한다.
+function address(row: number, field: number, origin?: Position) {
+  let col = field & 0x3fff
+  if (origin && (field & 0x8000)) row = (row + origin.row) & 0xffff
+  if (origin && (field & 0x4000)) {
+    const offset = col >= 0x2000 ? col - 0x4000 : col
+    if (Math.abs(offset) > 255) return
+    col = (origin.col + offset) & 0xff
+  }
+  if (col > 255) return
+  return { row, col, text: a1(row, col, field) }
 }
 
 function call(stack: Expression[], name: string, count: number, end: number): Expression | undefined {
@@ -70,11 +91,11 @@ function call(stack: Expression[], name: string, count: number, end: number): Ex
 }
 
 /**
- * BIFF8 CellParsedFormula의 rgce만 받아 등호를 뺀 A1 수식으로 옮긴다. 수식을 계산하지 않는다.
+ * BIFF8 rgce를 등호를 뺀 A1 수식으로 옮긴다. 수식을 계산하지 않는다.
  * [MS-XLS] 2.5.198.104 Rgce의 크기·스택·함수 중첩 한도를 적용한다.
- * 이름·다른 시트·공유 수식 등 별도 정보가 필요하거나 토큰이 불완전하면 식 전체를 생략한다.
+ * 이름·다른 시트 등 별도 정보가 필요하거나 토큰이 불완전하면 식 전체를 생략한다.
  */
-export function formulaText(tokens: Buffer): string | undefined {
+export function formulaText(tokens: Buffer, sharedCell?: Position): string | undefined {
   let size = tokens.length
   if (size > 1800) return
   const stack: Expression[] = []
@@ -155,18 +176,21 @@ export function formulaText(tokens: Buffer): string | undefined {
       const result = call(stack, name, count ?? min, at)
       if (!result) return
       stack.push(result)
-    } else if (kind === 0x24 || kind === 0x25) {
-      const area = kind === 0x25
+    } else if (kind === 0x24 || kind === 0x25 || kind === 0x2c || kind === 0x2d) {
+      const relative = kind === 0x2c || kind === 0x2d
+      if (relative && !sharedCell) return
+      const origin = relative ? sharedCell : undefined
+      const area = kind === 0x25 || kind === 0x2d
       if (at + (area ? 8 : 4) > tokens.length) return
       const firstRow = tokens.readUInt16LE(at), firstCol = tokens.readUInt16LE(at + (area ? 4 : 2))
-      const first = address(firstRow, firstCol)
+      const first = address(firstRow, firstCol, origin)
       if (!first) return
       if (area) {
         const lastRow = tokens.readUInt16LE(at + 2), lastCol = tokens.readUInt16LE(at + 6)
-        const last = address(lastRow, lastCol)
-        if (!last || lastRow < firstRow || (lastCol & 255) < (firstCol & 255)) return
-        literal(first + ":" + last)
-      } else literal(first)
+        const last = address(lastRow, lastCol, origin)
+        if (!last || last.row < first.row || last.col < first.col) return
+        literal(first.text + ":" + last.text)
+      } else literal(first.text)
       at += area ? 8 : 4
       size += area ? 4 : 2
     } else return

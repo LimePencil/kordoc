@@ -52,6 +52,7 @@ import type { SheetLink } from "../xlsx/sheet-links.js"
 import type { SheetCell } from "../types.js"
 import type { SheetCells } from "../xlsx/sheet-cells.js"
 import { formulaText } from "./formula-text.js"
+import { FormulaGroups } from "./formula-groups.js"
 
 export type CellValue = string | number | boolean | null
 
@@ -211,6 +212,7 @@ export function extractSheetCells(
   const formulaLinks: SheetLink[] = [] // HYPERLINK 수식 칸의 주소: 한 칸에 둘 다 있으면 HLink 를 쓰게 뒤에 붙인다(XLSX 와 같다)
   const bofOffset = records[bofIndex].offset
   const macro = decodeBof(records[bofIndex].data)?.dt === DT_MACRO
+  const groups = capture && !macro ? new FormulaGroups() : undefined
   // 이스케이프한 SST 글: 같은 문자열을 가리키는 칸은 한 글을 같이 쓴다($·< 가 든 문자열을 칸마다 새로 만들면 칸 수만큼 곱으로 커졌다)
   const escapedSst = new Map<number, string>()
   // 칸은 해당 형식의 열 끝 안만, 시트마다 표 칸 상한까지만 담는다. 종전엔 밖 칸도 객체로 다 만든 뒤 표로 펼 때 버려, MULRK 레코드
@@ -237,8 +239,9 @@ export function extractSheetCells(
     if (formats[ixfe]) cell.numberFormat = formats[ixfe]
     if (rec.opcode === OP_FORMULA) {
       const end = rec.data.length >= 22 ? 22 + rec.data.readUInt16LE(20) : 0
-      cell.formula = !macro && end > 22 && end <= rec.data.length
+      cell.formula = !macro && !(rec.data[14] & 8) && end > 22 && end <= rec.data.length
         ? formulaText(rec.data.subarray(22, end)) ?? true : true
+      if (rec.data[22] === 1) groups?.add(cell, rec.data, records[i + 1])
     }
     collector.add(cell)
   }
@@ -426,6 +429,7 @@ export function extractSheetCells(
     i++
   }
 
+  if (capture && !capture.collector.full) groups?.expand(capture.collector)
   for (const l of formulaLinks) links.push(l)
   return {
     sheet: {
