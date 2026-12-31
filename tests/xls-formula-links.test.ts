@@ -100,10 +100,21 @@ test("BIFF8 외부 함수와 DDE 항목은 원본 경로·서버를 제외하고
   assert.deepEqual(await read(records, globals), ["'[1]'!MYFUNC()", "'[2]'!'it''s,1'", true, true])
 })
 
-test("BIFF8 자기 문서의 XTI 양 끝이 모두 삭제된 경우에만 #REF! 뒤에 참조 좌표를 남긴다", async () => {
+test("BIFF8 음수 시트 번호는 자기 문서의 XTI 양 끝이 모두 -1일 때만 #REF! 뒤에 좌표를 남긴다", async () => {
   const globals = [self, table([0, -1, -1], [0, -1, 1], [0, 1, -1], [0, -2, -2], [1, -1, -1])]
   const cells = [ref(0), area(0), ref(1), area(2), ref(3), ref(4)].map((t, i) => formula(i, t))
   assert.deepEqual(await read(cells, globals), ["#REF!A5", "SUM(#REF!B$2:$C7)", true, true, true, true])
+})
+
+test("BIFF8 전체 시트 목록을 벗어난 단일 시트 참조는 SupBook의 ctab과 무관하게 #REF!와 좌표를 남긴다", async () => {
+  const links = table([0, 3, 3], [0, 5, 5], [0, 2, 2], [0, 2, 3], [0, 4, 3])
+  const plusOne = Buffer.concat([ref(0), Buffer.of(0x1e, 1, 0, 0x03)])
+  const cells = [plusOne, area(1), ref(2), ref(3), ref(4)].map((t, i) => formula(i, t))
+  for (const ctab of [4, 1]) {
+    const globals = [rec(0x01ae, words(ctab, 0x0401)), links]
+    assert.deepEqual(await read(cells, globals), ["#REF!A5+1", "SUM(#REF!B$2:$C7)", "'가''을'!A5", true, true])
+    assert.deepEqual(await read(cells, globals, [1, 2]), [true, true, true, true, true])
+  }
 })
 
 test("BIFF8 외부 이름은 전역과 시트 범위를 구별하고 잘린 정의는 제외한다", async () => {
