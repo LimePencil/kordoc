@@ -307,10 +307,12 @@ export function extractSheetCells(
     if (look && (xf || runs) && value !== null && value !== "") markCell(look.hides, row, col, xf, kind, runs)
   }
 
+  let ended = false
   let i = bofIndex + 1
   while (i < records.length) {
     const rec = records[i]
     if (rec.opcode === OP_EOF) {
+      ended = rec.data.length === 0
       i++
       break
     }
@@ -467,7 +469,10 @@ export function extractSheetCells(
     i++
   }
 
-  if (capture && !capture.collector.full) groups?.expand(capture.collector, capture.sheetNames, capture.definedName)
+  if (capture && !capture.collector.full) {
+    const complete = ended && !capped && !firstErrorRowByKind.has("record")
+    groups?.expand(capture.collector, complete, capture.sheetNames, capture.definedName)
+  }
   for (const l of formulaLinks) links.push(l)
   return {
     sheet: {

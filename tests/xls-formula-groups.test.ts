@@ -48,6 +48,46 @@ test("BIFF8 공유 수식은 실제로 가리킨 칸마다 행·열 오프셋을
   ])
 })
 
+test("BIFF8 cUse가 커도 시트 끝까지 확인한 공유식 포인터만 푼다", async () => {
+  const key = exp(0, 1)
+  const tokens = hex("4c0000ffff")
+  const file = makeXls([{ name: "공유", records: [
+    formula(0, 1, key), group([0, 1, 1, 1], tokens, 3), formula(1, 1, key),
+    formula(2, 1, exp(2, 1)), group([2, 5, 1, 1], tokens, 3),
+    number(3, 1, 24), formula(5, 1, exp(2, 1), true, hex("020007000000ffff")),
+  ] }])
+  const r = await parse(file, { sheetCells: true })
+  assert.ok(r.success)
+  const first = { kind: "shared", ref: "B1:B2" }
+  const second = { kind: "shared", ref: "B3:B6" }
+  assert.deepEqual(r.sheetCells?.map(c => [c.row, c.raw, c.formula, c.formulaInfo]), [
+    [0, 17, "A1", first], [1, 17, "A2", first], [2, 17, "A3", second],
+    [3, 24, undefined, undefined], [5, "#DIV/0!", "A6", second],
+  ])
+})
+
+test("BIFF8 cUse 불일치에 중복·범위·표시 충돌 또는 시트 절단이 겹치면 복원하지 않는다", async () => {
+  const key = exp(0, 0)
+  const start = [formula(0, 0, key), group([0, 1, 0, 0], hex("1e0100"), 3)]
+  const member = formula(1, 0, key)
+  const file = makeXls([
+    { name: "중복", records: [...start, member, member] },
+    { name: "다른값", records: [...start, member, number(1, 0, 18)] },
+    { name: "범위", records: [...start, member, formula(2, 0, key)] },
+    { name: "표시", records: [...start, formula(1, 0, key, false)] },
+    { name: "절단", records: [...start, member, rec(0x0809, u16(0x0600, 0x10))] },
+    { name: "부족", records: [formula(0, 0, key), group([0, 1, 0, 0], hex("1e0100"), 1), member] },
+    { name: "배열", records: [formula(0, 0, key, false), group([0, 1, 0, 0], hex("1e0100"))] },
+  ])
+  const r = await parse(file, { sheetCells: true })
+  assert.ok(r.success)
+  assert.equal(r.sheetCells?.length, 16)
+  for (const c of r.sheetCells!) {
+    assert.equal(c.formula, c.raw === 18 ? undefined : true)
+    assert.equal(c.formulaInfo, undefined)
+  }
+})
+
 test("BIFF8 공유 범위 참조 양끝은 서로 독립이고 상대 좌표는 시트 끝에서 순환한다", async () => {
   const file = makeXls([{ name: "합계", records: [
     formula(0, 0, exp(0, 0)), group([0, 1, 0, 0], hex("4cffffffff"), 2),

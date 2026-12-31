@@ -9,6 +9,7 @@ import { OP_ARRAY, OP_SHRFMLA, OP_TABLE, type BiffRecord } from "./record.js"
 type Group = {
   r1: number; r2: number; c1: number; c2: number
   count: number
+  conflict?: boolean
   cells: SheetCell[]
 } & ({ kind: "shared" | "array"; tokens: Buffer; extra?: Buffer } | { kind: "table"; text: string })
 
@@ -27,7 +28,7 @@ function definition(record: BiffRecord | undefined, cell: SheetCell, shared: boo
   if (!shared && (cell.row !== r1 || cell.col !== c1)) return
   const area = (r2 - r1 + 1) * (c2 - c1 + 1)
   const count = shared ? data[7] : area
-  if (!count || count > area) return
+  if (!count) return
   return { r1, r2, c1, c2, count, kind: shared ? "shared" : "array", tokens: data.subarray(start, end), extra, cells: [] }
 }
 
@@ -37,13 +38,18 @@ export class FormulaGroups {
   private readonly groups = new Map<number, Group | undefined>()
 
   add(cell: SheetCell, data: Buffer, next: BiffRecord | undefined): void {
-    if (data.length !== 27 || data.readUInt16LE(20) !== 5) return
+    if (data.length < 27) return
     const shared = !!(data[14] & 8), table = data[22] === 2
-    if (table ? shared : data[22] !== 1) return
     const row = data.readUInt16LE(23), col = data.readUInt16LE(25)
     if (col > 255) return
     const key = row * 256 + col
-    if (cell.row === row && cell.col === col) {
+    if (data.length !== 27 || data.readUInt16LE(20) !== 5 || (table ? shared : data[22] !== 1)) {
+      const group = this.groups.get(key)
+      if (group) group.conflict = true
+      return
+    }
+    const anchor = cell.row === row && cell.col === col
+    if (anchor) {
       if (this.groups.has(key)) this.groups.set(key, undefined)
       else if (table) {
         if (next?.opcode !== OP_TABLE) return
@@ -53,11 +59,16 @@ export class FormulaGroups {
         const master = definition(next, cell, shared)
         if (master) this.groups.set(key, master)
       }
-    } else if (next?.opcode === OP_ARRAY || next?.opcode === OP_SHRFMLA || next?.opcode === OP_TABLE) return
+    }
     const group = this.groups.get(key)
-    if (!group || table !== (group.kind === "table") || shared !== (group.kind === "shared")) return
+    if (!group) return
     const { r1, r2, c1, c2, cells } = group
-    if (cell.row < r1 || cell.row > r2 || cell.col < c1 || cell.col > c2) return
+    if ((!anchor && (next?.opcode === OP_ARRAY || next?.opcode === OP_SHRFMLA || next?.opcode === OP_TABLE))
+      || table !== (group.kind === "table") || shared !== (group.kind === "shared")
+      || cell.row < r1 || cell.row > r2 || cell.col < c1 || cell.col > c2) {
+      group.conflict = true
+      return
+    }
     const prev = cells.at(-1)
     if (cells.length >= group.count || (prev && (cell.row < prev.row || (cell.row === prev.row && cell.col <= prev.col)))) {
       this.groups.set(key, undefined)
@@ -66,10 +77,34 @@ export class FormulaGroups {
     cells.push(cell)
   }
 
-  expand(collector: SheetCells, sheetNames?: FormulaSheets, definedName?: DefinedName): void {
+  // 일부 문서는 ShrFmla.cUse가 범위 넓이보다도 크다. 시트가 온전하면 실제 참조만 쓰되
+  // 같은 좌표에 다른 값까지 기록한 경우는 제외한다. 불일치가 있는 시트에서만 한 번 검사한다.
+  private duplicateCounts(cells: SheetCell[]): Map<number, number> {
+    const counts = new Map<number, number>()
+    for (const group of this.groups.values()) {
+      if (group?.kind !== "shared" || group.conflict || group.cells.length === group.count) continue
+      for (const cell of group.cells) counts.set(cell.row * 256 + cell.col, 0)
+    }
+    if (!counts.size) return counts
+    const page = cells.at(-1)?.pageNumber
+    for (let i = cells.length - 1; i >= 0 && cells[i].pageNumber === page; i--) {
+      const key = cells[i].row * 256 + cells[i].col
+      const n = counts.get(key)
+      if (n !== undefined) counts.set(key, n + 1)
+    }
+    return counts
+  }
+
+  expand(collector: SheetCells, complete: boolean, sheetNames?: FormulaSheets, definedName?: DefinedName): void {
+    let counts: Map<number, number> | undefined
     const context = definedName && { definedName }
     for (const group of this.groups.values()) {
-      if (!group || group.cells.length !== group.count) continue
+      if (!group) continue
+      if (group.cells.length !== group.count) {
+        if (!complete || group.kind !== "shared" || group.conflict) continue
+        counts ??= this.duplicateCounts(collector.cells)
+        if (group.cells.some(cell => counts!.get(cell.row * 256 + cell.col) !== 1)) continue
+      }
       const { r1, c1, r2, c2, cells } = group
       if (group.kind === "table") {
         for (const cell of cells) if (!collector.expandFormula(cell, group.text)) return
