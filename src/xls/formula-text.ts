@@ -1,3 +1,4 @@
+import type { FormulaSheets } from "./formula-links.js"
 import type { DefinedName } from "./defined-names.js"
 
 /** [MS-XLS] 2.5.198.17 Ftab. 인자 수가 고정이면 하나, 가변이면 최솟값과 최댓값을 적는다. */
@@ -157,7 +158,7 @@ function call(stack: Expression[], name: string | undefined, count: number, end:
  * [MS-XLS] 2.5.198.104 Rgce의 크기·스택·함수 중첩 한도를 적용한다.
  */
 export function formulaText(
-  tokens: Buffer, sharedCell?: Position, sheetNames?: ReadonlyMap<number, string>,
+  tokens: Buffer, sharedCell?: Position, sheetNames?: FormulaSheets,
   context?: {
     ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName; nameIndices?: number[]
     legacy?: boolean; onBlock?: (name: "IF" | "END.IF") => void
@@ -292,19 +293,27 @@ export function formulaText(
         literal(name)
       }
       at += 4
-    } else if (kind === 0x3a) { // PtgRef3d = ixti + RgceLoc
-      if (at + 6 > tokens.length || !sheetNames) return
-      const sheet = sheetNames.get(tokens.readUInt16LE(at))
-      const ref = address(tokens.readUInt16LE(at + 2), tokens.readUInt16LE(at + 4))
-      if (!sheet || !ref) return
-      literal(sheet + ref.text)
+    } else if (kind === 0x39) { // PtgNameX
+      if (at + 6 > tokens.length) return
+      const names = sheetNames?.linkedNames?.get(tokens.readUInt16LE(at))
+      const name = names?.[tokens.readUInt32LE(at + 2) - 1]
+      if (!name) return
+      if (name.kind === "item") literal(name.text)
+      else stack.push({ text: space + name.text, precedence: 8, depth: 0, callable: true })
       at += 6
-      size += 2
-    } else if (kind === 0x24 || kind === 0x25 || kind === 0x2c || kind === 0x2d) {
+    } else if (kind === 0x24 || kind === 0x25 || kind === 0x2c || kind === 0x2d || kind === 0x3a || kind === 0x3b) {
+      let prefix = ""
+      if (kind === 0x3a || kind === 0x3b) { // PtgRef3d·PtgArea3d
+        if (at + 2 > tokens.length) return
+        const sheet = sheetNames?.get(tokens.readUInt16LE(at))
+        if (!sheet) return
+        prefix = sheet
+        at += 2
+      }
       const relative = kind === 0x2c || kind === 0x2d
       if (relative && !sharedCell) return
       const origin = relative ? sharedCell : undefined
-      const area = kind === 0x25 || kind === 0x2d
+      const area = kind === 0x25 || kind === 0x2d || kind === 0x3b
       if (at + (area ? 8 : 4) > tokens.length) return
       const firstRow = tokens.readUInt16LE(at), firstCol = tokens.readUInt16LE(at + (area ? 4 : 2))
       const first = address(firstRow, firstCol, origin)
@@ -313,8 +322,8 @@ export function formulaText(
         const lastRow = tokens.readUInt16LE(at + 2), lastCol = tokens.readUInt16LE(at + 6)
         const last = address(lastRow, lastCol, origin)
         if (!last || last.row < first.row || last.col < first.col) return
-        literal(first.text + ":" + last.text)
-      } else literal(first.text)
+        literal(prefix + first.text + ":" + last.text)
+      } else literal(prefix + first.text)
       at += area ? 8 : 4
       size += area ? 4 : 2
     } else return

@@ -1,3 +1,4 @@
+import type { FormulaSheets } from "./formula-links.js"
 import type { DefinedName } from "./defined-names.js"
 import type { SheetCell } from "../types.js"
 import type { SheetCells } from "../xlsx/sheet-cells.js"
@@ -57,7 +58,7 @@ export class FormulaGroups {
     cells.push(cell)
   }
 
-  expand(collector: SheetCells, sheetNames?: ReadonlyMap<number, string>, definedName?: DefinedName): void {
+  expand(collector: SheetCells, sheetNames?: FormulaSheets, definedName?: DefinedName): void {
     const context = definedName && { definedName }
     for (const group of this.groups.values()) {
       if (!group || group.cells.length !== group.count) continue

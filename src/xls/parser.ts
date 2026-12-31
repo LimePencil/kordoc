@@ -23,6 +23,7 @@ import type {
 import { KordocError } from "../utils.js"
 import { blocksToMarkdown, MAX_TABLE_CELLS, type TableCellBudget } from "../table/builder.js"
 import { parseLenientCfb } from "../hwp5/cfb-lenient.js"
+import { formulaSheets, validSheetName } from "./formula-links.js"
 import { DefinedNames } from "./defined-names.js"
 import { workbookStreamNames } from "./workbook-stream.js"
 import { summaryInfoMetadata } from "../hwp5/summary-info.js"
@@ -262,54 +263,21 @@ export function findSheetBofIndex(records: BiffRecord[], lbPlyPos: number): numb
   return start.offset === lbPlyPos || records[lo - 1]?.opcode === OP_EOF ? lo : -1
 }
 
-// [MS-XLS] SupBook·ExternSheet·XTI. 자기 문서의 단일 워크시트만 연결한다.
 // 시트 번호는 손상되거나 선택하지 않은 항목도 포함한 BoundSheet8 순서다.
-function formulaSheets(records: BiffRecord[], globals: GlobalsResult, pages: ReadonlySet<number>) {
-  let book = -1, self = -1, table: Buffer | undefined
-  for (let i = 1; i < globals.endIndex; i++) {
-    const { opcode, data } = records[i]
-    if (opcode === 0x01ae) { // SupBook
-      book++
-      if (data.length === 4 && data.readUInt16LE(2) === 0x0401) {
-        if (self !== -1) return
-        self = book
-      }
-    } else if (opcode === 0x0017) { // ExternSheet
-      if (table || self < 0 || data.length < 2 || data.length !== 2 + data.readUInt16LE(0) * 6) return
-      table = data
-    }
-  }
-  if (!table || globals.sheets.length > 0x8000) return
-  const valid = formulaSheetNames(records, globals, pages)
-  if (!valid) return
-  const sheets = new Map<number, string>()
-  for (let at = 2; at < table.length; at += 6) {
-    const index = table.readInt16LE(at + 2)
-    if (table.readUInt16LE(at) !== self || index !== table.readInt16LE(at + 4) || !pages.has(index + 1)) continue
-    const name = valid.get(index + 1)
-    if (name) sheets.set((at - 2) / 6, name)
-  }
-  return sheets.size ? sheets : undefined
-}
-
-// Lbl.itab은 BoundSheet8 순서를 1부터 센다.
 function formulaSheetNames(records: BiffRecord[], globals: GlobalsResult, pages: ReadonlySet<number>) {
+  if (globals.sheets.length > 0x8000) return
+  const sheets = new Map<number, string>()
   const names = new Set<string>(), offsets = new Set<number>()
-  for (const sheet of globals.sheets) {
+  for (const [index, sheet] of globals.sheets.entries()) {
     if (!sheet) continue
     const key = sheet.name.toUpperCase()
     if (names.has(key) || offsets.has(sheet.lbPlyPos)) return
     names.add(key)
     offsets.add(sheet.lbPlyPos)
-  }
-  const sheets = new Map<number, string>()
-  for (const page of pages) {
-    const sheet = globals.sheets[page - 1]
-    if (!sheet?.complete || sheet.dt !== 0 || !sheet.name || sheet.name.length > 31) continue
-    if (/^'|'$|[\u0000-\u001f\ud800-\udfff\\/:?*[\]]/u.test(sheet.name)) continue
+    if (!pages.has(index + 1) || !sheet.complete || sheet.dt !== 0 || !validSheetName(sheet.name)) continue
     const bof = records[findSheetBofIndex(records, sheet.lbPlyPos)]
     if (bof?.offset !== sheet.lbPlyPos || decodeBof(bof.data)?.dt !== DT_WORKSHEET || bof.data.readUInt16LE(0) !== 0x0600) continue
-    sheets.set(page, "'" + sheet.name.replaceAll("'", "''") + "'!")
+    sheets.set(index + 1, "'" + sheet.name.replaceAll("'", "''") + "'!")
   }
   return sheets.size ? sheets : undefined
 }
@@ -444,8 +412,8 @@ export function parseXlsDocumentSync(
   }
 
   const { pages, pageCount } = selectSheets(globals.sheets.length, options, warnings)
-  const sheetNames = collector && formulaSheets(records, globals, pages)
-  const localSheets = globals.definedNames.size ? formulaSheetNames(records, globals, pages) : undefined
+  const localSheets = collector && formulaSheetNames(records, globals, pages)
+  const sheetNames = collector && formulaSheets(records, globals.endIndex, localSheets)
 
   const allBlocks: IRBlock[] = []
   const invisible = invisibleLog()

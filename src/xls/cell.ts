@@ -1,3 +1,4 @@
+import type { FormulaSheets } from "./formula-links.js"
 /**
  * BIFF8 Worksheet 서브스트림의 셀 레코드 → RawCell 변환.
  *
@@ -207,7 +208,7 @@ export function extractSheetCells(
   look?: { styles: HidingStyles; hides: SheetHides },
   capture?: {
     collector: SheetCells; pageNumber: number; formats: SheetCell["numberFormat"][]
-    sheetNames?: ReadonlyMap<number, string>; ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName
+    sheetNames?: FormulaSheets; ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName
   },
 ): { sheet: RawSheet; endIndex: number } {
   const cells: RawCell[] = []
