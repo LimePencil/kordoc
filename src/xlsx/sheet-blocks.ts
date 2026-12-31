@@ -10,10 +10,10 @@
  * 칸 수로는 예산의 3%·29%). 예산을 넘는 시트는 뒤 행을 자르고 TRUNCATED_TABLE 경고를 낸다.
  */
 
-import type { CellContext, IRBlock, IRTable, ParseOptions, ParseWarning, SheetMerge } from "../types.js"
+import type { IRBlock, IRCell, IRTable, ParseOptions, ParseWarning, SheetMerge } from "../types.js"
 import { firstPages } from "../page-range.js"
 import { escapeLiteralTags } from "../script-tags.js"
-import { buildTable, claimTableCells, escapeLiteralDollar, MAX_TABLE_CELLS, newTableCellBudget, SPARSE_GRID_RATIO, type TableCellBudget } from "../table/builder.js"
+import { claimTableCells, escapeLiteralDollar, finishTableGrid, MAX_TABLE_CELLS, newTableCellBudget, SPARSE_GRID_RATIO, type TableCellBudget } from "../table/builder.js"
 
 export type { SheetMerge }
 
@@ -170,6 +170,7 @@ export function sheetToBlocks(
       code: "TRUNCATED_TABLE",
     })
     keepRows.length = rowCap
+    if (!rowCap) return finish()
   }
   // 글자 예산: 남은 행·열 칸 글 길이를 행마다 더해 예산을 넘는 행부터 뺀다. 칸 글은 공유 문자열을 가리킬 뿐이라 여기까지는 작다
   if (textBudget) {
@@ -213,9 +214,10 @@ export function sheetToBlocks(
   // 줄인다. 칸마다 한 번만 표시하니 병합 수와 무관하게 일이 칸 수에 묶인다(종전엔 시트 전체를 덮는 병합 1,000개가 병합마다
   // 칸 20만 개 키를 만들어 22초였다)
   const keepCols = keepAnchoredEmptyCols ? Array.from({ length: width }, (_, c) => c) : [...used].sort((a, b) => a - b)
-  const covered = new Uint8Array(keepRows.length * width) // 칸 번호 = 표 행 × width + 표 열
+  // 최종 격자에 병합 칸을 먼저 놓고 남은 자리를 채운다. 이렇게 하면 별도 점유 격자가 필요 없다.
+  const grid = keepRows.map(() => new Array<IRCell>(width))
+  const anchorCols = new Set<number>()
   const coveredCells: NonNullable<IRTable["coveredCells"]> = []
-  const mergeMap = new Map<number, { colSpan: number; rowSpan: number; text: string }>()
   // 남은 행·열 목록은 오름차순이다: 병합마다 목록 전체를 거르면 행마다 병합이 있는 시트가 제곱 시간이었다(16만 행 30초) → 이분 탐색으로 범위만
   const lower = (a: number[], v: number) => { let lo = 0, hi = a.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (a[mid] < v) lo = mid + 1; else hi = mid } return lo }
   for (const m of merges) {
@@ -223,43 +225,38 @@ export function sheetToBlocks(
     // 병합이 덮는 표 행 [i0, i1)·표 열 [j0, j1)
     const i0 = lower(keepRows, m.r1), i1 = lower(keepRows, m.r2 + 1)
     const j0 = lower(keepCols, m.c1), j1 = lower(keepCols, m.c2 + 1)
-    if (i0 >= i1 || j0 >= j1 || covered[i0 * width + j0]) continue
+    if (i0 >= i1 || j0 >= j1 || grid[i0][j0]) continue
     let j2 = j0 + 1
-    while (j2 < j1 && !covered[i0 * width + j2]) j2++
+    while (j2 < j1 && !grid[i0][j2]) j2++
     let i2 = i0 + 1
-    grow: for (; i2 < i1; i2++) for (let j = j0; j < j2; j++) if (covered[i2 * width + j]) break grow
+    grow: for (; i2 < i1; i2++) for (let j = j0; j < j2; j++) if (grid[i2][j]) break grow
     let text = ""
     for (let i = i0; i < i2; i++) {
       const row = keepRows[i], cells = rows.get(row)!
       for (let j = j0; j < j2; j++) {
-        covered[i * width + j] = 1
+        if (i !== i0 || j !== j0) grid[i][j] = { text: "", colSpan: 1, rowSpan: 1 }
         const col = keepCols[j], value = cells[col]
         if (!value) continue
         if (!text) text = value
         else if (value !== text && value.trim()) coveredCells.push({ row, col, text: value })
       }
     }
-    mergeMap.set(i0 * width + j0, { colSpan: j2 - j0, rowSpan: i2 - i0, text })
+    grid[i0][j0] = { text: text.trim(), colSpan: j2 - j0, rowSpan: i2 - i0 }
+    if (keepAnchoredEmptyCols) anchorCols.add(j0)
   }
 
-  // CellContext[][] → buildTable (2-pass)
-  const cellRows: CellContext[][] = []
-  for (let ri = 0; ri < keepRows.length; ri++) {
-    const cells = rows.get(keepRows[ri])
-    const row: CellContext[] = []
-    for (let ci = 0; ci < keepCols.length; ci++) {
-      const key = ri * width + ci
-      const merge = covered[key] ? mergeMap.get(key) : undefined
-      if (covered[key] && !merge) continue // 병합 머리가 아닌 덮인 칸
-      row.push({ text: merge ? merge.text : cells?.[keepCols[ci]] ?? "", colSpan: merge?.colSpan ?? 1, rowSpan: merge?.rowSpan ?? 1 })
+  for (let i = 0; i < keepRows.length; i++) {
+    const cells = rows.get(keepRows[i])!
+    const row = grid[i]
+    for (let j = 0; j < width; j++) {
+      if (row[j]) continue
+      row[j] = { text: cells[keepCols[j]]?.trim() ?? "", colSpan: 1, rowSpan: 1 }
+      if (keepAnchoredEmptyCols) anchorCols.add(j)
     }
-    cellRows.push(row)
   }
 
-  const table = buildTable(cellRows, { keepAnchoredEmptyCols, maxRows: rowCap, maxCols: keepCols.length })
-  if (!table.rows) return finish()
-  // 표 행·열 → 원본 시트 행·열. buildTable 은 행을 빼지 않고 열은 뒤쪽 빈 열만 자르므로 앞에서부터 표 크기만큼이다
-  table.sourceRows = keepRows.slice(0, table.rows)
+  const table = finishTableGrid(grid, anchorCols, new Set(), { keepAnchoredEmptyCols })
+  table.sourceRows = keepRows
   table.sourceCols = keepCols.slice(0, table.cols)
   if (coveredCells.length) table.coveredCells = coveredCells
   blocks.push({ type: "table", table, pageNumber: sheetIndex + 1 })

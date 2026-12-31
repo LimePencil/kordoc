@@ -68,7 +68,7 @@ export function tableBudgetWarning(budget: TableCellBudget): ParseWarning | unde
 }
 
 export interface BuildTableOptions {
-  /** 행 수 상한 (기본 MAX_ROWS). 시트 파서가 열 수에 맞춰 칸 예산(MAX_TABLE_CELLS) 안에서 늘린다 (xlsx/sheet-blocks.ts) */
+  /** 행 수 상한. 지정하지 않으면 열 수와 칸 예산(MAX_TABLE_CELLS)으로 정한다 */
   maxRows?: number
   /** 실제 셀 앵커가 있는 빈 후행 열(서식 문서의 입력란)을 보존한다 (#47).
    *  앵커 없는 유령 열(span 인플레이션)은 이 옵션과 무관하게 트림.
@@ -79,7 +79,7 @@ export interface BuildTableOptions {
    *  ParseOptions.keepEmptyParagraphs 연동 — 파서가 문단별로 이미 정돈한 텍스트를
    *  `\n` 결합해 넘기는 경로 전용. 기본 false: 종전대로 trim. */
   keepEmptyParagraphs?: boolean
-  /** 열 수 상한 (기본 MAX_COLS) — 시트는 칸 예산 안에서 늘린다 (xlsx/sheet-blocks) */
+  /** 열 수 상한 (기본 MAX_COLS) */
   maxCols?: number
   /** 문서 표 칸 예산. 주면 격자를 깔기 전에 claimTableCells 로 묻고, 안 되면 빈 표(rows 0)를 돌려준다(호출측이 칸 글을 문단으로) */
   budget?: TableCellBudget
@@ -160,7 +160,7 @@ export function buildTable(rows: CellContext[][], options?: BuildTableOptions): 
     }
   }
 
-  return trimAndReturn(grid, numRows, maxCols, anchorCols, tableCols, options)
+  return finishTableGrid(grid, anchorCols, tableCols, options)
 }
 
 /**
@@ -234,7 +234,7 @@ function buildTableDirect(rows: CellContext[][], numRows: number, options?: Buil
     }
   }
 
-  return trimAndReturn(grid, numRows, maxCols, anchorCols, tableCols, options)
+  return finishTableGrid(grid, anchorCols, tableCols, options)
 }
 
 /** 칸이 중첩표를 품었나 — 파서가 칸에 실어 보낸 blocks(HWPX CellCtxEx·HWP AddressedCell). 빈 서명·체크 칸 표는 글이 없다 */
@@ -245,7 +245,8 @@ function holdsTable(cell: CellContext): boolean {
 /** 빈 후행 열 제거 후 IRTable 반환 — 기본 텍스트 기준 전부, keepAnchoredEmptyCols면 앵커 없는 유령 열만 (#47).
  *  중첩표 앵커가 있는 열은 글이 없어도 남긴다 — 결재표 마지막 열이 빈 서명·체크 칸 표뿐이면 열째 잘려 중첩표가
  *  사라지거나(HWP) 칸 주소가 잘린 열을 가리켜 서수 폴백으로 엉뚱한 칸에 붙었다(HWPX) */
-function trimAndReturn(grid: IRCell[][], numRows: number, maxCols: number, anchorCols: Set<number>, tableCols: Set<number>, options?: BuildTableOptions): IRTable {
+export function finishTableGrid(grid: IRCell[][], anchorCols: Set<number>, tableCols: Set<number>, options?: BuildTableOptions): IRTable {
+  const numRows = grid.length, maxCols = grid[0].length
   let minCols = 0
   if (options?.keepSpannedCols) {
     for (const row of grid) {
