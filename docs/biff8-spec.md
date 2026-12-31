@@ -166,6 +166,15 @@ if fDiv100: num /= 100
 
 Markdown에는 저장된 결과를 표시한다. `sheetCells: true`로 읽으면 해석할 수 있는 식을 `formula`로 받는다. 매크로 시트이거나 식을 해석할 수 없으면 `true`만 남긴다. 수식을 실행하지 않는다.
 
+일반 시트에서는 [Ftab](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/00b5dd7d-51ca-4938-b7b7-483fe0e5933b) 함수와 [Cetab](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/0b8acba5-86d2-4854-836e-0afaee743d44) 명령을 구분하고 인수 수를 확인한다. 인수가 하나인 블록 IF는 같은 열 아래에 대응하는 END.IF가 있어야 한다. 명령은 식의 마지막에 있는 가변 인수 토큰만 받는다.
+
+일부 넥셀 문서에는 다음 두 가지 표기가 있다.
+
+- 고정 인수 함수 번호 `0x01e0`은 [MS-XLSB 함수표](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/90a52fcb-ce63-497f-a3d3-173c42d82242)의 IFERROR에 해당한다. BIFF8 통합 문서에서는 같은 문서에 `_xlfn.IFERROR` 함수 선언이 있을 때만 적용한다.
+- 구형 함수가 들어 있는 식의 마지막 IF에서 두 이동 표지가 모두 0인 경우가 있다. 인수가 세 개이고 [조건과 두 갈래의 이동 거리](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/6cdf7d38-d08c-4e56-bd2f-6c82b8da752e)가 모두 맞아야 읽는다.
+
+[PtgName](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/5f05c166-dfe3-4bbf-85aa-31c09c0258c0)의 번호는 통합 문서의 [Lbl](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/d148e898-4504-4841-a793-ee85f3ea9eef) 순서로 확인한다. 이름과 정의가 모두 비어 있는 항목은 `#NAME?`로 표시하고 `formulaNameIndices`에 원래 번호를 보존한다. 항목 자체가 없거나 실제 오류 리터럴과 빈 이름 참조가 섞여 출처를 구별할 수 없으면 `formula: true`를 유지한다.
+
 같은 시트의 [PtgExp](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/f9aa266f-f1e9-4341-a232-e9f7ec94b8f1)가 가리키는 기준 칸에서 범위를 확인한다. [ShrFmla](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/984826cc-8bb7-412b-9907-7bbb9b08b4ad)는 각 칸의 상대 주소를 적용하고 [Array](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/c6ee7512-d6ec-4d81-8dfb-a01a744a1f39)는 같은 식을 쓴다. 범위에 좌표만 있는 빈 칸은 만들지 않는다.
 
 ---
