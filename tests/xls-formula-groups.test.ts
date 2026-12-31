@@ -66,9 +66,24 @@ test("BIFF8 cUse가 커도 시트 끝까지 확인한 공유식 포인터만 푼
   ])
 })
 
-test("BIFF8 cUse 불일치에 중복·범위·표시 충돌 또는 시트 절단이 겹치면 복원하지 않는다", async () => {
+test("BIFF8 cUse가 0이어도 공유식을 직접 가리킨 칸의 상대 참조를 푼다", async () => {
+  const key = exp(6, 5)
+  const file = makeXls([{ name: "공유", records: [
+    formula(6, 5, key), group([6, 9, 5, 5], hex("4c0000fdc0 4c0000ffc0 05"), 0),
+    formula(7, 5, key), number(8, 5, 24), formula(9, 5, key),
+  ] }])
+  const r = await parse(file, { sheetCells: true })
+  assert.ok(r.success)
+  const info = { kind: "shared", ref: "F7:F10" }
+  assert.deepEqual(r.sheetCells?.map(c => [c.row, c.raw, c.formula, c.formulaInfo]), [
+    [6, 17, "C7*E7", info], [7, 17, "C8*E8", info],
+    [8, 24, undefined, undefined], [9, 17, "C10*E10", info],
+  ])
+})
+
+for (const uses of [3, 0]) test(`BIFF8 cUse=${uses}에 중복·범위·표시 충돌 또는 시트 절단이 겹치면 복원하지 않는다`, async () => {
   const key = exp(0, 0)
-  const start = [formula(0, 0, key), group([0, 1, 0, 0], hex("1e0100"), 3)]
+  const start = [formula(0, 0, key), group([0, 1, 0, 0], hex("1e0100"), uses)]
   const member = formula(1, 0, key)
   const file = makeXls([
     { name: "중복", records: [...start, member, member] },
