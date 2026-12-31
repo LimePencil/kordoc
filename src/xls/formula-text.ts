@@ -106,10 +106,12 @@ const ERRORS: Record<number, string> = {
 }
 
 // [MS-XLS] 2.5.198.25 PtgAdd ~ PtgRange. 우선순위가 높을수록 먼저 묶는다.
+// 합집합은 값 연산에 쓰일 때도 괄호를 쳐야 상위 함수가 쉼표를 인자 구분자로 읽지 않는다.
+const UNION = 0
 const BINARY: [symbol: string, precedence: number][] = [
   ["+", 3], ["-", 3], ["*", 4], ["/", 4], ["^", 5], ["&", 2],
   ["<", 1], ["<=", 1], ["=", 1], [">=", 1], [">", 1], ["<>", 1],
-  [" ", 9], [",", 8], [":", 10],
+  [" ", 9], [",", UNION], [":", 10],
 ]
 
 type Expression = {
@@ -188,8 +190,7 @@ function call(stack: Expression[], name: string | undefined, count: number, end:
   if ((args.length === 1 && !args[0].text) || args.some(arg => arg.callable)) return
   const depth = 1 + Math.max(0, ...args.map(arg => arg.depth))
   if (depth > 8) return
-  // 합집합의 쉼표가 인자 구분자가 되지 않도록 묶는다.
-  const list = args.map(arg => arg.precedence === 8 ? "(" + arg.text + ")" : arg.text)
+  const list = args.map(arg => arg.precedence === UNION ? "(" + arg.text + ")" : arg.text)
   return { text: name + "(" + list.join(",") + ")", precedence: 11, depth }
 }
 
