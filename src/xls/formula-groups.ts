@@ -9,6 +9,7 @@ type Group = {
   r1: number; r2: number; c1: number; c2: number
   kind: "shared" | "array"
   tokens: Buffer
+  extra?: Buffer
   count: number
   cells: SheetCell[]
 }
@@ -19,14 +20,17 @@ function definition(record: BiffRecord | undefined, cell: SheetCell, shared: boo
   if (record?.opcode !== (shared ? OP_SHRFMLA : OP_ARRAY)) return
   const data = record.data
   const start = shared ? 10 : 14
-  if (data.length <= start || data.length !== start + data.readUInt16LE(start - 2)) return
+  if (data.length <= start) return
+  const end = start + data.readUInt16LE(start - 2)
+  if (end <= start || end > data.length) return
+  const extra = end < data.length ? data.subarray(end) : undefined
   const r1 = data.readUInt16LE(0), r2 = data.readUInt16LE(2), c1 = data[4], c2 = data[5]
   if (cell.row < r1 || cell.row > r2 || cell.col < c1 || cell.col > c2) return
   if (!shared && (cell.row !== r1 || cell.col !== c1)) return
   const area = (r2 - r1 + 1) * (c2 - c1 + 1)
   const count = shared ? data[7] : area
   if (!count || count > area) return
-  return { r1, r2, c1, c2, count, kind: shared ? "shared" : "array", tokens: data.subarray(start), cells: [] }
+  return { r1, r2, c1, c2, count, kind: shared ? "shared" : "array", tokens: data.subarray(start, end), extra, cells: [] }
 }
 
 /** [MS-XLS] 2.5.198.58. 시트 안에서 PtgExp가 직접 가리킨 기준 칸만 찾고 범위를 펼치지 않는다. */
@@ -62,11 +66,11 @@ export class FormulaGroups {
     const context = definedName && { definedName }
     for (const group of this.groups.values()) {
       if (!group || group.cells.length !== group.count) continue
-      const { r1, c1, r2, c2, kind, tokens, cells } = group
+      const { r1, c1, r2, c2, kind, tokens, extra, cells } = group
       const ref = a1(r1, c1) + ":" + a1(r2, c2)
-      const array = kind === "array" ? formulaText(tokens, undefined, sheetNames, context) : undefined
+      const array = kind === "array" ? formulaText(tokens, undefined, sheetNames, context, extra) : undefined
       for (const cell of cells) {
-        const text = kind === "shared" ? formulaText(tokens, cell, sheetNames, context) : array
+        const text = kind === "shared" ? formulaText(tokens, cell, sheetNames, context, extra) : array
         if (text && !collector.expandFormula(cell, text, { kind, ref })) return
       }
     }

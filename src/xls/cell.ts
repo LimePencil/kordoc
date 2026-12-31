@@ -253,14 +253,15 @@ export function extractSheetCells(
       else if (!macro && end > 22 && end <= rec.data.length) {
         // 공유 표시가 남아 있어도 PtgExp 대신 식을 직접 저장한 칸이 있다.
         const tokens = rec.data.subarray(22, end)
-        cell.formula = formulaText(tokens) ?? true
-        if (cell.formula === true && capture.sheetNames) expanded = formulaText(tokens, undefined, capture.sheetNames)
+        const extra = end < rec.data.length ? rec.data.subarray(end) : undefined
+        cell.formula = formulaText(tokens, undefined, undefined, undefined, extra) ?? true
+        if (cell.formula === true && capture.sheetNames) expanded = formulaText(tokens, undefined, capture.sheetNames, undefined, extra)
         if (cell.formula === true && !expanded) {
           const { sheetNames, ifError, blankNames } = capture
           if (blankNames?.size) nameIndices = []
           expanded = formulaText(tokens, undefined, sheetNames, {
             ifError, blankNames, definedName: capture.definedName, nameIndices, legacy: true, onBlock: name => { block = name },
-          })
+          }, extra)
         }
       }
     }

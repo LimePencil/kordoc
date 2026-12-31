@@ -1,5 +1,6 @@
 import type { FormulaSheets } from "./formula-links.js"
 import type { DefinedName } from "./defined-names.js"
+import { arrayLiteral, memoryEnd } from "./formula-extra.js"
 
 /** [MS-XLS] 2.5.198.17 Ftab. 인자 수가 고정이면 하나, 가변이면 최솟값과 최댓값을 적는다. */
 const FUNCTIONS: Record<number, [name: string, min: number, max?: number]> = {
@@ -94,10 +95,11 @@ const ERRORS: Record<number, string> = {
   0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23: "#REF!", 29: "#NAME?", 36: "#NUM!", 42: "#N/A",
 }
 
-// [MS-XLS] 2.5.198.25 PtgAdd ~ PtgNe. 우선순위가 높을수록 먼저 묶는다.
+// [MS-XLS] 2.5.198.25 PtgAdd ~ PtgRange. 우선순위가 높을수록 먼저 묶는다.
 const BINARY: [symbol: string, precedence: number][] = [
   ["+", 3], ["-", 3], ["*", 4], ["/", 4], ["^", 5], ["&", 2],
   ["<", 1], ["<=", 1], ["=", 1], [">=", 1], [">", 1], ["<>", 1],
+  [" ", 9], [",", 8], [":", 10],
 ]
 
 type Expression = {
@@ -105,7 +107,16 @@ type Expression = {
   precedence: number
   depth: number
   callable?: boolean
-  branch?: { kind: "if" | "goto" | "nxlGoto"; after: number; target: number }
+  ref?: boolean
+  branch?: { kind: "choose"; ends: number[] } | { kind: "if" | "goto" | "nxlGoto"; after: number; target: number }
+}
+
+type MemoryFrame = {
+  end: number
+  base: number
+  prior?: Expression
+  functions: boolean
+  parent?: MemoryFrame
 }
 
 type Position = { row: number; col: number }
@@ -134,12 +145,26 @@ function call(stack: Expression[], name: string | undefined, count: number, end:
   // PtgAttrIf는 첫 PtgAttrGoto 직후를, 각 PtgAttrGoto는 IF 함수 끝을 가리켜야 한다.
   if (args.some(arg => arg.branch)) {
     const first = args[0].branch
-    if (name !== "IF" || count < 2 || first?.kind !== "if" || first.target !== args[1].branch?.after) return
-    if (args.at(-1)?.branch?.after !== end - 4) return
-    const jump = args[1].branch?.kind
-    if (jump !== "goto" && (jump !== "nxlGoto" || count !== 3 || !args[0].text)) return
-    for (const arg of args.slice(1)) {
-      if (arg.branch?.kind !== jump || arg.branch.target !== end) return
+    if (first?.kind === "choose") {
+      if (name !== "CHOOSE" || count !== first.ends.length + 1) return
+      // 오프셋의 기준은 rgOffset 첫 바이트 또는 표 직후다. 모든 분기가 같은 기준이어야 한다.
+      const delta = end - 4 - first.ends[count - 2]
+      if (delta !== 0 && delta !== count * 2) return
+      for (let i = 1; i < count; i++) {
+        const jump = args[i].branch
+        if (jump?.kind !== "goto" || jump.after !== first.ends[i - 1] + delta || jump.target !== end) return
+      }
+    } else {
+      if (name !== "IF" || count < 2 || first?.kind !== "if") return
+      const second = args[1].branch
+      if (second?.kind === "choose" || first.target !== second?.after) return
+      const last = args.at(-1)?.branch
+      if (last?.kind === "choose" || last?.after !== end - 4) return
+      const jump = second?.kind
+      if (jump !== "goto" && (jump !== "nxlGoto" || count !== 3 || !args[0].text)) return
+      for (const arg of args.slice(1)) {
+        if (arg.branch?.kind !== jump || arg.branch.target !== end) return
+      }
     }
   }
   // Ftab 0x00FF의 첫 인자는 Lbl 또는 ExternName에서 확인한 함수 이름이다.
@@ -151,7 +176,9 @@ function call(stack: Expression[], name: string | undefined, count: number, end:
   if ((args.length === 1 && !args[0].text) || args.some(arg => arg.callable)) return
   const depth = 1 + Math.max(0, ...args.map(arg => arg.depth))
   if (depth > 8) return
-  return { text: name + "(" + args.map(arg => arg.text).join(",") + ")", precedence: 8, depth }
+  // 합집합의 쉼표가 인자 구분자가 되지 않도록 묶는다.
+  const list = args.map(arg => arg.precedence === 8 ? "(" + arg.text + ")" : arg.text)
+  return { text: name + "(" + list.join(",") + ")", precedence: 11, depth }
 }
 
 /**
@@ -163,6 +190,7 @@ export function formulaText(
     ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName; nameIndices?: number[]
     legacy?: boolean; onBlock?: (name: "IF" | "END.IF") => void
   },
+  extra?: Buffer,
 ): string | undefined {
   let size = tokens.length
   if (size > 1800) return
@@ -171,27 +199,33 @@ export function formulaText(
   let hasLegacy = false
   let spaces = 0
   let space = ""
-  const literal = (text: string) => stack.push({ text: text && space + text, precedence: 8, depth: 0 })
+  let extraAt = 0
+  let memory: MemoryFrame | undefined
+  const literal = (text: string, ref = false) => stack.push({ ref, text: text && space + text, precedence: 11, depth: 0 })
   let at = 0
   while (at < tokens.length) {
     const ptg = tokens[at++]
     if (ptg >= 0x80) return
     const kind = ptg >= 0x40 ? (ptg & 0x1f) | 0x20 : ptg
-    if (kind >= 0x03 && kind <= 0x0e) {
+    const frame: MemoryFrame | undefined = memory
+    if (frame && !frame.functions && ((kind >= 0x21 && kind <= 0x23) || (kind >= 0x26 && kind <= 0x29) || kind >= 0x39)) return
+    if (kind >= 0x03 && kind <= 0x11) {
       const right = stack.pop(), left = stack.pop()
       if (!left?.text || !right?.text || left.branch || right.branch || left.callable || right.callable) return
+      const ref = kind >= 0x0f
+      if (ref && (!left.ref || !right.ref)) return
       const [op, precedence] = BINARY[kind - 3]
       const a = left.precedence < precedence ? "(" + left.text + ")" : left.text
       const b = right.precedence <= precedence ? "(" + right.text + ")" : right.text
-      stack.push({ text: a + space + op + b, precedence, depth: Math.max(left.depth, right.depth) })
+      stack.push({ ref, text: a + space + op + b, precedence, depth: Math.max(left.depth, right.depth) })
     } else if (kind >= 0x12 && kind <= 0x15) {
       const arg = stack.pop()
       if (!arg?.text || arg.branch || arg.callable) return
-      const precedence = kind === 0x15 ? 8 : kind === 0x14 ? 6 : 7
+      const precedence = kind === 0x15 ? 11 : kind === 0x14 ? 6 : 7
       const inner = kind === 0x15 || arg.precedence < precedence ? "(" + arg.text + ")" : arg.text
       const sign = kind === 0x12 ? "+" : kind === 0x13 ? "-" : ""
       const text = kind === 0x14 ? inner + space + "%" : space + sign + inner
-      stack.push({ text, precedence, depth: arg.depth })
+      stack.push({ text, precedence, depth: arg.depth, ref: kind === 0x15 && arg.ref })
     } else if (kind === 0x16) {
       literal("") // PtgMissArg
     } else if (kind === 0x17) {
@@ -213,6 +247,14 @@ export function formulaText(
         if (!sum) return
         sum.text = space + sum.text
         stack.push(sum)
+      } else if (attr === 0x04) {
+        const arg = stack.at(-1)
+        const bytes = (data + 1) * 2
+        if (!arg || arg.branch || !data || data > 29 || at + bytes > tokens.length || tokens.readUInt16LE(at) !== bytes) return
+        const ends = []
+        for (let i = 1; i <= data; i++) ends.push(at + tokens.readUInt16LE(at + i * 2))
+        arg.branch = { kind: "choose", ends }
+        at += bytes
       } else if (attr === 0x02 || attr === 0x08 || (attr === 0 && hasLegacy)) {
         const arg = stack.at(-1)
         if (!arg || arg.branch) return
@@ -248,6 +290,14 @@ export function formulaText(
       if (!Number.isFinite(n) || Object.is(n, -0) || (n !== 0 && Math.abs(n) < 2 ** -1022)) return
       literal(String(n))
       at += 8
+    } else if (kind === 0x20) {
+      if (!extra || at + 7 > tokens.length) return
+      const array = arrayLiteral(extra, extraAt, ERRORS)
+      if (!array) return
+      literal(array.text)
+      extraAt = array.end
+      at += 7
+      size += 7
     } else if (kind === 0x21 || kind === 0x22) {
       const variable = kind === 0x22
       if (at + (variable ? 3 : 2) > tokens.length) return
@@ -278,6 +328,7 @@ export function formulaText(
       if (id === 358 && count !== undefined && count > 3 && count % 2 !== 0) return
       const result = call(stack, name, count ?? min, at)
       if (!result) return
+      result.ref = ptg < 0x40
       if (LEGACY_FUNCTIONS[id]) hasLegacy = true
       result.text = space + result.text
       stack.push(result)
@@ -290,16 +341,45 @@ export function formulaText(
       } else {
         const name = context.definedName?.(index)
         if (!name) return
-        literal(name)
+        literal(name, true)
       }
       at += 4
+    } else if (kind >= 0x26 && kind <= 0x29) {
+      if (kind === 0x27 && !ERRORS[tokens[at]]) return
+      const functions = kind === 0x29
+      if (!functions) at += 4
+      if (at + 2 > tokens.length) return
+      const end = at + 2 + tokens.readUInt16LE(at)
+      at += 2
+      if (end <= at || end > (frame?.end ?? tokens.length)) return
+      if (kind === 0x26) {
+        if (!extra) return
+        const next = memoryEnd(extra, extraAt)
+        if (next === undefined) return
+        extraAt = next
+      }
+      memory = { end, base: stack.length, prior: stack.at(-1), functions, parent: frame }
+    } else if (kind === 0x2a || kind === 0x2b || kind === 0x3c || kind === 0x3d) {
+      const area = kind === 0x2b || kind === 0x3d
+      let prefix = ""
+      if (kind >= 0x3c) {
+        if (at + 2 > tokens.length) return
+        const sheet = sheetNames?.get(tokens.readUInt16LE(at))
+        if (!sheet) return
+        prefix = sheet
+        at += 2
+      }
+      at += area ? 8 : 4
+      if (at > tokens.length) return
+      size += area ? (kind === 0x3d ? 5 : 4) : 2
+      literal(prefix + "#REF!")
     } else if (kind === 0x39) { // PtgNameX
       if (at + 6 > tokens.length) return
       const names = sheetNames?.linkedNames?.get(tokens.readUInt16LE(at))
       const name = names?.[tokens.readUInt32LE(at + 2) - 1]
       if (!name) return
-      if (name.kind === "item") literal(name.text)
-      else stack.push({ text: space + name.text, precedence: 8, depth: 0, callable: true })
+      if (name.kind === "item") literal(name.text, true)
+      else stack.push({ text: space + name.text, precedence: 11, depth: 0, callable: true })
       at += 6
     } else if (kind === 0x24 || kind === 0x25 || kind === 0x2c || kind === 0x2d || kind === 0x3a || kind === 0x3b) {
       let prefix = ""
@@ -322,15 +402,22 @@ export function formulaText(
         const lastRow = tokens.readUInt16LE(at + 2), lastCol = tokens.readUInt16LE(at + 6)
         const last = address(lastRow, lastCol, origin)
         if (!last || last.row < first.row || last.col < first.col) return
-        literal(prefix + first.text + ":" + last.text)
-      } else literal(prefix + first.text)
+        literal(prefix + first.text + ":" + last.text, true)
+      } else literal(prefix + first.text, true)
       at += area ? 8 : 4
       size += area ? 4 : 2
     } else return
+    if (frame) {
+      if (at > frame.end || (frame.base && stack[frame.base - 1] !== frame.prior)) return
+      if (at === frame.end) {
+        if (kind < 0x0f || kind > 0x11 || stack.length !== frame.base + 1) return
+        memory = frame.parent
+      }
+    }
     space = ""
     if (size > 1800 || stack.length > 40) return
   }
   const ambiguousNameError = literalNameError && context?.nameIndices?.length
-  if (ambiguousNameError) return
+  if (ambiguousNameError || memory || extraAt !== (extra?.length ?? 0)) return
   if (stack.length === 1 && stack[0].text && !stack[0].branch && !stack[0].callable) return stack[0].text
 }
