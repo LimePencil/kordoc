@@ -41,14 +41,8 @@ export class SheetCells {
     return true
   }
 
-  add(cell: SheetCell): void {
-    if (this.full) return
-    const length = (typeof cell.raw === "string" ? cell.raw.length : 0)
-      + (cell.type === "number" ? cell.literal?.length ?? 0 : 0)
-      + (cell.type === "nonfinite" ? cell.bits.length : 0)
-      + (typeof cell.formula === "string" ? cell.formula.length : 0)
-      + (cell.formulaInfo?.ref?.length ?? 0) + (cell.numberFormat?.code?.length ?? 0)
-    while (length > this.left && this.cells.length < MAX_TABLE_CELLS) {
+  private reclaimFormulaSpace(length: number): void {
+    while (length > this.left) {
       const prior = this.expanded.pop()
       if (!prior || typeof prior.formula !== "string") break
       this.warnFormulaLimit(prior)
@@ -60,6 +54,16 @@ export class SheetCells {
         delete prior.formulaInfo
       }
     }
+  }
+
+  add(cell: SheetCell): void {
+    if (this.full) return
+    const length = (typeof cell.raw === "string" ? cell.raw.length : 0)
+      + (cell.type === "number" ? cell.literal?.length ?? 0 : 0)
+      + (cell.type === "nonfinite" ? cell.bits.length : 0)
+      + (typeof cell.formula === "string" ? cell.formula.length : 0)
+      + (cell.formulaInfo?.ref?.length ?? 0) + (cell.numberFormat?.code?.length ?? 0)
+    if (length > this.left && this.cells.length < MAX_TABLE_CELLS) this.reclaimFormulaSpace(length)
     if (this.cells.length >= MAX_TABLE_CELLS || length > this.left) {
       this.full = true
       const warning: ParseWarning = {

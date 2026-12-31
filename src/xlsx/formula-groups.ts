@@ -162,15 +162,17 @@ export class FormulaGroups {
       for (let i = c1 + 1; i <= MAX_SHEET_COLS; i += i & -i) { count[i] += delta; index[i] ^= id }
       for (let i = c2 + 2; i <= MAX_SHEET_COLS; i += i & -i) { count[i] -= delta; index[i] ^= id }
     }
+    function uniqueMasterAt(col: number): ArrayMaster | undefined {
+      let n = 0, id = 0
+      for (let i = col + 1; i > 0; i -= i & -i) { n += count[i]; id ^= index[i] }
+      return n === 1 ? starts[id] : undefined
+    }
     let start = 0, end = 0
     for (const cell of cells) {
       while (start < starts.length && starts[start].range.r1 <= cell.row) update(start++, 1)
       while (end < ends.length && starts[ends[end]].range.r2 < cell.row) update(ends[end++], -1)
-      let n = 0, id = 0
-      for (let i = cell.col + 1; i > 0; i -= i & -i) { n += count[i]; id ^= index[i] }
-      if (n !== 1) continue
-      const { formula, ref } = starts[id]
-      if (!collector.expandFormula(cell, formula, { kind: "array", ref })) return
+      const master = uniqueMasterAt(cell.col)
+      if (master && !collector.expandFormula(cell, master.formula, { kind: "array", ref: master.ref })) return
     }
   }
 }

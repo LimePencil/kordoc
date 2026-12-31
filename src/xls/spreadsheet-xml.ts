@@ -117,8 +117,8 @@ function* tableCells(table: Element, hiddenRows?: Map<number, HiddenRun>) {
   }
 }
 
-function readColumns(table: Element, hides: SheetHides, styles: boolean): string[] | undefined {
-  const columns: string[] | undefined = styles ? [] : undefined
+function readColumns(table: Element, hides: SheetHides, requireStyles: boolean): string[] | undefined {
+  const columns: string[] | undefined = requireStyles ? [] : undefined
   const left = integer(table, "LeftCell", 1) - 1
   let next = left
   for (const column of children(table, "Column")) {
@@ -127,7 +127,7 @@ function readColumns(table: Element, hides: SheetHides, styles: boolean): string
       start = left + integer(column, "Index", next - left + 1) - 1
       end = start + integer(column, "Span", 0) + 1
     } catch (err) {
-      if (styles || !(err instanceof KordocError)) throw err
+      if (requireStyles || !(err instanceof KordocError)) throw err
       break
     }
     if (start < next || end > MAX_SHEET_COLS) break
@@ -168,7 +168,8 @@ function readTable(table: Element | undefined, pageNumber: number, hides: SheetH
     maxCol = Math.max(maxCol, c2)
   }
   for (const r of hiddenRows.keys()) hides.rows.add(r)
-  const visibleMerges = hiddenRows.size ? merges.filter(m => (hiddenRows.get(m.r1)?.end ?? -1) < m.r2) : merges
+  const spansVisibleRow = (m: SheetMerge) => (hiddenRows.get(m.r1)?.end ?? -1) < m.r2
+  const visibleMerges = hiddenRows.size ? merges.filter(spansVisibleRow) : merges
   return { rows, merges, maxCol, unseen: invisibleCells(rows, visibleMerges, hides) }
 }
 
