@@ -90,6 +90,16 @@ function template(formula: string): Template | undefined {
       }
       if (/^R\d+C\d+$/i.test(word)) return
       const cell = /^(\$?[a-z]{1,3})(\$?\d+)$/i.exec(word)
+      // MS-XLSX 2.2.2 structure-reference. 표명[열 이름]은 통째로 유지한다.
+      if (formula[at] === "[") {
+        if (cell || /^(?:R|C|C\d+R\d+|TRUE|FALSE)$/i.test(word)) return
+        if (!/^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*$/u.test(word)) return
+        const end = formula.indexOf("]", at + 1)
+        if (end < 0 || !/^[\p{L}\p{M}\p{N}_.]+(?: +[\p{L}\p{M}\p{N}_.]+)*$/u.test(formula.slice(at + 1, end))) return
+        at = end + 1
+        token.lastIndex = at
+        continue
+      }
       if (cell && formula[at] !== "(" && reference(start, cell[1], cell[2])) continue
       if (word.includes("$")) return
     }

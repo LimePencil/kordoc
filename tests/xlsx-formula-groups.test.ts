@@ -36,12 +36,26 @@ it("공유 수식은 같은 시트와 범위 안에서만 원본 식을 찾고 �
   ])
 })
 
+it("공유 수식에서 표 이름과 열 이름은 보존하고 밖의 상대 주소만 옮긴다", async () => {
+  const master = "A1+Table1[A2]+매출표[분기 합계]+$C2"
+  const cells = await read(`<row><c><f t="shared" si="0" ref="A1:B2">${master}</f></c></row>
+    <row r="2"><c r="B2">${follower}</c></row>`)
+  assert.deepEqual(cells.map(c => c.formula), [master, "B2+Table1[A2]+매출표[분기 합계]+$C3"])
+})
+
+it("공유 범위 밖에서 번호와 식이 모두 빠진 칸은 저장 값만 보존한다", async () => {
+  const cells = await read(`<row><c><f t="shared" si="0" ref="A1:A2">D1+1</f></c></row>
+    <row r="2"><c>${follower}</c></row><row r="3"><c><f t="shared"/><v>42</v></c></row>`)
+  assert.deepEqual(cells.map(c => [c.formula, c.raw]), [["D1+1", null], ["D2+1", null], [true, 42]])
+})
+
 it("공유 번호 누락·중복이나 잘못된 범위, 해석할 수 없는 수식은 원본만 보존한다", async () => {
   const cases = [
     ['ref="A1:B1"', "A1"], ['si="0"', "A1"], ['si="0" ref="A1:XFE1"', "A1"],
     ['si="0" ref="B1:A1"', "A1"], ['si="0" ref="A1:B1"', "XFD1"],
     ['si="0" ref="A1:B1"', 'A1+"미완성'], ['si="0" ref="A1:B1"', "SUM(A1"],
-    ['si="0" ref="A1:B1"', "A1+R[1]C[2]"], ['si="0" ref="A1:B1"', "A1+Table1[A2]"],
+    ['si="0" ref="A1:B1"', "A1+R[1]"], ['si="0" ref="A1:B1"', "A1+B2[값]"],
+    ['si="0" ref="A1:B1"', "A1+R[1]C[2]"], ['si="0" ref="A1:B1"', "A1+Table1[A2"],
   ]
   const cells = await read(...cases.map(([attrs, text]) => `<row><c><f t="shared" ${attrs}>${text}</f><v>0</v></c><c>${follower}</c></row>`),
     `<row><c><f t="shared" si="0" ref="A1:B1">A1</f></c><c>${follower}</c>
