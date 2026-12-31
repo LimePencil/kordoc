@@ -79,6 +79,7 @@ public final class ParseOptions {
             pages.forEach(arr::add);
             return this;
         }
+        public Builder allSheets(boolean v) { return put("allSheets", v); }
         /** 조판 캐시가 없어 쪽을 세지 못한 HWP·HWPX 구역을 줄을 다시 짜서 센다 (metadata.pageMode "reflow", 기본 켬. false 면 섹션 근사) */
         public Builder reflowPages(boolean v) { return put("reflowPages", v); }
         /** false 면 이미지 바이트 추출을 생략한다 (전송 방식과 별개) */

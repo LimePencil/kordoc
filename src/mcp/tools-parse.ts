@@ -107,6 +107,8 @@ export function registerParseTools(mcp: McpServer): void {
       include_field_placeholders: z.boolean().optional()
         .describe("미기입 누름틀 안내문도 출력 — 빈 서식 문서의 칸 용도 보존 (#92, 기본 off, CLI --include-field-placeholders 대응)"),
       xlsx_format,
+      all_sheets: z.boolean().optional()
+        .describe("XLS·XLSX(.nxl·.cell 포함) 시트를 한 번에 최대 1,000개까지 읽습니다. 기본은 100개입니다. 상한 이후는 parse_pages로 이어 읽으세요."),
       charts: z.boolean().optional()
         .describe("차트 값은 표로(\"차트: 제목 (종류)\" 캡션), SmartArt 는 목록으로, HWP·HWPX·PPT·PPTX·DOCX 안 엑셀 개체는 시트 표로 (HWP·HWPX·DOCX·PPTX·XLSX·ODT, 기본 off, CLI --charts 대응)"),
       memos: z.boolean().optional()
@@ -128,7 +130,7 @@ export function registerParseTools(mcp: McpServer): void {
       char_offset: z.number().int().min(0).optional()
         .describe("본문 마크다운을 이 글자 자리부터 (응답이 상한에서 잘렸을 때 안내된 값으로 이어 읽기. 쪽 정보 없는 문서도 끝까지 읽을 수 있음)"),
     },
-    async ({ file_path, ocr, remove_header_footer, formula_ocr, ocr_rec, ocr_det, ocr_det_long_side, dedupe_running_headers, keep_trailing_empty_cols, keep_empty_paragraphs, include_field_placeholders, xlsx_format, charts, memos, keep_layout_tables, html_tables, table_format, script_tags, plain, password, tables, char_offset }, extra) => heavyTool(extra, async (signal) => {
+    async ({ file_path, ocr, remove_header_footer, formula_ocr, ocr_rec, ocr_det, ocr_det_long_side, dedupe_running_headers, keep_trailing_empty_cols, keep_empty_paragraphs, include_field_placeholders, xlsx_format, all_sheets, charts, memos, keep_layout_tables, html_tables, table_format, script_tags, plain, password, tables, char_offset }, extra) => heavyTool(extra, async (signal) => {
       try {
         const { buffer, resolved } = await readValidatedFile(file_path, MAX_FILE_SIZE, PARSE_EXTENSIONS)
         const format = detectFormat(buffer)
@@ -159,6 +161,7 @@ export function registerParseTools(mcp: McpServer): void {
           ...(keep_empty_paragraphs ? { keepEmptyParagraphs: true } : {}),
           ...(include_field_placeholders ? { includeFieldPlaceholders: true } : {}),
           ...(xlsx_format ? { xlsxFormat: true } : {}),
+          ...(all_sheets ? { allSheets: true } : {}),
           ...(charts ? { charts: true } : {}),
           ...(memos ? { memos: true } : {}),
           ...(plain ? { plain: true } : {}),

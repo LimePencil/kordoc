@@ -361,7 +361,7 @@ export function parseXlsDocumentSync(
     warnings.push({ ...(cut >= 0 ? { page: cut + 1 } : {}), message: `XLS 레코드 ${MAX_RECORDS.toLocaleString("en-US")}개 상한에서 읽기를 멈춰 ${where} 빠졌습니다`, code: "PARTIAL_PARSE" })
   }
 
-  const { pages, pageCount } = selectSheets(globals.sheets.length, options?.pages, warnings)
+  const { pages, pageCount } = selectSheets(globals.sheets.length, options, warnings)
 
   const allBlocks: IRBlock[] = []
   const invisible = invisibleLog()

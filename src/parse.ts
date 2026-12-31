@@ -64,11 +64,12 @@ export async function parseWithoutPages(input: string | ArrayBuffer | Buffer, op
 }
 
 function requestOptions(options: ParseOptions, inputPath?: string): ParseOptions {
-  const { pages, onProgress, filePath, ...rest } = options
+  const { pages, allSheets, onProgress, filePath, ...rest } = options
   const opts: ParseOptions = {
     ...rest,
     filePath: filePath || inputPath,
     pages: Array.isArray(pages) ? [...pages] : pages,
+    allSheets,
     onProgress: onProgress?.bind(options),
   }
   // 클래스 getter는 비공개 필드를 읽을 수 있도록 원래 객체에서 호출한다.
@@ -127,7 +128,7 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
   let out = result
   let selectedPages: Set<number> | undefined
   if (result.success && result.pageCount && opts.pages !== undefined) {
-    if (result.fileType === "xls" || result.fileType === "xlsx") selectedPages = selectSheets(result.pageCount, opts.pages).pages
+    if (result.fileType === "xls" || result.fileType === "xlsx") selectedPages = selectSheets(result.pageCount, opts).pages
     else if (opts.pages) selectedPages = parsePageRange(opts.pages, result.pageCount)
   }
   if (result.success && selectedPages?.size === 0) {
@@ -179,6 +180,8 @@ function rejectedOptions(opts: ParseOptions | undefined): string | null {
   if (opts?.htmlTables && opts.tableFormat) return "htmlTables 와 tableFormat 은 함께 쓸 수 없습니다"
   // CLI 처럼 모르는 표 형식은 거절한다. 종전엔 "bogus" 를 받고 기본 표로 냈다
   if (opts?.tableFormat != null && opts.tableFormat !== "gfm") return `지원하지 않는 표 형식: ${String(opts.tableFormat)} (gfm)`
+  if (opts?.allSheets !== undefined && typeof opts.allSheets !== "boolean") return "allSheets는 true 또는 false여야 합니다"
+  if (opts?.allSheets && opts.pages !== undefined) return "allSheets와 pages는 함께 쓸 수 없습니다"
   // 읽지 못한 쪽 범위 조각("1-3abc"·"첫쪽")은 거절한다. 종전엔 앞 숫자만 읽어 "1-3쪽" 이 1쪽만이었다
   return pageRangeError(opts?.pages) ?? validateOcrOptions(opts)
 }

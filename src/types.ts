@@ -323,6 +323,9 @@ export interface ParseOptions {
    * DOCX: Word 가 저장한 조판 쪽 — 쪽을 매기지 않은 문서(표지 없음·app.xml Pages 와 쪽 수 다름)는 거르지 않는다.
    */
   pages?: number | number[] | string
+  /** XLS·XLSX 시트를 한 번에 최대 1,000개까지 읽는다(기본 100개). true면 pages와 함께 쓸 수 없다.
+   *  pageCount는 원본 시트 수다. 상한을 넘으면 sheet-limit 경고의 nextPage부터 pages로 이어 읽는다. */
+  allSheets?: boolean
   /** 이미지 기반 PDF OCR (선택).
    *  - 지정 안 함(기본): 내장 모델이 이미 캐시에 있으면(`kordoc models` 로 받았거나 앞서 `ocr: true` 로 받은 경우) 텍스트층이
    *    없는 쪽(스캔·글자를 곡선으로 그린 쪽)과 글 없는 큰 그림(쪽 면적 5% 넘는) 속 글을 자동 인식한다. 모델이 없으면 다운로드하지

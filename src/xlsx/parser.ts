@@ -1090,7 +1090,7 @@ export async function parseXlsxDocument(
     (!sheetId || sheetId === String(i + 1)) && (!rId || rId === `rId${i + 1}`))
 
   // 4. 페이지 필터
-  const { pages, pageCount } = selectSheets(sheets.length, options?.pages, warnings)
+  const { pages, pageCount } = selectSheets(sheets.length, options, warnings)
 
   // 5. 각 시트 파싱
   const blocks: IRBlock[] = []

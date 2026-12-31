@@ -132,6 +132,7 @@ async function convertSequentially(
       const parseOptions: ParseOptions & ChartBatchOptions = { filePath: absPath }
       if (batch) parseOptions[chartBatch] = batch
       if (opts.pages) parseOptions.pages = opts.pages as string
+      if (opts.allSheets) parseOptions.allSheets = true
       if (opts.headerFooter === false) parseOptions.removeHeaderFooter = false
       if (opts.tables === false) parseOptions.tables = false
       if (opts.formulaOcr) parseOptions.formulaOcr = true

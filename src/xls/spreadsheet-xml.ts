@@ -275,7 +275,7 @@ export function parseXmlSpreadsheet(buffer: ArrayBuffer, options?: ParseOptions,
   const source = options?.sheetCells && formats ? { collector: new SheetCells(warnings), formats } : undefined
   const sheets = children(root, "Worksheet")
   if (!sheets.length) throw new KordocError("XML 시트 목록을 찾을 수 없습니다")
-  const { pageCount, pages } = selectSheets(sheets.length, options?.pages, warnings)
+  const { pageCount, pages } = selectSheets(sheets.length, options, warnings)
   const blocks: IRBlock[] = []
   const invisible = invisibleLog()
   for (const page of pages) {

@@ -62,6 +62,7 @@ const optionsSchema = z.object({
   includeFieldPlaceholders: z.boolean(),
   memos: z.boolean(),
   pages: z.union([z.string(), z.array(z.number().int().positive())]),
+  allSheets: z.boolean(),
   reflowPages: z.boolean(),
   images: z.boolean(),
   inlineImages: z.boolean(),
@@ -131,6 +132,7 @@ export function toParseOptions(wire: unknown, absPath: string): ParseOptions {
   const o = parsed.data
   // parse() 는 실패 결과로 막지만, 요청 자체의 잘못이라 프로토콜 오류로 돌려준다
   if (o.htmlTables && o.tableFormat) throw new WorkerProtocolError("INVALID_OPTIONS", "options: htmlTables 와 tableFormat 은 함께 쓸 수 없습니다")
+  if (o.allSheets && o.pages !== undefined) throw new WorkerProtocolError("INVALID_OPTIONS", "options: allSheets와 pages는 함께 쓸 수 없습니다")
   const ocrError = validateOcrOptions(o)
   if (ocrError) throw new WorkerProtocolError("INVALID_OPTIONS", `options: ${ocrError}`)
   const out: ParseOptions = { filePath: absPath }

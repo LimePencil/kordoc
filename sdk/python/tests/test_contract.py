@@ -31,7 +31,7 @@ def test_requests_match_fixture() -> None:
     assert parse_request(8, "/abs/scan.pdf", {"ocr": True, "ocr_lines": "all", "ocr_line_candidates": 3}) == reqs[7]
     assert parse_request(9, "/abs/scan.pdf", {"ocr": True, "ocr_lines": "all", "ocr_chars": 2}) == reqs[8]
     assert parse_request(10, "/abs/scan.pdf", {"ocr": False, "page_images": "watermark-reduced"}) == reqs[9]
-    assert parse_request(11, "/abs/시트.cell", {"xlsx_format": False, "sheet_cells": True}) == reqs[10]
+    assert parse_request(11, "/abs/시트.cell", {"xlsx_format": False, "sheet_cells": True, "all_sheets": True}) == reqs[10]
 
 
 def test_option_names_cover_worker_allowlist() -> None:

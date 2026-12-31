@@ -41,18 +41,21 @@ function validSourceMerge({ r1, c1, r2, c2, clipped }: ParsedMerge): boolean {
     && Number.isInteger(c1) && Number.isInteger(c2) && c1 >= 0 && c1 <= c2 && c2 < MAX_SHEET_COLS
 }
 
-/** 통합 문서에서 읽는 시트 수 상한 (XLSX·XLS 공용) */
+/** 기본 및 범위 요청은 100개, 전체 요청도 통합 문서의 칸·글자 예산과 별도로 시트 수를 제한한다. */
 export const MAX_SHEETS = 100
+const MAX_ALL_SHEETS = 1_000
 
-export function selectSheets(total: number, spec: ParseOptions["pages"], warnings?: ParseWarning[]) {
+export function selectSheets(total: number, options?: Pick<ParseOptions, "pages" | "allSheets">, warnings?: ParseWarning[]) {
+  const spec = options?.pages
   if (spec === undefined) {
-    const pageCount = Math.min(total, MAX_SHEETS)
-    if (total > MAX_SHEETS) warnings?.push({
+    const limit = options?.allSheets ? MAX_ALL_SHEETS : MAX_SHEETS
+    const count = Math.min(total, limit)
+    if (total > limit) warnings?.push({
       code: "PARTIAL_PARSE",
-      sheetIssue: "sheet-limit", nextPage: MAX_SHEETS + 1,
-      message: `시트 ${total}개 가운데 앞 ${MAX_SHEETS}개만 읽었습니다. 뒤 시트 ${total - MAX_SHEETS}개는 ${MAX_SHEETS + 1}번째 시트부터 범위를 나눠 요청하세요.`,
+      sheetIssue: "sheet-limit", nextPage: limit + 1,
+      message: `시트 ${total}개 가운데 앞 ${limit}개만 읽었습니다. 뒤 시트 ${total - limit}개는 ${limit + 1}번째 시트부터 범위를 나눠 요청하세요.`,
     })
-    return { pageCount, pages: new Set(Array.from({ length: pageCount }, (_, i) => i + 1)) }
+    return { pageCount: options?.allSheets ? total : count, pages: new Set(Array.from({ length: count }, (_, i) => i + 1)) }
   }
   const requested = firstPages(spec, MAX_SHEETS + 1, total)
   if (requested.length > MAX_SHEETS) warnings?.push({
