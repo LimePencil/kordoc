@@ -1,5 +1,6 @@
 import { OP_CONTINUE, type BiffRecord } from "./record.js"
 
+type LocalBook = { kind: "self"; hasExternNames: boolean }
 type ExternalBook = { kind: "book"; index: number; sheets: string[] }
 type Source = ExternalBook | { kind: "addin" } | { kind: "dde"; index: number }
 type LinkedName = { kind: "function" | "item"; text: string }
@@ -81,9 +82,8 @@ function linkedName(data: Buffer, source: Source): LinkedName | undefined {
 // [MS-XLS] ExternSheet의 XTI는 SupBook을 0부터 센다. 외부 문서 번호는 외부 문서와 데이터 원본끼리만 1부터 센다.
 export function formulaSheets(records: BiffRecord[], end: number, localSheets?: ReadonlyMap<number, string>): FormulaSheets | undefined {
   let table: Buffer | undefined
-  let selfExternNames = false
-  let book = -1, self = -1, external = 0
-  const books = new Map<number, ExternalBook>()
+  let book = -1, external = 0
+  const books = new Map<number, LocalBook | ExternalBook>()
   const bookNames = new Map<number, Names>()
   for (let i = 1; i < end; i++) {
     const { opcode, data } = records[i]
@@ -96,9 +96,7 @@ export function formulaSheets(records: BiffRecord[], end: number, localSheets?: 
       const count = data.readUInt16LE(0), type = data.readUInt16LE(2)
       let source: Source | undefined
       if (type === 0x0401 && data.length === 4) {
-        if (self !== -1) return
-        self = book
-        selfExternNames = records[i + 1]?.opcode === 0x0023
+        books.set(book, { kind: "self", hasExternNames: records[i + 1]?.opcode === 0x0023 })
       } else if (type === 0x3a01 && count === 1 && data.length === 4) {
         source = { kind: "addin" }
       } else if (type >= 1 && type <= 255) {
@@ -130,21 +128,21 @@ export function formulaSheets(records: BiffRecord[], end: number, localSheets?: 
   for (let at = 2; at < table.length; at += 6) {
     const ixti = (at - 2) / 6
     const id = table.readUInt16LE(at), first = table.readInt16LE(at + 2), last = table.readInt16LE(at + 4)
-    const names = bookNames.get(id)
+    const source = books.get(id)
     if (first === -2 && last === -2) {
+      const names = bookNames.get(id)
       if (names) linkedNames.set(ixti, names)
-      else if (id === self && !selfExternNames) selfNames.add(ixti)
+      else if (source?.kind === "self" && !source.hasExternNames) selfNames.add(ixti)
     }
     // XTI의 -1은 찾을 수 없는 시트다. 양 끝이 같으면 남아 있는 셀 좌표를 보존한다.
-    if (id === self && first === -1 && last === -1) sheets.set(ixti, "#REF!")
-    if (first < 0 || last < 0) continue
-    if (id === self) {
+    if (source?.kind === "self" && first === -1 && last === -1) sheets.set(ixti, "#REF!")
+    if (!source || first < 0 || last < 0) continue
+    if (source.kind === "self") {
       const a = localSheets?.get(first + 1), b = localSheets?.get(last + 1)
       if (!a || !b || starts.get(first + 1) !== starts.get(last + 1)) continue
       sheets.set(ixti, first === last ? a : a.slice(0, -2) + ":" + b.slice(1))
     } else {
-      const source = books.get(id)
-      if (!source || Math.max(first, last) >= source.sheets.length) continue
+      if (Math.max(first, last) >= source.sheets.length) continue
       const name = source.sheets[first] + (first === last ? "" : ":" + source.sheets[last])
       sheets.set(ixti, "'[" + source.index + "]" + name + "'!")
     }
