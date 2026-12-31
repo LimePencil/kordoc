@@ -135,3 +135,29 @@ test("BIFF8 독립 차트와 내장 차트의 글상자를 자기 차트 뒤에 
     assert.deepEqual(off.blocks.filter(b => b.type === "paragraph").map(b => b.text), ["앞", "뒤"])
   }
 })
+
+test("XLSX 도형이 지원하지 않는 이름공간을 요구하면 대체 차트만 읽는다", async () => {
+  const file = await xlsx(`<mc:AlternateContent xmlns:e="urn:unsupported">
+    <mc:Choice Requires="a e">${pic}${frame("c")}</mc:Choice>
+    <mc:Fallback>${frame("f")}</mc:Fallback>
+  </mc:AlternateContent>`)
+  const r = await parse(file, { charts: true, xlsxImages: true })
+  assert.ok(r.success, r.error)
+  assert.deepEqual(r.blocks.slice(2).map(b => b.type), ["table"])
+  assert.match(r.markdown, /대체 차트/)
+  assert.doesNotMatch(r.markdown, /판매량/)
+  assert.equal(r.images, undefined)
+})
+
+test("XLSX 도형의 여러 선택지 중 요구한 이름공간을 모두 지원하는 첫 분기만 읽는다", async () => {
+  const file = await xlsx(`<mc:AlternateContent xmlns:s="http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing">
+    <mc:Choice Requires="xdr" xmlns:xdr="urn:unknown">${text("건너뜀")}</mc:Choice>
+    <mc:Choice Requires="s a r">${pic}</mc:Choice>
+    <mc:Choice Requires="xdr">${text("다음")}</mc:Choice>
+    <mc:Fallback>${frame("f")}</mc:Fallback>
+  </mc:AlternateContent>`)
+  const r = await parse(file, { charts: true, xlsxImages: true })
+  assert.ok(r.success, r.error)
+  assert.deepEqual(r.blocks.slice(2).map(b => b.text), ["image_001.png"])
+  assert.deepEqual(r.images?.map(i => Buffer.from(i.data)), [png])
+})

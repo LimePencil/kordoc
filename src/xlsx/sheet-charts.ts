@@ -15,6 +15,20 @@ import { escapeLiteralDollar, type TableCellBudget } from "../table/builder.js"
 import { escapeLiteralTags } from "../script-tags.js"
 import type { IRBlock, ParseWarning } from "../types.js"
 import type { SheetTextBudget } from "./sheet-blocks.js"
+import { NS_REL, NS_REL_STRICT, selectAlternates } from "./markup.js"
+
+const DRAWING_NAMESPACES = new Set([
+  NS_REL, NS_REL_STRICT,
+  "http://schemas.openxmlformats.org/drawingml/2006/main",
+  "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+  "http://schemas.openxmlformats.org/drawingml/2006/chart",
+  "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+  "http://purl.oclc.org/ooxml/drawingml/main",
+  "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing",
+  "http://purl.oclc.org/ooxml/drawingml/chart",
+  "http://purl.oclc.org/ooxml/drawingml/diagram",
+  null, // Requires 접두사 선언이 빠진 그리기 파트는 종전처럼 Choice를 읽는다.
+])
 
 /** base 파트 기준 상대 경로 → zip 경로("xl/worksheets/sheet1.xml" + "../drawings/drawing1.xml" → "xl/drawings/drawing1.xml") */
 export function resolvePart(base: string, target: string): string {
@@ -111,7 +125,6 @@ function* drawingObjects(doc: Document): Generator<Element> {
     const node = top.list[top.i++] as Element
     if (node.nodeType !== 1) continue
     const name = localName(node)
-    if (name === "Fallback") continue
     if (name === "pic" || name === "sp" || name === "chart" || name === "relIds") {
       yield node
       continue
@@ -141,9 +154,11 @@ export async function sheetDrawingItems(
     const drawingPath = resolvePart(sheetPath, drawingRel.target)
     const file = zip.file(drawingPath)
     if (!file || !firstRead(reads, "shapes", drawingPath)) continue
-    const doc = new DOMParser().parseFromString(stripDtd(await readZipEntry(file, "xml")), "text/xml")
+    const xml = stripDtd(await readZipEntry(file, "xml"))
+    const doc = new DOMParser().parseFromString(xml, "text/xml")
+    if (xml.includes("AlternateContent")) selectAlternates(doc.documentElement, DRAWING_NAMESPACES)
     let rels: Map<string, string | null> | undefined
-    for (const sp of drawingObjects(doc as unknown as Document)) {
+    for (const sp of drawingObjects(doc)) {
       const name = localName(sp)
       if (name === "chart" || name === "relIds") {
         if (!charts) continue

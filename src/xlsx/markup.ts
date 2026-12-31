@@ -31,22 +31,22 @@ export function styleItems(styles: Document, group: string, name: string): Eleme
   return el ? sheetChildren(el, name) : []
 }
 
-function supports(choice: Element, prefix: string): boolean {
+function namespaceOf(choice: Element, prefix: string): string | null {
   for (let n: Node | null = choice; n?.nodeType === 1; n = n.parentNode) {
     const uri = (n as Element).getAttribute(`xmlns:${prefix}`)
-    if (uri !== null) return SUPPORTED.has(uri)
+    if (uri !== null) return uri
   }
-  return false
+  return null
 }
 
 /** ISO/IEC 29500-3 §10.2. 문자열·서식 번호를 매기기 전에 지원하는 첫 Choice 또는 Fallback 한 벌만 남긴다. */
-export function selectAlternates(root: Element): void {
+export function selectAlternates(root: Element, supported: ReadonlySet<string | null> = SUPPORTED): void {
   for (const alt of Array.from(root.getElementsByTagNameNS(MC_NS, "AlternateContent"))) {
     const branches = elementChildren(alt).filter(el => el.namespaceURI === MC_NS)
     const selected = branches.find(el => {
       if (el.localName !== "Choice") return false
       const requires = el.getAttribute("Requires")?.trim()
-      return requires && requires.split(/\s+/).every(prefix => supports(el, prefix))
+      return requires && requires.split(/\s+/).every(prefix => supported.has(namespaceOf(el, prefix)))
     }) ?? branches.find(el => el.localName === "Fallback")
     for (const child of Array.from(alt.childNodes)) if (child !== selected) alt.removeChild(child)
   }
