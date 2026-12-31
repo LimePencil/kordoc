@@ -31,3 +31,15 @@ test("BIFF8 함수 토큰 종류·인자 수·함수 이름을 확인할 수 없
     "1e0100 41ca00", "1e0100 417c01", "4200ff00", "17010058 4201ff00", "44000000c0 4201ff00",
   ]) assert.equal(formula(hex), undefined, hex)
 })
+
+test("BIFF8 구형 고정 GETPIVOTDATA는 범위와 문자열로 된 두 인자만 읽는다", () => {
+  const area = "250000010000c000c0"
+  const field = "17010058"
+  assert.equal(formula(area + field + "416601"), 'GETPIVOTDATA(A1:A2,"X")')
+  assert.equal(formula(area + "17010100ac 416601"), 'GETPIVOTDATA(A1:A2,"가")')
+  for (const hex of [
+    field + area, "1e0100" + field, area + "1e0100", area + field + "15",
+    area + field + "17010059 08", area + "16", area, field,
+  ]) assert.equal(formula(hex + "416601"), undefined, hex)
+  assert.equal(formula(area + field + "410b00"), undefined)
+})

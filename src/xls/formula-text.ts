@@ -108,6 +108,7 @@ type Expression = {
   depth: number
   callable?: boolean | "IFERROR"
   unbound?: boolean
+  source?: "area" | "string"
   ref?: boolean
   branch?: { kind: "choose"; ends: number[] } | { kind: "if" | "goto" | "nxlGoto"; after: number; target: number }
 }
@@ -202,7 +203,8 @@ export function formulaText(
   let space = ""
   let extraAt = 0
   let memory: MemoryFrame | undefined
-  const literal = (text: string, ref = false) => stack.push({ ref, text: text && space + text, precedence: 11, depth: 0 })
+  const literal = (text: string, ref = false, source?: Expression["source"]) =>
+    stack.push({ ref, source, text: text && space + text, precedence: 11, depth: 0 })
   let at = 0
   while (at < tokens.length) {
     const ptg = tokens[at++]
@@ -236,7 +238,7 @@ export function formulaText(
       if (wide > 1 || end > tokens.length) return
       const s = tokens.toString(wide ? "utf16le" : "latin1", at, end)
       if (/[\0\ud800-\udfff]/u.test(s)) return
-      literal('"' + s.replaceAll('"', '""') + '"')
+      literal('"' + s.replaceAll('"', '""') + '"', false, "string")
       if (!wide) size += count
       at = end
     } else if (kind === 0x19) {
@@ -324,7 +326,10 @@ export function formulaText(
         : FUNCTIONS[id] ?? (context?.legacy && (command ? COMMANDS[id & 0x7fff] : LEGACY_FUNCTIONS[id]))
       if (!fn) return
       const [name, min, max] = fn
-      if (count === undefined ? max !== undefined : max === undefined || count < min || count > max) return
+      // 구형 파일은 GETPIVOTDATA(PtgArea, PtgStr)를 PtgFunc로도 저장한다.
+      if (count === undefined) {
+        if (max !== undefined && !(id === 358 && stack.at(-2)?.source === "area" && stack.at(-1)?.source === "string")) return
+      } else if (max === undefined || count < min || count > max) return
       // GETPIVOTDATA는 세 번째까지 단독 인자가 가능하고 이후에는 필드와 항목이 쌍을 이룬다.
       if (id === 358 && count !== undefined && count > 3 && count % 2 !== 0) return
       const result = call(stack, name, count ?? min, at)
@@ -412,7 +417,7 @@ export function formulaText(
         const lastRow = tokens.readUInt16LE(at + 2), lastCol = tokens.readUInt16LE(at + 6)
         const last = address(lastRow, lastCol, origin)
         if (!last || last.row < first.row || last.col < first.col) return
-        literal(prefix + first.text + ":" + last.text, true)
+        literal(prefix + first.text + ":" + last.text, true, kind === 0x25 ? "area" : undefined)
       } else literal(prefix + first.text, true)
       at += area ? 8 : 4
       size += area ? 4 : 2
