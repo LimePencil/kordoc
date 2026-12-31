@@ -90,3 +90,15 @@ test("BIFF8 자기 문서의 전역 XTI를 가리키는 PtgNameX는 유효한 Lb
   assert.deepEqual(all.sheetCells?.map(c => c.formula), ["Price+'기준'!세율", ...Array(6).fill(true)])
   assert.deepEqual(selected.sheetCells?.map(c => c.formula), Array(7).fill(true))
 })
+
+test("BIFF8 자기 문서의 SupBook 중 ExternName이 붙은 항목만 Lbl 연결을 막는다", async () => {
+  const self = rec(0x01ae, hex("0100 0104"))
+  const globals = [
+    self, self, rec(0x23), self,
+    rec(0x17, hex("0300 0000 feff feff 0100 feff feff 0200 feff feff")), rec(0x18, label("Price")),
+  ]
+  const records = ["59000001000000", "59010001000000", "59020001000000"].map((tokens, i) => formula(i, tokens))
+  const result = await parse(makeXls([{ name: "계산", records }], globals), { sheetCells: true })
+  assert.ok(result.success)
+  assert.deepEqual(result.sheetCells?.map(c => c.formula), ["Price", true, "Price"])
+})

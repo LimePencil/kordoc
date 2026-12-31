@@ -41,6 +41,15 @@ test("BIFF8 단일 시트와 연속 시트의 영역은 선택한 시트 전체�
   assert.deepEqual(await read(cells, globals, [1, 3]), [one, true, true, true, true])
 })
 
+test("BIFF8 자기 문서의 SupBook이 반복돼도 각 시트 참조와 외부 문서 순번을 보존한다", async () => {
+  const external = rec(0x01ae, Buffer.concat([words(1, 5), Buffer.of(0), Buffer.from("a.xls"), words(1), Buffer.of(0, 65)]))
+  const globals = [self, rec(0x01ae), self, external, table(
+    [0, 1, 1], [2, 2, 2], [2, -1, -1], [3, 0, 0], [1, 1, 1], [4, 1, 1],
+  )]
+  const cells = [ref(0), area(1), ref(2), ref(3), ref(4), ref(5)].map((t, i) => formula(i, t))
+  assert.deepEqual(await read(cells, globals), ["'여름'!A5", "SUM('가''을'!B$2:$C7)", "#REF!A5", "'[1]A'!A5", true, true])
+})
+
 test("BIFF8 외부 시트는 저장 경로 없이 외부 통합 문서 순번으로 구분한다", async () => {
   const unicode = (s: string) => Buffer.concat([words(s.length), Buffer.of(1), Buffer.from(s, "utf16le")])
   const external = (name: string) => rec(0x01ae, Buffer.concat([
