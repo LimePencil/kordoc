@@ -59,3 +59,35 @@ test("BIFF8 함수 선언이 손상됐거나 이름과 호출 위치가 맞지 �
   assert.ok(result.success)
   assert.deepEqual(result.sheetCells?.map(c => c.formula), tokens.map(() => true))
 })
+
+test("BIFF8 함수 범주·배열 플래그와 미래 함수의 #NAME? 정의를 구별한다", async () => {
+  const globals = [
+    declaration("CustomRate", 0x39e), declaration("_xlfn.IFNA", 0x38b),
+    declaration("_xlfn.DAYS", 0x38b, 0, "1c1d"), declaration("_xlfn.IFERROR", 0x0b, 0, "1c1d"),
+    declaration("_xlfn.FALSECALL", 0x38b, 0, "1c17"), declaration("InvalidGroup", 0x80e),
+  ]
+  const records = globals.map((_, i) => formula(i, Buffer.of(0x23, i + 1, 0, 0, 0).toString("hex") + " 1e0300 1e0100 4203ff00"))
+  const result = await parse(makeXls([{ name: "계산", records }], globals), { sheetCells: true })
+  assert.ok(result.success)
+  assert.deepEqual(result.sheetCells?.map(c => c.formula), [
+    "CustomRate(3,1)", "_xlfn.IFNA(3,1)", "_xlfn.DAYS(3,1)", "IFERROR(3,1)", true, true,
+  ])
+})
+
+test("BIFF8 기본 제공 이름의 번호와 전체 이름을 대조하고 정의식 없는 이름도 읽는다", async () => {
+  const globals = [
+    declaration("\x04", 0x20, 0, "1e0100"), declaration("Print_Area", 0x20, 1, "1e0100"),
+    declaration("\x0e", 0x20, 0, "1e0100"), declaration("Unknown", 0x20, 0, "1e0100"),
+    declaration("UnitPrice", 0), declaration("Other", 0), declaration("Local", 0, 1), declaration("Bad+Name", 0),
+  ]
+  const records = globals.map((_, i) => formula(i, Buffer.of(0x43, i + 1, 0, 0, 0).toString("hex")))
+  records.push(
+    formula(8, "2306000000 1e0300 4202ff00"), formula(9, "4306000000 1e0300 4202ff00"),
+    formula(10, "2307000000 4201ff00"), formula(11, "2308000000 4201ff00"),
+  )
+  const result = await parse(makeXls([{ name: "계산", records }], globals), { sheetCells: true })
+  assert.ok(result.success)
+  assert.deepEqual(result.sheetCells?.map(c => c.formula), [
+    "Database", "Print_Area", true, true, "UnitPrice", "Other", true, true, "Other(3)", true, true, true,
+  ])
+})

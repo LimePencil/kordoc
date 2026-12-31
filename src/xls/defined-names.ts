@@ -10,7 +10,13 @@ function validName(name: string): boolean {
   return row < 1 || row > 65536 || col < 1 || col > 256
 }
 
-type Name = { name: string; callable: boolean | "IFERROR" }
+// [MS-XLS] 2.4.150 Lbl의 fBuiltin 이름은 문자열 또는 한 글자짜리 색인으로 저장한다.
+const BUILTIN = [
+  "Consolidate_Area", "Auto_Open", "Auto_Close", "Extract", "Database", "Criteria", "Print_Area",
+  "Print_Titles", "Recorder", "Data_Form", "Auto_Activate", "Auto_Deactivate", "Sheet_Title", "_FilterDatabase",
+]
+
+type Name = { name: string; callable: boolean | "IFERROR"; unbound?: boolean }
 export type DefinedName = (index: number) => Name | undefined
 
 export class DefinedNames {
@@ -24,14 +30,24 @@ export class DefinedNames {
     const end = 15 + data[3] * (data[14] + 1)
     const cce = data.readUInt16LE(4)
     const sheet = data.readUInt16LE(8)
-    // Ftab 0x00FF의 함수 인자는 정의식이 없는 통합 문서 함수 선언만 허용한다.
-    const callable = flags === 0x0e || flags === 0x0b
+    if (cce > 1800 || end + cce > data.length || (!cce && end !== data.length)) return
+    let name = data.toString(data[14] ? "utf16le" : "latin1", 15, end)
+    // fCalcExp와 함수 범주 fGrp(0~31)는 함수 구분에 영향을 주지 않는다.
+    const kind = flags & ~0x07d0
+    const future = kind === 0x0b
+    const callable = kind === 0x0e || future
     if (callable) {
-      if (sheet || cce || end !== data.length) return
-    } else if ((flags & 0x2e) || !cce || cce > 1800 || end + cce > data.length) return
-    const name = data.toString(data[14] ? "utf16le" : "latin1", 15, end)
+      if (sheet || end + cce !== data.length) return
+      if (future && !/^_xlfn\.[a-z][a-z0-9.]*$/i.test(name)) return
+      // 미래 함수의 본문에는 PtgErr(#NAME?)가 들어가기도 한다.
+      if (cce && !(future && cce === 2 && data[end] === 0x1c && data[end + 1] === 0x1d)) return
+    } else if (flags & 0x0e) return
+    else if (flags & 0x20) {
+      if (!cce) return
+      if (name.length === 1) name = BUILTIN[name.charCodeAt(0)]
+      if (!BUILTIN.includes(name)) return
+    } else if (!cce && (flags || sheet)) return
     if (!validName(name)) return
-    if (flags === 0x0b && !/^_xlfn\.[a-z][a-z0-9.]*$/i.test(name)) return
     const key = sheet + ":" + name.toUpperCase()
     const prev = this.scopes.get(key)
     if (prev !== undefined) {
@@ -39,8 +55,8 @@ export class DefinedNames {
       return
     }
     this.scopes.set(key, index)
-    const ifError = flags === 0x0b && name === "_xlfn.IFERROR"
-    this.entries.set(index, { name, sheet, callable: ifError ? "IFERROR" : callable })
+    const ifError = future && name === "_xlfn.IFERROR"
+    this.entries.set(index, { name, sheet, callable: ifError ? "IFERROR" : callable, unbound: !callable && !cce })
   }
 
   get size() { return this.entries.size }

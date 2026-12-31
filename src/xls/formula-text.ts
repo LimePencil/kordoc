@@ -107,6 +107,7 @@ type Expression = {
   precedence: number
   depth: number
   callable?: boolean | "IFERROR"
+  unbound?: boolean
   ref?: boolean
   branch?: { kind: "choose"; ends: number[] } | { kind: "if" | "goto" | "nxlGoto"; after: number; target: number }
 }
@@ -170,7 +171,7 @@ function call(stack: Expression[], name: string | undefined, count: number, end:
   // Ftab 0x00FF의 첫 인자는 Lbl 또는 ExternName에서 확인한 함수 이름이다.
   if (name === undefined) {
     const fn = args.shift()
-    if (!fn?.callable || (fn.callable === "IFERROR" && args.length !== 2)) return
+    if (!fn || (!fn.callable && !fn.unbound) || (fn.callable === "IFERROR" && args.length !== 2)) return
     name = fn.text
   }
   if ((args.length === 1 && !args[0].text) || args.some(arg => arg.callable)) return
@@ -342,7 +343,8 @@ export function formulaText(
         const entry = context.definedName?.(index)
         if (!entry || (entry.callable && ptg !== 0x23)) return
         const text = entry.callable === "IFERROR" ? "IFERROR" : entry.name
-        stack.push({ text: space + text, precedence: 11, depth: 0, ref: !entry.callable, callable: entry.callable })
+        const unbound = entry.unbound && ptg === 0x23
+        stack.push({ text: space + text, precedence: 11, depth: 0, ref: !entry.callable, callable: entry.callable, unbound })
       }
       at += 4
     } else if (kind >= 0x26 && kind <= 0x29) {
