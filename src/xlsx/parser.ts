@@ -859,7 +859,8 @@ async function parseWorksheet(
 ) {
   let sharedStrings: RichText[] | undefined
   const rows = new Map<number, string[]>()
-  const lost = { count: 0, row: MAX_SHEET_ROWS }
+  const errors: NonNullable<ParseWarning["sharedStringErrors"]> = []
+  const lost = { count: 0, row: MAX_SHEET_ROWS, errors }
   const links: SheetLink[] = [] // HYPERLINK 수식 칸의 주소
   const sharedLinks = new Map<number, { range: SheetMerge; target: string; label?: string }>()
   let sharedChars = MAX_RANGE_CHARS
@@ -933,6 +934,12 @@ async function parseWorksheet(
             if (shared === undefined) {
               lost.count++
               lost.row = Math.min(lost.row, pos.row + 1)
+              if (lost.count <= 8) {
+                const row = pos.row + 1, col = pos.col + 1
+                errors.push(idx < 0
+                  ? { row, col, reason: raw ? "invalid" : "empty" }
+                  : { row, col, reason: "unresolved", index: idx })
+              }
             }
           } else if (type === "b") {
             value = raw === "1" ? "TRUE" : "FALSE"
@@ -1136,7 +1143,10 @@ export async function parseXlsxDocument(
       const sheetXml = await readZipEntry(sheetFile, "xml")
       const hides = sheetHides(sheet.hidden)
       const { rows, merges, maxCol, links, lost, root } = await parseWorksheet(sheetXml, loadStrings, styles, warnings, sheetPath, hiding, hides, i + 1, collector)
-      if (lost.count) warnings.push({ page: i + 1, row: lost.row, sheetIssue: "cell", message: `시트 "${sheet.name}": 공유 문자열에 없는 번호를 가리키는 칸 ${lost.count}개의 글을 읽지 못했습니다`, code: "PARTIAL_PARSE" })
+      if (lost.count) warnings.push({
+        page: i + 1, row: lost.row, sheetIssue: "cell", code: "PARTIAL_PARSE", sharedStringErrors: lost.errors,
+        message: `시트 "${sheet.name}": 공유 문자열에 없는 번호를 가리키는 칸 ${lost.count}개의 글을 읽지 못했습니다`,
+      })
       if (hides.cells.size) hides.painted.push(...await tablePaints(zip, sheetPath))
       const unseen = invisibleCells(rows, merges, hides)
       if (options?.xlsxLinks !== false) await applySheetLinks(zip, sheetPath, root, rows, links)

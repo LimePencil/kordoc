@@ -581,6 +581,12 @@ export interface ParseWarning {
   row?: number
   /** 시트 경고의 세부 사유. format은 형식 전체의 지원 범위, cell은 실제 읽지 못한 칸, grid는 칸 문단 대체를 뜻한다. */
   sheetIssue?: "format" | "cell" | "sheet-limit" | "metadata-limit" | "grid"
+  /** XLSX 공유 문자열 참조 오류 중 시트마다 읽은 순서로 최대 8칸. 행·열은 1부터 센다.
+   * 번호가 비었거나(empty) 잘못됐으면(invalid) 원문을 싣지 않는다. 항목을 찾지 못한 경우(unresolved)에만 번호를 남긴다. */
+  sharedStringErrors?: Array<
+    | { row: number; col: number; reason: "empty" | "invalid" }
+    | { row: number; col: number; reason: "unresolved"; index: number }
+  >
   /** 시트 수 상한으로 건너뛴 첫 원본 시트 번호(1부터) */
   nextPage?: number
   /** 경고 메시지 */
