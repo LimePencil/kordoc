@@ -275,8 +275,18 @@ function formulaSheetNames(records: BiffRecord[], globals: GlobalsResult, pages:
     names.add(key)
     offsets.add(sheet.lbPlyPos)
     if (!pages.has(index + 1) || !sheet.complete || sheet.dt !== 0 || !validSheetName(sheet.name)) continue
-    const bof = records[findSheetBofIndex(records, sheet.lbPlyPos)]
+    const bofIndex = findSheetBofIndex(records, sheet.lbPlyPos)
+    const bof = records[bofIndex]
     if (bof?.offset !== sheet.lbPlyPos || decodeBof(bof.data)?.dt !== DT_WORKSHEET || bof.data.readUInt16LE(0) !== 0x0600) continue
+    let wsBool: Buffer | undefined
+    for (let i = bofIndex + 1; i < records.length; i++) {
+      const { opcode, data } = records[i]
+      if (opcode === OP_BOF || opcode === OP_EOF) break
+      if (opcode !== 0x0081) continue
+      wsBool = data
+      break
+    }
+    if (wsBool && (wsBool.length !== 2 || wsBool[0] & 0x10)) continue
     sheets.set(index + 1, "'" + sheet.name.replaceAll("'", "''") + "'!")
   }
   return sheets.size ? sheets : undefined
