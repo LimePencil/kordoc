@@ -65,6 +65,11 @@ export function hasNonTextMarkup(md: string): boolean {
  */
 export function escapeGfm(text: string, inCell = false, label = false): string {
   if (!INLINE_MARK.test(text)) return text
+  return escapeMarkedGfm(text, inCell, label)
+}
+
+// 숫자·날짜 같은 평문 칸에는 아래 치환 콜백이 공유하는 상태가 필요 없다.
+function escapeMarkedGfm(text: string, inCell: boolean, label: boolean): string {
   // ~ → \~ (GFM strikethrough 방지), * → \* (emphasis/HR·마스킹 별표 "******" 방지),
   // _ → \_ (emphasis 방지, 단어 안 _ 는 그대로), ` → \` (inline code 방지).
   // | → \| — 문단 글의 리터럴 파이프는 GFM 표 구분자와 구별이 안 된다(줄 안 "| 이형식 |").
@@ -196,7 +201,8 @@ export function sanitizePua(text: string): string {
     .replace(/(?<!\p{L})\u00ad|\u00ad(?!\p{L})/gu, "-")
 }
 
-const isHangulSyllable = (t: string): boolean => t.length === 1 && /[\uAC00-\uD7AF\u3131-\u318E]/.test(t)
+const SINGLE_HANGUL_TOKEN = /(?:^|[ \n])[\uAC00-\uD7AF\u3131-\u318E](?:[ \n]|$)/
+const isHangulSyllable = (t: string): boolean => t.length === 1 && SINGLE_HANGUL_TOKEN.test(t)
 
 /**
  * 빈칸을 한 칸으로 줄인 글이 균등배분("현 장 대 응 단 장")인가: 30자 이하이고, 띄운 줄마다 토큰의 70% 이상이 한글 한 글자이며, 토큰이 모두 셋 이상.
@@ -205,6 +211,9 @@ const isHangulSyllable = (t: string): boolean => t.length === 1 && /[\uAC00-\uD7
  */
 export function isEvenlySpaced(text: string): boolean {
   if (text.length > 30 || !text.includes(" ")) return false
+  // 한 줄에 빈칸 하나면 토큰은 많아야 둘이다. 한글 한 글자 토큰이 없어도 나눌 필요가 없다.
+  if (!text.includes("\n") && text.indexOf(" ") === text.lastIndexOf(" ")) return false
+  if (!SINGLE_HANGUL_TOKEN.test(text)) return false
   const lines = text.split("\n").map(line => line.split(" ").filter(Boolean))
   const tokens = lines.flat()
   // 한글 1글자 토큰만 카운트 — ASCII 특수문자(< > & 등)는 균등배분이 아님.
