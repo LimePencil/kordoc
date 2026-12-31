@@ -104,3 +104,13 @@ test("BIFF8 참조를 값으로 연산해도 합집합의 쉼표가 함수 인�
     check(...value, number, ["42020400", "SUM/2"])
   }
 })
+
+test("BIFF8 범위 연산의 오른쪽 영역을 일반·시트·공유 참조에서 한 덩어리로 묶는다", () => {
+  const a = "0000010000c000c0", b = "0300050000c000c0"
+  const sum = "1119100000" // PtgRange, PtgAttrSum
+  check(["291300"], ["25" + a, "A1", "A2", ":"], ["25" + b, "A4", "A6", ":"], ["11", ":"], ["19100000", "SUM/1"])
+  const sheetAreas = Buffer.from("2917003b0100" + a + "3b0100" + b + sum, "hex")
+  assert.equal(formulaText(sheetAreas, undefined, sheets), "SUM('매출, 1''월'!A1:A2:('매출, 1''월'!A4:A6))")
+  const shared = Buffer.from("290f002cffff00c02d" + b + sum, "hex")
+  assert.equal(formulaText(shared, { row: 8, col: 3 }), "SUM(D8:(D12:D14))")
+})

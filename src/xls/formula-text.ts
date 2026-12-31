@@ -108,10 +108,11 @@ const ERRORS: Record<number, string> = {
 // [MS-XLS] 2.5.198.25 PtgAdd ~ PtgRange. 우선순위가 높을수록 먼저 묶는다.
 // 합집합은 값 연산에 쓰일 때도 괄호를 쳐야 상위 함수가 쉼표를 인자 구분자로 읽지 않는다.
 const UNION = 0
+const RANGE = 10
 const BINARY: [symbol: string, precedence: number][] = [
   ["+", 3], ["-", 3], ["*", 4], ["/", 4], ["^", 5], ["&", 2],
   ["<", 1], ["<=", 1], ["=", 1], [">=", 1], [">", 1], ["<>", 1],
-  [" ", 9], [",", UNION], [":", 10],
+  [" ", 9], [",", UNION], [":", RANGE],
 ]
 
 type Expression = {
@@ -218,8 +219,8 @@ export function formulaText(
   let space = ""
   let extraAt = 0
   let memory: MemoryFrame | undefined
-  const literal = (text: string, ref = false, source?: Expression["source"]) =>
-    stack.push({ ref, source, text: text && space + text, precedence: 11, depth: 0 })
+  const literal = (text: string, ref = false, source?: Expression["source"], precedence = 11) =>
+    stack.push({ ref, source, text: text && space + text, precedence, depth: 0 })
   let at = 0
   while (at < tokens.length) {
     const ptg = tokens[at++]
@@ -443,7 +444,8 @@ export function formulaText(
         const lastRow = tokens.readUInt16LE(at + 2), lastCol = tokens.readUInt16LE(at + 6)
         const last = address(lastRow, lastCol, origin)
         if (!last || last.row < first.row || last.col < first.col) return
-        literal(prefix + first.text + ":" + last.text, true, kind === 0x25 ? "area" : undefined)
+        // 한 토큰인 영역도 표시할 때는 PtgRange와 같은 ':' 연산이다.
+        literal(prefix + first.text + ":" + last.text, true, kind === 0x25 ? "area" : undefined, RANGE)
       } else literal(prefix + first.text, true)
       at += area ? 8 : 4
       size += area ? 4 : 2
