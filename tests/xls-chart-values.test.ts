@@ -99,3 +99,74 @@ test("같은 번호의 항목도 차트 계열마다 자기 이름, 항목, 값�
   assert.match(r.markdown, /계열 3 · 결산\s+하반기 · 13/)
   assert.doesNotMatch(r.markdown, /9999|Infinity/)
 })
+
+// [MS-XLS] 3.6.6~9 Column Chart Object. 같은 시트의 자료는 SIIndex에 따로 저장하지 않는다.
+const brai = (id: number, xti: number, ...coords: number[]) => {
+  const token = Buffer.concat([Buffer.of(coords.length === 2 ? 0x3a : 0x3b), words(xti, ...coords)])
+  return rec(0x1051, Buffer.concat([words(0x200 + id, 0, 0, token.length), token]))
+}
+const localChart = (xti: number) => [
+  obj(5, 1), bof(0x20), rec(0x1003, words(3, 1, 3, 3, 1, 0)), rec(0x1033),
+  brai(0, xti, 1, 0), brai(1, xti, 1, 1, 1, 3), brai(2, xti, 2, 4, 0, 0),
+  rec(0x1051, words(3, 0, 0, 0)), rec(0x1045, words(0)), rec(0x1034),
+  cache(1), cache(2), cache(3), eof,
+]
+const xtis = [rec(0x01ae, words(2, 0x401)), rec(0x0017, words(2, 0, 0, 0, 0, 1, 1))]
+const localData = [
+  label(1, 0, "실적 $<u>"), number(1, 1, 0), number(1, 3, 9.25),
+  label(2, 0, "봄"), label(3, 0, "여름"), label(4, 0, "가을"),
+]
+
+test("자료를 같은 시트에 둔 내장 차트는 가로 값과 세로 항목의 빈 자리를 보존한다", async () => {
+  const file = makeXls([{ name: "A", records: [] }, { name: "B", records: [...localData, ...localChart(1)] }], xtis)
+  const r = await parse(file, { pages: 2, charts: true })
+  assert.ok(r.success, r.error)
+  assert.deepEqual(r.blocks.filter(b => b.type === "paragraph").map(b => b.text),
+    ["차트 1\n계열 1 · 실적 \\$\\<u>\n봄 · 0\n여름\n가을 · 9.25"])
+  assert.equal(r.warnings, undefined)
+  const plain = await parse(file, { pages: 2 })
+  assert.doesNotMatch(plain.markdown, /계열/)
+  assert.deepEqual(plain.blocks.filter(b => b.table), r.blocks.filter(b => b.table))
+})
+
+test("다른 시트나 숨긴 칸의 값은 차트에 옮기지 않는다", async () => {
+  const row = rec(0x0208, words(1, 0, 4, 0, 0, 0, 0x20, 0))
+  const col = rec(0x007d, words(0, 0, 0, 0, 1, 0))
+  const file = makeXls([
+    { name: "A", records: [...localData, ...localChart(1)] },
+    { name: "B", records: [row, col, ...localData, ...localChart(1)] },
+  ], xtis)
+  for (const pages of [1, 2, undefined]) {
+    const r = await parse(file, { pages, charts: true })
+    assert.ok(r.success, r.error)
+    assert.doesNotMatch(r.markdown, /계열/)
+  }
+})
+
+test("같은 시트에 값과 캐시가 함께 있으면 빈칸까지 캐시를 따르고 항목만 시트에서 읽는다", async () => {
+  const records = localChart(0)
+  records.splice(-3, 0, number(0, 0, 13), rec(0x0201, words(2, 0, 0)))
+  const file = makeXls([{ name: "A", records: [...localData, ...records] }, { name: "B", records: [] }], xtis)
+  const r = await parse(file, { charts: true })
+  assert.ok(r.success, r.error)
+  const text = r.blocks.find(b => b.type === "paragraph")?.text
+  assert.equal(text, "차트 1\n계열 1 · 실적 \\$\\<u>\n봄 · 13\n여름\n가을")
+  const limited = parseXlsDocumentSync(file, { charts: true }, undefined, { left: 28 })
+  assert.ok(limited.warnings?.some(w => w.page === 1 && /글자 예산/.test(w.message)))
+})
+
+test("차트의 시트 참조는 칸 링크 옵션과 같은 표시 글을 쓰고 범위를 추측하지 않는다", async () => {
+  const url = "https://example.com/\0"
+  const link = rec(0x01b8, Buffer.concat([
+    words(2, 2, 0, 0), Buffer.alloc(16), words(2, 0, 0x101, 0, url.length, 0), Buffer.from(url, "utf16le"),
+  ]))
+  const records = localChart(0)
+  records[5] = brai(1, 0, 1, 1, 1, 2) // cValy는 3, 가리킨 칸은 2
+  const file = makeXls([{ name: "A", records: [...localData, link, ...records] }, { name: "B", records: [] }], xtis)
+  for (const xlsxLinks of [true, false]) {
+    const r = await parse(file, { charts: true, xlsxLinks })
+    assert.ok(r.success, r.error)
+    const spring = xlsxLinks ? "[봄](https://example.com/)" : "봄"
+    assert.equal(r.blocks.find(b => b.type === "paragraph")?.text, "차트 1\n계열 1 · 실적 \\$\\<u>\n" + spring + "\n여름\n가을")
+  }
+})

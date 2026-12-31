@@ -53,7 +53,7 @@ import { decodeUtf16Le } from "./encoding.js"
 import { numberFormat, type NumberFormat } from "../xlsx/parser.js"
 import { MAX_SHEET_TEXT, clipSheetMerge, selectSheets, sheetHeading, sheetToBlocks, type SheetTextBudget } from "../xlsx/sheet-blocks.js"
 import { drawingTexts, sheetNotes, type DrawingText } from "./notes.js"
-import { sheetChartTexts } from "./charts.js"
+import { sheetChartTexts, type ChartSource } from "./charts.js"
 import { sheetPictureBlocks, workbookPictures } from "./pictures.js"
 import { recordBudget } from "../ppt/record.js"
 import { SheetCells } from "../xlsx/sheet-cells.js"
@@ -305,7 +305,7 @@ function rawSheetToBlocks(
   textBudget: SheetTextBudget,
   hides: SheetHides,
   invisible: InvisibleLog,
-): IRBlock[] {
+) {
   const rows = new Map<number, string[]>()
   let maxCol = -1
   for (const c of sheet.cells) {
@@ -325,7 +325,7 @@ function rawSheetToBlocks(
   const tableBlock = blocks.find(b => b.type === "table")
   if (hides.sheet && tableBlock?.table) tableBlock.table.sourceSheetHidden = true
   noteSheetInvisible(invisible, unseen, sheetIndex + 1, tableBlock)
-  return blocks
+  return { blocks, rows }
 }
 
 // ─── 메인 ─────────────────────────────────────────
@@ -412,8 +412,9 @@ export function parseXlsDocumentSync(
   }
 
   const { pages, pageCount } = selectSheets(globals.sheets.length, options, warnings)
-  const localSheets = collector && formulaSheetNames(records, globals, pages)
-  const sheetNames = collector && formulaSheets(records, globals.endIndex, localSheets)
+  const localSheets = (collector || charts) ? formulaSheetNames(records, globals, pages) : undefined
+  const sheetNames = (collector || charts) ? formulaSheets(records, globals.endIndex, localSheets) : undefined
+  const chartVisits = { left: MAX_TABLE_CELLS }
 
   const allBlocks: IRBlock[] = []
   const invisible = invisibleLog()
@@ -476,10 +477,10 @@ export function parseXlsDocumentSync(
     hasSelectedBof = true
 
     try {
-      const addDrawings = () => {
+      const addDrawings = (source?: ChartSource) => {
         const cut = textBudget.shapeCut ?? 0
         const items: Array<DrawingText | { record: number; block: IRBlock }> = chartSheet ? [] : drawingTexts(records, bofIdx, textBudget)
-        if (charts) for (const item of sheetChartTexts(records, bofIdx, textBudget)) items.push(item)
+        if (charts) for (const item of sheetChartTexts(records, bofIdx, textBudget, source)) items.push(item)
         if (store && !chartSheet) {
           for (const item of sheetPictureBlocks(records, bofIdx, store, i + 1, warnings, drawingBudget, options?.imageAlt === true)) {
             const b = item.block
@@ -530,10 +531,18 @@ export function parseXlsDocumentSync(
       if (sheet.mergesCapped) {
         warnings.push({ page: i + 1, message: `시트 "${meta.name}": 병합이 표 칸 상한(${MAX_TABLE_CELLS.toLocaleString("en-US")}개)을 넘어 뒤 병합은 읽지 않았습니다`, code: "TRUNCATED_TABLE" })
       }
-      const blocks = rawSheetToBlocks(meta.name, sheet, i, warnings, options, textBudget, hides, invisible)
+      const { blocks, rows } = rawSheetToBlocks(meta.name, sheet, i, warnings, options, textBudget, hides, invisible)
       for (const b of blocks) allBlocks.push(b) // 표 칸 예산에 걸린 시트는 칸 글 문단 수십만 개라 펼침 인자로 넘기지 않는다
       if (macro) continue
-      addDrawings()
+      const name = charts && !meta.hidden && localSheets?.get(i + 1)
+      if (name && sheetNames) {
+        const hidden = new Uint8Array(BIFF8_COLS)
+        for (const [a, b] of hides.cols) hidden.fill(1, a, b + 1)
+        addDrawings({
+          name, sheets: sheetNames, visits: chartVisits,
+          value: (r, c) => hidden[c] || hides.rows.has(r) || hides.cells.get(r)?.[c] ? undefined : rows.get(r)?.[c],
+        })
+      } else addDrawings()
       for (const m of sheetNotes(records, bofIdx, sheet.cells)) memos.push(m)
     } catch (e) {
       warnings.push({
