@@ -186,6 +186,7 @@ const HWP_SHAPE_ALT_TEXT_RE = /^(?:모서리가 둥근 |둥근 )?(?:사각형|�
  *  span 처럼 문단 일부만 다루는 곳은 sanitizeText 의 trim·공백 접합을 쓰면 접합이
  *  깨지므로 이 축만 공유한다 (PPTX 발표자 노트도 — 목록 들여쓰기를 지켜야 해서). */
 export function sanitizePua(text: string): string {
+  if (!/[\u00AD\uF020-\uF0FF\u{F0000}-\u{FFFFD}]/u.test(text)) return text
   // 한컴 PUA → 표준 유니코드 매핑 (rhwp 검증 테이블) — 제거 regex보다 먼저 적용
   return mapPuaText(text)
     // Supplementary Private Use Area (U+F0000-U+FFFFD) — HWP 전용 기호 (매핑 안 된 잔여분)
@@ -244,11 +245,10 @@ const squeezeSpaces = (line: string): string => line.replace(/ /g, (_: string, i
 /** HWP PUA 특수문자 및 도형 대체텍스트 제거 — 모든 포맷 공통 (roundtrip 재현도 이 함수를 쓴다) */
 export function sanitizeText(text: string): string {
   // NUL 은 글이 아니다 — 일부 PDF 글꼴이 글리프를 U+0000 에 매겨 마크다운·JSON 소비자가 끊기고 escapeGfm 의 NUL 필러와 겹친다
-  let result = sanitizePua(text.replace(/\u0000/g, ""))
-    // HWP 도형/개체 자동생성 대체텍스트 제거
-    .replace(HWP_SHAPE_ALT_TEXT_RE, "")
-    .replace(/  +/g, " ")
-    .trim()
+  let result = sanitizePua(text.includes("\u0000") ? text.replace(/\u0000/g, "") : text)
+  if (result.includes("입니다")) result = result.replace(HWP_SHAPE_ALT_TEXT_RE, "")
+  if (!result.includes(" ")) return result.trim()
+  result = result.replace(/  +/g, " ").trim()
   // 균등배분 스페이스 정리 ("현 장 대 응 단 장" → "현장대응단장")
   if (isEvenlySpaced(result)) result = result.split("\n").map(line => isBlankUnitLine(line) ? line : squeezeSpaces(line)).join("\n")
   return result
