@@ -42,7 +42,7 @@ test("BIFF8 같은 문서의 한 시트 참조는 시트 서수와 따옴표, �
   assert.deepEqual(selected.sheetCells?.map(c => c.formula), [true, true])
 })
 
-test("BIFF8 외부·삭제·여러 시트·매크로·손상 참조는 원문을 추측하지 않는다", async () => {
+test("BIFF8 삭제된 시트의 좌표를 보존하고 외부 범위 초과·매크로·손상 참조는 추측하지 않는다", async () => {
   const records = Array.from({ length: 8 }, (_, i) => ref(i, i))
   const globals = [external, self, xti(
     [0, 1, 1], [1, 0xffff, 0xffff], [1, 1, 2], [1, 2, 2], [1, 3, 3], [1, 5, 5], [1, 4, 4],
@@ -54,7 +54,7 @@ test("BIFF8 외부·삭제·여러 시트·매크로·손상 참조는 원문을
     { name: "잘못된시트", records: [], bofType: 0x40 },
   ], globals), { sheetCells: true })
   assert.ok(result.success)
-  assert.deepEqual(result.sheetCells?.slice(0, records.length).map(c => [c.raw, c.formula]), records.map(() => [33, true]))
+  assert.deepEqual(result.sheetCells?.slice(0, records.length).map(c => [c.raw, c.formula]), records.map((_, i) => [33, i === 1 ? "#REF!C$5" : true]))
 })
 
 test("BIFF8 잘린 XTI, 중복된 연결 표, 잘못된 주소에는 시트 이름을 붙이지 않는다", async () => {

@@ -90,3 +90,9 @@ test("BIFF8 외부 함수와 DDE 항목은 원본 경로·서버를 제외하고
     .map((t, i) => formula(i, t))
   assert.deepEqual(await read(records, globals), ["'[1]'!MYFUNC()", "'[2]'!'it''s,1'", true, true])
 })
+
+test("BIFF8 자기 문서의 XTI 양 끝이 모두 삭제된 경우에만 #REF! 뒤에 참조 좌표를 남긴다", async () => {
+  const globals = [self, table([0, -1, -1], [0, -1, 1], [0, 1, -1], [0, -2, -2], [1, -1, -1])]
+  const cells = [ref(0), area(0), ref(1), area(2), ref(3), ref(4)].map((t, i) => formula(i, t))
+  assert.deepEqual(await read(cells, globals), ["#REF!A5", "SUM(#REF!B$2:$C7)", true, true, true, true])
+})

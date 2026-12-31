@@ -118,6 +118,8 @@ export function formulaSheets(records: BiffRecord[], end: number, localSheets?: 
     const id = table.readUInt16LE(at), first = table.readInt16LE(at + 2), last = table.readInt16LE(at + 4)
     const names = bookNames.get(id)
     if (names && first === -2 && last === -2) linkedNames.set(ixti, names)
+    // XTI의 -1은 찾을 수 없는 시트다. 양 끝이 같으면 남아 있는 셀 좌표를 보존한다.
+    if (id === self && first === -1 && last === -1) sheets.set(ixti, "#REF!")
     if (first < 0 || last < first) continue
     if (id === self) {
       const a = localSheets?.get(first + 1), b = localSheets?.get(last + 1)
