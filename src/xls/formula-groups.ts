@@ -28,7 +28,6 @@ function definition(record: BiffRecord | undefined, cell: SheetCell, shared: boo
   if (!shared && (cell.row !== r1 || cell.col !== c1)) return
   const area = (r2 - r1 + 1) * (c2 - c1 + 1)
   const count = shared ? data[7] : area
-  if (!count) return
   return { r1, r2, c1, c2, count, kind: shared ? "shared" : "array", tokens: data.subarray(start, end), extra, cells: [] }
 }
 
@@ -70,14 +69,15 @@ export class FormulaGroups {
       return
     }
     const prev = cells.at(-1)
-    if (cells.length >= group.count || (prev && (cell.row < prev.row || (cell.row === prev.row && cell.col <= prev.col)))) {
+    if ((group.count > 0 && cells.length >= group.count)
+      || (prev && (cell.row < prev.row || (cell.row === prev.row && cell.col <= prev.col)))) {
       this.groups.set(key, undefined)
       return
     }
     cells.push(cell)
   }
 
-  // 일부 문서는 ShrFmla.cUse가 범위 넓이보다도 크다. 시트가 온전하면 실제 참조만 쓰되
+  // 일부 문서는 ShrFmla.cUse가 0이거나 범위 넓이보다 크다. 시트가 온전하면 실제 참조만 쓰되
   // 같은 좌표에 다른 값까지 기록한 경우는 제외한다. 불일치가 있는 시트에서만 한 번 검사한다.
   private duplicateCounts(cells: SheetCell[]): Map<number, number> {
     const counts = new Map<number, number>()
