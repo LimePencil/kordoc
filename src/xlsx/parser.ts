@@ -16,7 +16,7 @@ import { blocksToMarkdown, escapeLiteralDollar, MAX_TABLE_CELLS, newTableCellBud
 import { escapeLiteralTags, tidyScriptTags, wrapScript, type ScriptKind } from "../script-tags.js"
 import { MAX_SHEET_COLS, MAX_SHEET_ROWS, MAX_SHEET_TEXT, clipSheetMerge, selectSheets, sheetToBlocks, type SheetMerge, type SheetTextBudget } from "./sheet-blocks.js"
 import { readZipEntry } from "../hwpx/parser-shared.js"
-import { readRels, resolvePart, sheetChartBlocks, sheetDrawingItems, sheetPartReads } from "./sheet-charts.js"
+import { readRels, resolvePart, sheetDrawingItems, sheetPartReads } from "./sheet-charts.js"
 import { XlsxImages } from "./sheet-pictures.js"
 import { sheetComments } from "./sheet-comments.js"
 import { applySheetLinks, hyperlinkFormula, MAX_RANGE_CHARS, type SheetLink } from "./sheet-links.js"
@@ -1157,17 +1157,20 @@ export async function parseXlsxDocument(
       noteSheetInvisible(invisible, unseen, i + 1, tableBlock)
       // charts 옵션을 켰을 때만. 원본 표 구조 모드(layoutTables "keep")는 내지 않는다 — 표 서수가 시트 표와 어긋난다
       const repeats = partReads.repeats, cut = textBudget.shapeCut ?? 0
-      if (options?.charts && options.layoutTables !== "keep") {
-        // 차트 표도 시트 표와 같은 통합 문서 표 칸 예산에 든다
-        const cells = textBudget.cells ??= newTableCellBudget(), refused = cells.refused
-        for (const b of await sheetChartBlocks(zip, sheetPath, i + 1, partReads, warnings, cells)) blocks.push(b)
-        if (cells.refused > refused) {
-          warnings.push({ page: i + 1, message: `시트 "${sheet.name}": 차트 ${cells.refused - refused}개는 표 격자가 글 있는 칸의 ${SPARSE_GRID_RATIO}배를 넘거나 통합 문서 표 칸 예산(${MAX_TABLE_CELLS})을 넘어 표 대신 글을 문단으로 냈습니다`, code: "TRUNCATED_TABLE" })
-        }
+      const cells = options?.charts && options.layoutTables !== "keep" ? (textBudget.cells ??= newTableCellBudget()) : undefined
+      const refused = cells?.refused ?? 0
+      const items = await sheetDrawingItems(zip, sheetPath, partReads, textBudget, {
+        pictures: options?.xlsxImages === true, alt: !!options?.imageAlt,
+        charts: cells && { page: i + 1, warnings, cells },
+      })
+      if (cells && cells.refused > refused) {
+        warnings.push({ page: i + 1, message: `시트 "${sheet.name}": 차트 ${cells.refused - refused}개는 표 격자가 글 있는 칸의 ${SPARSE_GRID_RATIO}배를 넘거나 통합 문서 표 칸 예산(${MAX_TABLE_CELLS})을 넘어 표 대신 글을 문단으로 냈습니다`, code: "TRUNCATED_TABLE" })
       }
-      // 도형·글상자 글과 그림: 시트 표 뒤에 그리기 파트에 놓인 차례대로(칸 밖에 띄운 글도 문서 내용이다). 도형 글은 시트 표와 같은 글자 예산에 든다
-      // 그림은 xlsxImages 를 켰을 때만(본문 칸 밖 자료, 끄면 출력 불변)
-      for (const item of await sheetDrawingItems(zip, sheetPath, partReads, textBudget, options?.xlsxImages === true, !!options?.imageAlt)) {
+      for (const item of items) {
+        if (item.kind === "chart") {
+          for (const block of item.blocks) blocks.push(block)
+          continue
+        }
         if (item.kind === "text") {
           blocks.push({ type: "paragraph", text: item.text, pageNumber: i + 1 })
           if (sheet.hidden) noteSheetInvisible(invisible, hiddenTexts([item.text]), i + 1, blocks[blocks.length - 1])

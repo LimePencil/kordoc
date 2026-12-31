@@ -87,7 +87,7 @@ function cellRow({ data }: BiffRecord): number | undefined {
 }
 
 /** BIFF8 표준 에러 코드 → 표시 문자열 */
-function errorCodeToText(code: number): string {
+export function errorCodeToText(code: number): string {
   switch (code) {
     case 0x00:
       return "#NULL!"

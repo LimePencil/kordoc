@@ -41,8 +41,16 @@ const startsArt = (d: Buffer): boolean => d.length >= 8 && d.readUInt16LE(2) >= 
  * 그래서 Obj·TxO 뒤 Continue 는 TxO 몫(글 cchText 자, 그 뒤 서식 cbRuns 바이트, [MS-XLS] 2.4.329)을 먼저 세어 빼고,
  * 남은 것이 OfficeArt 레코드 머리로 시작하면 그리기로 잇는다. 그 밖 레코드가 오면 그리기는 끝난다. 하위 흐름(BOF…EOF)은 건너뛴다
  */
-function sheetDrawing(records: BiffRecord[], from: number): Buffer {
+function sheetDrawing(records: BiffRecord[], from: number) {
   const parts: Buffer[] = []
+  const positions: Array<{ record: number; end: number }> = []
+  let end = 0
+  const append = (record: number) => {
+    const part = records[record].data
+    parts.push(part)
+    end += part.length
+    positions.push({ record, end })
+  }
   let depth = 0
   let mode: "out" | "in" | "between" = "out"
   let text = 0, runs = 0 // TxO 의 남은 글 자 수·서식 바이트
@@ -51,18 +59,18 @@ function sheetDrawing(records: BiffRecord[], from: number): Buffer {
     if (r.opcode === OP_BOF) { depth++; if (mode === "in") mode = "between"; continue }
     if (r.opcode === OP_EOF) { if (depth-- === 0) break; continue }
     if (depth > 0) continue
-    if (r.opcode === OP_MSODRAWING) { parts.push(r.data); mode = "in"; text = runs = 0 }
+    if (r.opcode === OP_MSODRAWING) { append(i); mode = "in"; text = runs = 0 }
     else if (r.opcode === OP_CONTINUE) {
       // 글 조각: 첫 바이트가 글자 폭(1 = UTF-16LE). 빈 조각도 하나로 세어 TxO 몫이 끝나게 한다
       if (text > 0) text -= Math.max(1, r.data.length && r.data[0] & 1 ? (r.data.length - 1) >> 1 : r.data.length - 1)
       else if (runs > 0) runs -= r.data.length
-      else if (mode === "in" || (mode === "between" && startsArt(r.data))) { parts.push(r.data); mode = "in" }
+      else if (mode === "in" || (mode === "between" && startsArt(r.data))) { append(i); mode = "in" }
     } else if ((r.opcode === OP_OBJ || r.opcode === OP_TXO) && parts.length) {
       mode = "between"
       if (r.opcode === OP_TXO && r.data.length >= 14) { text = r.data.readUInt16LE(10); runs = text > 0 ? r.data.readUInt16LE(12) : 0 }
     } else mode = "out"
   }
-  return parts.length === 1 ? parts[0] : Buffer.concat(parts)
+  return { stream: parts.length === 1 ? parts[0] : Buffer.concat(parts), positions }
 }
 
 /** 통합 문서 그림 저장소: Globals(records[1, globalsEnd))의 MsoDrawingGroup. 없으면 빈 저장소(pib 는 모두 읽을 수 없음) */
@@ -73,10 +81,11 @@ export function workbookPictures(records: BiffRecord[], globalsEnd: number, keep
 }
 
 /** 시트 하나의 그림 블록(그리는 차례대로). bofIndex 는 시트 BOF 레코드 순번, page 는 시트 순번(1부터). withAlt(imageAlt)면 그림 설명도 */
-export function sheetPictureBlocks(records: BiffRecord[], bofIndex: number, store: PictureStore, page: number, warnings: ParseWarning[], budget: RecordBudget, withAlt = false): IRBlock[] {
-  const stream = sheetDrawing(records, bofIndex + 1)
+export function sheetPictureBlocks(records: BiffRecord[], bofIndex: number, store: PictureStore, page: number, warnings: ParseWarning[], budget: RecordBudget, withAlt = false) {
+  const { stream, positions } = sheetDrawing(records, bofIndex + 1)
   const dg = readRecord(stream, 0)
-  const out: IRBlock[] = []
+  const out: Array<{ record: number; block: IRBlock }> = []
+  let part = 0
   if (!dg && stream.length >= 8 && stream.readUInt16LE(2) === OFFICE_ART_DG_CONTAINER) {
     // 그릇 길이만큼 데이터가 없다(잘린 파일·읽지 못한 이어짐): 말없이 버리지 않는다
     warnings.push({ page, code: "PARTIAL_PARSE", message: `XLS ${page}번째 시트 그리기 레코드가 잘려 그림을 읽지 못했습니다` })
@@ -89,7 +98,11 @@ export function sheetPictureBlocks(records: BiffRecord[], bofIndex: number, stor
       else if (rec.type === OFFICE_ART_SP_CONTAINER) {
         const picture = shapePicture(stream, children(stream, rec, budget), withAlt)
         const block = picture ? pictureBlock(store, picture.pib, page, warnings, picture.description) : null
-        if (block) out.push(block)
+        if (block) {
+          // [MS-XLS] 2.4.170 도형 사이에 Obj·TxO와 내장 차트가 끼므로 도형 머리가 있던 BIFF 순번으로 되돌린다.
+          while (positions[part].end <= rec.offset) part++
+          out.push({ record: positions[part].record, block })
+        }
       }
     }
   }

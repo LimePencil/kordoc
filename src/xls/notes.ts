@@ -53,13 +53,22 @@ function xlString(d: Buffer, at: number): string {
 
 const colName = (c: number): string => { let s = ""; for (c++; c > 0; c = Math.floor((c - 1) / 26)) s = String.fromCharCode(65 + ((c - 1) % 26)) + s; return s }
 
+export interface DrawingText {
+  record: number
+  text: string
+}
+
+export function sheetTextObjects(records: BiffRecord[], bofIndex: number, budget?: SheetTextBudget): string[] {
+  return drawingTexts(records, bofIndex, budget).map(item => item.text)
+}
+
 /**
  * 시트의 글 있는 그리기 개체(글상자·도형·체크 상자·라디오 단추) 글 — 레코드 차례대로. 메모(0x19)는 sheetNotes, 매크로 단추(7)는
- * 화면 조작용이라 뺀다. MS-XLS ftCmo ot: 2 사각형 · 3 타원 · 6 글상자 · 0xB 체크 상자 · 0xC 라디오 단추 · 0x1E 그리기(오피스 도형)
+ * 화면 조작용이라 뺀다. MS-XLS ftCmo ot: 2 사각형 · 3 타원 · 6 글상자 · 0xB 체크 상자 · 0xC 라디오 단추 · 0xE 레이블 · 0x13 그룹 상자 · 0x1E 그리기(오피스 도형)
  */
-export function sheetTextObjects(records: BiffRecord[], bofIndex: number, budget?: SheetTextBudget): string[] {
-  const TEXT_OT = new Set([2, 3, 6, 0x0b, 0x0c, 0x1e])
-  const out: string[] = []
+export function drawingTexts(records: BiffRecord[], bofIndex: number, budget?: SheetTextBudget): DrawingText[] {
+  const TEXT_OT = new Set([2, 3, 6, 0x0b, 0x0c, 0x0e, 0x13, 0x1e])
+  const out: DrawingText[] = []
   let textObj = false, depth = 0
   for (let i = bofIndex + 1; i < records.length; i++) {
     const r = records[i]
@@ -69,11 +78,11 @@ export function sheetTextObjects(records: BiffRecord[], bofIndex: number, budget
     if (r.opcode === OP_OBJ) textObj = TEXT_OT.has(objectType(r.data))
     else if (r.opcode === OP_TXO && textObj) {
       textObj = false
-      if (r.data.length < 12) continue
+      if (r.data.length < 12 || (r.data.readUInt16LE(0) & 0x8000)) continue // TxO.fSecretEdit
       const cch = r.data.readUInt16LE(10)
       const t = readContinuedText(records, i + 1, cch).replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim()
       const text = escapeLiteralTags(escapeLiteralDollar(t))
-      if (text && keepDrawingText(text, budget)) out.push(text)
+      if (text && keepDrawingText(text, budget)) out.push({ record: i, text })
     }
   }
   return out

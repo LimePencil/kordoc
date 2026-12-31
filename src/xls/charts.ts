@@ -3,7 +3,8 @@ import { escapeLiteralTags } from "../script-tags.js"
 import { escapeLiteralDollar } from "../table/builder.js"
 import { fmtNum, MAX_CHART_POINTS, MAX_CHART_SERIES } from "../shared/chart-xml.js"
 import type { SheetTextBudget } from "../xlsx/sheet-blocks.js"
-import { keepDrawingText } from "./notes.js"
+import { errorCodeToText } from "./cell.js"
+import { keepDrawingText, type DrawingText } from "./notes.js"
 import { decodeBof, DT_CHART, OP_BLANK, OP_BOF, OP_BOOLERR, OP_EOF, OP_LABEL, OP_NUMBER, type BiffRecord } from "./record.js"
 
 const OP_SERIES = 0x1003, OP_SERIESTEXT = 0x100d, OP_BEGIN = 0x1033, OP_SERTOCRT = 0x1045, OP_BRAI = 0x1051, OP_SIINDEX = 0x1065
@@ -17,6 +18,18 @@ function chartString(data: Buffer, short: boolean): string {
   if (data.length !== start + length * (wide ? 2 : 1)) return ""
   const text = data.toString(wide ? "utf16le" : "latin1", start).replace(/\s+/g, " ").trim()
   return escapeLiteralTags(escapeLiteralDollar(text))
+}
+
+function cacheValue(opcode: number, data: Buffer): string {
+  if (opcode === OP_LABEL) return chartString(data, false)
+  if (opcode === OP_NUMBER) {
+    const value = data.length === 14 ? data.readDoubleLE(6) : NaN
+    return Number.isFinite(value) ? fmtNum(String(value)) : ""
+  }
+  if (data.length !== 8) return ""
+  if (data[7] === 1) return errorCodeToText(data[6])
+  if (data[7] === 0 && data[6] <= 1) return data[6] ? "TRUE" : "FALSE"
+  return ""
 }
 
 interface Series {
@@ -38,7 +51,7 @@ function chartLines(index: number, labels: string[], series: Series[]): string {
   return lines.length > 1 ? lines.join("\n") : ""
 }
 
-function readChart(records: BiffRecord[], start: number, index: number, out: string[], budget: SheetTextBudget): number {
+function readChart(records: BiffRecord[], start: number, index: number, out: DrawingText[], budget: SheetTextBudget): number {
   const series: Series[] = []
   const labels: string[] = []
   let depth = 0, section = 0, chars = 0, capped = false
@@ -52,7 +65,7 @@ function readChart(records: BiffRecord[], start: number, index: number, out: str
     if (opcode === OP_EOF) {
       if (depth) { depth--; continue }
       const text = chartLines(index, labels, series)
-      if (text && keepDrawingText(text, budget)) out.push(text)
+      if (text && keepDrawingText(text, budget)) out.push({ record: start, text })
       if (capped) budget.shapeCut = (budget.shapeCut ?? 0) + 1
       return i
     }
@@ -75,7 +88,7 @@ function readChart(records: BiffRecord[], start: number, index: number, out: str
       }
     } else if (opcode === OP_SIINDEX) {
       section = data.length === 2 ? data.readUInt16LE(0) : 0
-    } else if (section >= 1 && section <= 3 && (opcode === OP_NUMBER || opcode === OP_LABEL)) {
+    } else if (section >= 1 && section <= 3 && (opcode === OP_NUMBER || opcode === OP_LABEL || opcode === OP_BOOLERR)) {
       if (data.length < 6) continue
       const row = data.readUInt16LE(0), s = series[data.readUInt16LE(2)]
       if (!s?.regular) continue
@@ -83,8 +96,7 @@ function readChart(records: BiffRecord[], start: number, index: number, out: str
         budget.shapeCut = (budget.shapeCut ?? 0) + 1
         continue
       }
-      const text = opcode === OP_LABEL ? (section === 2 ? chartString(data, false) : "")
-        : data.length === 14 && Number.isFinite(data.readDoubleLE(6)) ? fmtNum(String(data.readDoubleLE(6))) : ""
+      const text = cacheValue(opcode, data)
       if (!text) continue
       chars += text.length
       if (chars > budget.left) { capped = true; continue }
@@ -93,13 +105,13 @@ function readChart(records: BiffRecord[], start: number, index: number, out: str
       else if (section === 2) point.label = text
       else point.size = text
       s.points.set(row, point)
-    } else if (opcode !== OP_BLANK && opcode !== OP_BOOLERR) section = 0
+    } else if (opcode !== OP_BLANK) section = 0
   }
   return records.length
 }
 
-export function sheetChartTexts(records: BiffRecord[], bofIndex: number, budget: SheetTextBudget): string[] {
-  const out: string[] = []
+export function sheetChartTexts(records: BiffRecord[], bofIndex: number, budget: SheetTextBudget): DrawingText[] {
+  const out: DrawingText[] = []
   if (decodeBof(records[bofIndex].data)?.dt === DT_CHART) {
     readChart(records, bofIndex, 1, out, budget)
   } else {

@@ -49,7 +49,7 @@ import { extractSheetCells, BIFF8_COLS, type RawSheet, type CellValue } from "./
 import { decodeUtf16Le } from "./encoding.js"
 import { numberFormat, type NumberFormat } from "../xlsx/parser.js"
 import { MAX_SHEET_TEXT, clipSheetMerge, selectSheets, sheetHeading, sheetToBlocks, type SheetTextBudget } from "../xlsx/sheet-blocks.js"
-import { sheetNotes, sheetTextObjects } from "./notes.js"
+import { drawingTexts, sheetNotes, type DrawingText } from "./notes.js"
 import { sheetChartTexts } from "./charts.js"
 import { sheetPictureBlocks, workbookPictures } from "./pictures.js"
 import { recordBudget } from "../ppt/record.js"
@@ -424,24 +424,33 @@ export function parseXlsDocumentSync(
     hasSelectedBof = true
 
     try {
-      const addDrawingTexts = () => {
+      const addDrawings = () => {
         const cut = textBudget.shapeCut ?? 0
-        const texts = !chartSheet ? sheetTextObjects(records, bofIdx, textBudget) : []
-        if (charts) for (const text of sheetChartTexts(records, bofIdx, textBudget)) texts.push(text)
-        for (const text of texts) {
-          const block: IRBlock = { type: "paragraph", text, pageNumber: i + 1 }
+        // 도형 글, 차트, 그림 설명 순으로 기존 예산을 쓰되, 출력은 원본 레코드 순서로 합친다.
+        const items: Array<DrawingText | { record: number; block: IRBlock }> = chartSheet ? [] : drawingTexts(records, bofIdx, textBudget)
+        if (charts) for (const item of sheetChartTexts(records, bofIdx, textBudget)) items.push(item)
+        if (store && !chartSheet) {
+          for (const item of sheetPictureBlocks(records, bofIdx, store, i + 1, warnings, drawingBudget, options?.imageAlt === true)) {
+            const b = item.block
+            if (b.alt && b.alt.length > textBudget.left) { delete b.alt; textBudget.left = 0 } else if (b.alt) textBudget.left -= b.alt.length
+            items.push(item)
+          }
+        }
+        for (const item of items.sort((a, b) => a.record - b.record)) {
+          if ("block" in item) { allBlocks.push(item.block); continue }
+          const block: IRBlock = { type: "paragraph", text: item.text, pageNumber: i + 1 }
           allBlocks.push(block)
-          if (meta.hidden) noteSheetInvisible(invisible, hiddenTexts([text]), i + 1, block)
+          if (meta.hidden) noteSheetInvisible(invisible, hiddenTexts([item.text]), i + 1, block)
         }
         if ((textBudget.shapeCut ?? 0) > cut) warnings.push({
           page: i + 1, code: "PARTIAL_PARSE",
           message: `시트 "${meta.name}": 글자 예산이나 차트 항목 상한을 넘어 도형 글 일부를 읽지 않았습니다`,
         })
-        return texts.length > 0
+        return items.length > 0
       }
       if (chartSheet) {
         allBlocks.push(sheetHeading(meta.name, i))
-        if (!addDrawingTexts()) warnings.push({ page: i + 1, message: `시트 "${meta.name}": 차트 내용을 읽지 못해 이름만 냈습니다`, code: "PARTIAL_PARSE" })
+        if (!addDrawings()) warnings.push({ page: i + 1, message: `시트 "${meta.name}": 차트 내용을 읽지 못해 이름만 냈습니다`, code: "PARTIAL_PARSE" })
         continue
       }
       const hides = sheetHides(meta.hidden)
@@ -467,16 +476,8 @@ export function parseXlsDocumentSync(
       const blocks = rawSheetToBlocks(meta.name, sheet, i, warnings, options, textBudget, hides, invisible)
       for (const b of blocks) allBlocks.push(b) // 표 칸 예산에 걸린 시트는 칸 글 문단 수십만 개라 펼침 인자로 넘기지 않는다
       if (macro) continue
-      addDrawingTexts()
+      addDrawings()
       for (const m of sheetNotes(records, bofIdx, sheet.cells)) memos.push(m)
-      const images = store
-        ? sheetPictureBlocks(records, bofIdx, store, i + 1, warnings, drawingBudget, options?.imageAlt === true) : []
-      // 그림 — 글상자 글 뒤에 그리는 차례대로
-      for (const b of images) {
-        // 그림 설명도 시트 글자 예산에 든다(글상자 글과 같다): 넘으면 설명만 뺀다
-        if (b.alt && b.alt.length > textBudget.left) { delete b.alt; textBudget.left = 0 } else if (b.alt) textBudget.left -= b.alt.length
-        allBlocks.push(b)
-      }
     } catch (e) {
       warnings.push({
         page: i + 1,
