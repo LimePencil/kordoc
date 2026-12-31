@@ -179,7 +179,9 @@ Markdown에는 저장된 결과를 표시한다. `sheetCells: true`로 읽으면
 
 같은 시트의 [PtgExp](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/f9aa266f-f1e9-4341-a232-e9f7ec94b8f1)가 가리키는 기준 칸에서 범위를 확인한다. [ShrFmla](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/984826cc-8bb7-412b-9907-7bbb9b08b4ad)는 각 칸의 상대 주소를 적용하고 [Array](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/c6ee7512-d6ec-4d81-8dfb-a01a744a1f39)는 같은 식을 쓴다. 범위에 좌표만 있는 빈 칸은 만들지 않는다. 공유 수식의 사용 횟수가 실제 참조 수와 다르면 시트를 끝까지 읽고 중복과 충돌을 검사한 뒤 기준 칸을 직접 가리키는 수식만 복원한다.
 
-외부 문서는 원본 경로 대신 문서 번호를 사용한다. 시트 범위는 XTI에 저장된 두 끝의 순서를 유지한다. 삭제된 시트는 `#REF!`로 나타내고 남은 셀 주소는 보존한다. 외부 파일과 데이터 원본에 접속하지 않는다.
+[XTI](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/5adbad90-093d-4bc6-acc1-b662270bc0d7)는 [SupBook](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/31ed3738-e4ff-4b60-804c-ac49ac1ee6c0)의 순번으로 참조 대상을 찾는다. 자기 문서를 가리키는 항목이 여럿이면 각각의 외부 이름 목록 유무를 따로 확인한다. 내부 시트 번호는 [BoundSheet8](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/b9ec509a-235d-424e-871d-f8e721106501) 순서로 해석하고 `SupBook.ctab`은 무시한다. [WsBool](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/ccbd73f9-ff1d-4069-be31-13d16c074ec4)이 대화상자 시트를 나타내거나 길이가 잘못된 경우에는 해당 시트 이름을 수식에 쓰지 않는다.
+
+시트 범위는 XTI에 저장된 양 끝의 순서를 유지한다. 양 끝이 모두 `-1`이면 시트 이름 자리에 `#REF!`를 넣고 셀 주소를 남긴다. 모든 시트를 선택하고 각 항목을 워크시트로 확인한 경우에는 목록 밖의 단일 시트 참조도 같은 방식으로 표시한다. 외부 문서는 원본 경로 대신 문서 번호를 사용한다. 외부 파일과 데이터 원본에 접속하지 않는다.
 
 ---
 
