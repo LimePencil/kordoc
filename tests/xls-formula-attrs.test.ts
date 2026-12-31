@@ -18,7 +18,7 @@ async function formulas(expressions: string[], globals: Buffer[] = []) {
   return result.sheetCells?.map(c => c.formula)
 }
 
-const condition = "44000000c0 4201a600 17010078 0b" // FILES(A1)="x"
+const condition = "44000000c0 4201a600 17010078 0b"
 const branches = "19020700 1e0200 19000a00 1e0300 19000300 42030100"
 
 test("구형 NXL의 두 이동 플래그가 모두 0인 IF는 세 분기 위치를 확인한다", async () => {

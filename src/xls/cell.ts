@@ -264,7 +264,6 @@ export function extractSheetCells(
     }
     collector.add(cell)
     if (!expanded) return
-    // 인자 하나인 IF는 같은 열 아래쪽에 END.IF가 있어야 블록으로 인정한다.
     if (block === "IF") {
       const stack = pendingIf.get(col) ?? []
       if (stack.length < 8) stack.push({ cell, text: expanded, nameIndices })

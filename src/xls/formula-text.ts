@@ -35,7 +35,7 @@ const FUNCTIONS: Record<number, [name: string, min: number, max?: number]> = {
   347: ["COUNTBLANK", 1], 359: ["HYPERLINK", 1, 2],
 }
 
-// [MS-XLS] 2.5.198.17 Ftab·2.5.198.4 Cetab. 일반 시트에 저장한 식의 이름과 인자 수만 읽는다.
+// [MS-XLS] 2.5.198.17 Ftab·2.5.198.4 Cetab.
 const LEGACY_FUNCTIONS: typeof FUNCTIONS = {
   55: ["RETURN", 0, 1], 84: ["ERROR", 0, 2], 88: ["SET.NAME", 1, 2], 93: ["DOCUMENTS", 0, 2],
   108: ["SET.VALUE", 2], 166: ["FILES", 0, 2], 186: ["GET.WORKSPACE", 1],
@@ -222,7 +222,7 @@ export function formulaText(
       }
       const command = (id & 0x8000) !== 0
       if (command && (!variable || at !== tokens.length)) return
-      // 일부 NXL은 BIFF8에 없는 [MS-XLSB] Ftab 번호를 쓴다. 같은 문서의 선언이 있어야 한다.
+      // 일부 NXL은 BIFF8에 없는 [MS-XLSB] Ftab 번호를 쓴다.
       const fn = id === 0x01e0 && context?.ifError ? ["IFERROR", 2] as const
         : FUNCTIONS[id] ?? (context?.legacy && (command ? COMMANDS[id & 0x7fff] : LEGACY_FUNCTIONS[id]))
       if (!fn) return
@@ -269,7 +269,7 @@ export function formulaText(
     space = ""
     if (size > 1800 || stack.length > 40) return
   }
-  // PtgErr와 빈 PtgName을 섞으면 어느 #NAME?가 어느 번호인지 구별할 수 없다.
-  if (literalNameError && context?.nameIndices?.length) return
+  const ambiguousNameError = literalNameError && context?.nameIndices?.length
+  if (ambiguousNameError) return
   if (stack.length === 1 && stack[0].text && !stack[0].branch) return stack[0].text
 }

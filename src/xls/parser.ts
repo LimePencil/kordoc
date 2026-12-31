@@ -186,7 +186,7 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
     if (r.opcode === OP_BOUNDSHEET8) {
       sheets.push(decodeBoundSheet(r.data))
     } else if (r.opcode === 0x0018 && options?.sheetCells) {
-      // [MS-XLS] 2.5.198.76 PtgName은 손상된 Lbl도 서수에 포함한다.
+      // [MS-XLS] 2.5.198.76 PtgName은 Globals의 Lbl을 1부터 센다.
       nameIndex++
       if (records[i + 1]?.opcode !== OP_CONTINUE) {
         ifError ||= declaresIfError(r.data)

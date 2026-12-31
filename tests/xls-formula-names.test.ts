@@ -37,6 +37,21 @@ test("BIFF8 빈 이름 참조는 식에 #NAME?를 쓰고 원래 Lbl 번호를 �
   ])
 })
 
+test("BIFF8 구형 함수와 IF 블록에서 빈 이름의 위치와 번호를 보존한다", async () => {
+  const records = [
+    formula(0, "1d01 19400001 2302000000 42025400"),
+    formula(1, "4301000000 42010100"), formula(2, "41e100"),
+    formula(3, "4302000000 1c1d 0b 42010100"), formula(4, "41e100"),
+    formula(5, "4302000000 42010100"),
+  ]
+  const result = await parse(makeXls([{ name: "식", records }], [lbl, lbl]), { sheetCells: true })
+  assert.ok(result.success)
+  assert.deepEqual(result.sheetCells?.map(c => [c.formula, c.formulaNameIndices]), [
+    ["ERROR(TRUE, #NAME?)", [2]], ["IF(#NAME?)", [1]], ["END.IF()", undefined],
+    [true, undefined], [true, undefined], [true, undefined],
+  ])
+})
+
 test("BIFF8 잘린 이름·특수 이름·시트 이름과 모호한 식에는 번호도 남기지 않는다", async () => {
   const globals = [0, 3, 4, 8, 14].map(byte => {
     const data = Buffer.from(blank)
