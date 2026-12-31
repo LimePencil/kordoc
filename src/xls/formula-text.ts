@@ -35,6 +35,23 @@ const FUNCTIONS: Record<number, [name: string, min: number, max?: number]> = {
   347: ["COUNTBLANK", 1], 359: ["HYPERLINK", 1, 2],
 }
 
+// [MS-XLS] 2.5.198.17 Ftab·2.5.198.4 Cetab. 일반 시트에 저장한 식의 이름과 인자 수만 읽는다.
+const LEGACY_FUNCTIONS: typeof FUNCTIONS = {
+  55: ["RETURN", 0, 1], 84: ["ERROR", 0, 2], 88: ["SET.NAME", 1, 2], 93: ["DOCUMENTS", 0, 2],
+  108: ["SET.VALUE", 2], 166: ["FILES", 0, 2], 186: ["GET.WORKSPACE", 1],
+  188: ["GET.DOCUMENT", 1, 2], 262: ["APP.TITLE", 0, 1],
+}
+
+// PtgFuncVar의 fCeFunc 비트가 켜진 경우. 인자가 없는 명령도 PtgFuncVar로만 저장한다.
+const COMMANDS: typeof FUNCTIONS = {
+  0x0005: ["SAVE.AS", 0, 7], 0x0011: ["RUN", 0, 2], 0x001c: ["PROTECT.DOCUMENT", 0, 7],
+  0x0069: ["ACTIVATE.PREV", 0, 1], 0x0076: ["ALERT", 0, 3], 0x0077: ["NEW", 0, 3],
+  0x007a: ["MESSAGE", 0, 2], 0x0090: ["FILE.CLOSE", 0, 2], 0x0094: ["ON.TIME", 0, 4],
+  0x011b: ["WORKBOOK.COPY", 0, 3], 0x0162: ["WORKBOOK.INSERT", 0, 1],
+  0x017f: ["WORKBOOK.HIDE", 0, 2], 0x0182: ["WORKBOOK.NAME", 0, 2],
+  0x019e: ["WORKBOOK.PREV", 0, 0], 0x01d7: ["ON.SHEET", 0, 3],
+}
+
 const ERRORS: Record<number, string> = {
   0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23: "#REF!", 29: "#NAME?", 36: "#NUM!", 42: "#N/A",
 }
@@ -94,7 +111,8 @@ function call(stack: Expression[], name: string, count: number, end: number): Ex
  * [MS-XLS] 2.5.198.104 Rgce의 크기·스택·함수 중첩 한도를 적용한다.
  */
 export function formulaText(
-  tokens: Buffer, sharedCell?: Position, sheetNames?: ReadonlyMap<number, string>, context?: { ifError?: boolean },
+  tokens: Buffer, sharedCell?: Position, sheetNames?: ReadonlyMap<number, string>,
+  context?: { ifError?: boolean; legacy?: boolean; onBlock?: (name: "IF" | "END.IF") => void },
 ): string | undefined {
   let size = tokens.length
   if (size > 1800) return
@@ -169,9 +187,21 @@ export function formulaText(
       if (at + (variable ? 3 : 2) > tokens.length) return
       const count = variable ? tokens[at++] : undefined
       const id = tokens.readUInt16LE(at)
-      // 일부 NXL은 BIFF8에 없는 [MS-XLSB] Ftab 번호를 쓴다. 같은 문서의 선언이 있어야 한다.
-      const fn = id === 0x01e0 && context?.ifError ? ["IFERROR", 2] as const : FUNCTIONS[id]
       at += 2
+      if (context?.onBlock && ((id === 1 && count === 1) || (id === 225 && !variable))) {
+        const name = id === 1 ? "IF" : "END.IF"
+        const argc = count ?? 0
+        if (at !== tokens.length || stack.length !== argc || stack[0]?.branch) return
+        const result = call(stack, name, argc, at)
+        if (!result) return
+        context.onBlock(name)
+        return result.text
+      }
+      const command = (id & 0x8000) !== 0
+      if (command && (!variable || at !== tokens.length)) return
+      // 일부 NXL은 BIFF8에 없는 [MS-XLSB] Ftab 번호를 쓴다. 같은 문서의 선언이 있어야 한다.
+      const fn = id === 0x01e0 && context?.ifError ? ["IFERROR", 2] as const
+        : FUNCTIONS[id] ?? (context?.legacy && (command ? COMMANDS[id & 0x7fff] : LEGACY_FUNCTIONS[id]))
       if (!fn) return
       const [name, min, max] = fn
       if (count === undefined ? max !== undefined : max === undefined || count < min || count > max) return
