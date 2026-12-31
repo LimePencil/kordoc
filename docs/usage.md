@@ -799,7 +799,7 @@ import type {
 | **HWPML 2.x** (XML HWP) | XML DOM | HeadingType 기반 헤딩, 병합 셀, DoS 방어 |
 | **PDF** | hayro (wasm) | 선·클립·무괘선 표, XY-Cut 읽기 순서, 2단 지면, 헤딩, 각주·미주, 수식 글꼴 복원, OCR, 밑줄·링크, 이미지 추출, 텍스트 품질 신호 |
 | **XLSX** (Excel) | ZIP + XML DOM | 공유 문자열, 병합 셀, 다중 시트, 수식 표시, 칸 하이퍼링크와 주소를 문자열로 적은 `HYPERLINK` 수식(→ `[글](주소)`), 날짜 셀 ISO 변환, 대형 시트 스트리밍, `xlsxImages` 면 시트 그림(그리기 파트의 그림 → 시트 표 뒤 도형 글과 놓인 차례대로 그림 블록·`images`, 같은 그림 파트는 한 번만 풀고 같은 이름, 확장자 없는 파트는 바이트로 가림, 스크립트 든 SVG 는 .bin, `imageAlt` 면 그림 설명 xdr:cNvPr descr) |
-| **XLS** (Excel 97~2003) | OLE2 + BIFF8 | Workbook 스트림, SST 공유 문자열, 셀·시트 추출, 칸 하이퍼링크와 주소를 문자열로 적은 `HYPERLINK` 수식(바깥 주소 → XLSX 와 같은 `[글](주소)`), `xlsxImages` 면 시트 그림(MsoDrawingGroup 그림 저장소 + 시트 MsoDrawing 의 그림 도형 → 시트 표·글상자 글 뒤 그리는 차례대로 그림 블록·`images`, PNG·JPEG·EMF·WMF·PICT·TIFF, DIB 는 BMP 로; 풀기·바이트 상한은 PPT 그림과 같음, `imageAlt` 면 도형 속성표의 설명), 문서 정보(제목·지은이·키워드·날짜) |
+| **XLS** (Excel 97~2003) | OLE2 + BIFF8 | Workbook 스트림, SST 공유 문자열, 셀·시트 추출, 칸 하이퍼링크와 주소를 문자열로 적은 `HYPERLINK` 수식(바깥 주소 → XLSX 와 같은 `[글](주소)`), `xlsxImages` 면 시트 그림(MsoDrawingGroup 그림 저장소 + 시트 MsoDrawing 의 그림 도형 → 시트 표 뒤에 글상자·차트와 함께 원본 순서대로 그림 블록·`images`, PNG·JPEG·EMF·WMF·PICT·TIFF, DIB 는 BMP 로; 풀기·바이트 상한은 PPT 그림과 같음, `imageAlt` 면 도형 속성표의 설명), 문서 정보(제목·지은이·키워드·날짜) |
 | **DOCX** (Word) | ZIP + XML DOM | 스타일 헤딩, 번호 매기기(실제 번호 라벨), 각주·미주, 하이퍼링크(각주·미주 안 포함), 옛 양식 필드(체크 상자 → ☒·☐, 목록 상자 → 고른 항목), 이미지 추출 |
 | **ODT** (OpenDocument Text) | ZIP + XML DOM | 문단, 제목(styles.xml 의 text:outline-style 이 번호를 정하면 번호째 "1.1 목적"), 중첩 목록(체크 상자 글머리표는 `☐`·`☑`·`☒` 를 남김), 링크, 위·아래첨자, 병합·반복 표, 메타데이터. 머리글·바닥글(styles.xml 쪽 양식의 style:header·style:footer, 첫 쪽·왼쪽 판 포함)은 DOCX 처럼 본문 앞·뒤에 한 번(쓰는 쪽 양식만, 숨긴 판·쪽 번호 필드·그림은 뺌). 글상자와 사용자 정의 도형의 글은 본문 앵커 순서로 읽고 각주와 미주 본문도 추출. 그림 프레임은 첫 대체 표현의 패키지 안 그림(또는 office:binary-data 로 품은 그림)을 그 자리 그림으로(`images`, PNG·JPEG·GIF·BMP·WMF·EMF·TIFF·SVG·WebP, 확장자 없는 파트는 manifest 형식·바이트로 가림, 스크립트 든 SVG 는 .bin, 패키지 밖·바깥 주소 그림은 읽지 않음, 각주·메모 안 그림은 내지 않음, `imageAlt` 면 프레임의 svg:desc·svg:title), 차트 개체는 `charts` 면 표로, 수식 개체(MathML)는 LaTeX 로(문단 안 인라인 `$…$`, `display="block"` 이고 문단에 다른 글이 없으면 `$$…$$`). 양식 컨트롤은 놓인 자리의 글로(선택 상자 `☐`·`☑`, 라디오 단추 `○`·`●` 와 이름표, 입력 칸·목록 상자의 고른 값). 쪽 범위·암호 문서는 지원 범위 밖 |
 | **PPTX** (PowerPoint) | ZIP + XML DOM | 발표 순서(sldIdLst), 슬라이드 = 쪽, 도형은 저장 순서(`pptxOrder: "position"` 이면 화면 위치 순서: 위→아래·왼→오른쪽, 제목 먼저), 구역(섹션) 이름·제목 개체 틀 헤딩, 본문 글머리 목록(2단, 글머리·번호는 도형·레이아웃·마스터 양식에서 물려받음), 병합 표, 발표자 노트(인용), 수식(OMML → LaTeX, 인라인 `$…$`·단락 `$$…$$`), 이미지 추출(개체(OLE)는 미리보기 그림, 엑셀 개체는 `charts` 를 켜면 시트 표), 숨긴 슬라이드 제외. 차트·SmartArt 글은 경고만 |
@@ -821,16 +821,27 @@ CLI·MCP·`kordoc watch`에 `.nxl`과 `.cell` 파일을 그대로 넣을 수 있
 
 #### 뒤 시트와 원본 값 읽기
 
-한 번에 원본 순서로 최대 100개 시트를 읽습니다. 범위를 생략하면 앞 100개까지 읽고 `pageCount`도 이 개수로 제한됩니다. 범위를 지정하면 `pageCount`는 전체 시트 수이고 `pageNumber`는 원본 시트 번호입니다. 요청이 상한을 넘으면 경고의 `nextPage`에 건너뛴 첫 시트 번호가 들어갑니다.
+시트가 144개인 파일은 `--all-sheets`로 한 번에 읽을 수 있습니다. 필요한 범위만 읽으려면 `--pages 101-144`를 사용하세요. 두 옵션을 함께 지정하면 오류가 납니다.
+
+| 읽는 방법 | 한 번에 읽는 시트 수 | `pageCount` |
+|---|---|---|
+| 기본 | 앞에서 최대 100개 | 상한을 적용한 시트 수 |
+| `pages`로 범위 지정 | 범위 안에서 최대 100개 | 원본 시트 수 |
+| `allSheets: true` | 앞에서 최대 1,000개 | 원본 시트 수 |
+
+`pageNumber`는 항상 원본 시트 번호입니다. 상한에 걸리면 `sheetIssue`가 `sheet-limit`인 경고의 `nextPage`에서 건너뛴 첫 번호를 확인하세요. 이 번호부터 `pages`로 이어 읽을 수 있습니다. 파일 크기와 ZIP 항목 수, 글자 수 제한은 그대로 적용됩니다.
+
+MCP의 `parse_document`와 Python SDK에서는 `all_sheets`를 켜고 Java SDK에서는 `ParseOptions.builder().allSheets(true).build()`를 사용합니다.
 
 ```bash
+kordoc 자료.cell --all-sheets --format json --sheet-cells --xlsx-format
 kordoc 자료.cell --pages 101-144 --format json --sheet-cells --xlsx-format
 ```
 
 ```ts
 import { parse } from "kordoc"
 
-const result = await parse("자료.nxl", { pages: "101-144", sheetCells: true, xlsxFormat: true })
+const result = await parse("자료.nxl", { allSheets: true, sheetCells: true, xlsxFormat: true })
 if (result.success) {
   const first = result.sheetCells?.find(c => c.pageNumber === 101 && c.row === 0 && c.col === 0)
   console.log(first?.type, first?.raw)
@@ -840,7 +851,8 @@ if (result.success) {
 `sheetCells`는 선택한 시트의 칸 배열입니다. 시트 번호는 1부터, `row`와 `col`은 0부터 셉니다. 빈 좌표를 모두 채우지 않으므로 배열 순서 대신 세 번호로 칸을 찾으세요. 큰 격자를 문단으로 나눠 읽을 때도 문단 블록의 `sourceCell`에 원본 행과 열을 기록합니다.
 
 - `raw`는 서식을 적용하기 전의 값입니다. XML 숫자의 표기가 변환 후 달라지면 `literal`도 남깁니다. `numberFormat`에는 확인한 서식 번호나 코드를 담습니다.
-- `formula`에는 앞의 등호를 뺀 수식이 들어갑니다. XML에 저장된 식과 BIFF8에서 해석할 수 있는 식을 제공합니다. 식의 존재만 확인하면 `true`를 담습니다. 매크로 시트의 수식도 `true`로 표시합니다. 공유·배열 수식의 범위와 번호는 확인한 경우 `formulaInfo`에 남깁니다.
+- `formula`에는 앞의 등호를 뺀 수식이 들어갑니다. XML에 저장된 식과 BIFF8에서 해석할 수 있는 식을 제공합니다. 식의 존재만 확인하면 `true`를 담습니다. 매크로 시트의 수식도 `true`로 표시합니다. XLSX와 BIFF8에서는 공유 수식의 상대 참조를 각 칸의 주소에 맞게 옮깁니다. 배열 수식은 범위 안에 실제로 저장된 결과 칸에 같은 식을 남깁니다. 확인한 범위와 공유 번호는 `formulaInfo`에 포함합니다. 원본 수식이나 참조 범위가 모호하면 식을 추측하지 않습니다.
+- XLSX에서 공유 문자열을 읽지 못하면 `warnings[].sharedStringErrors`에 시트별로 처음 8칸까지 기록합니다. 이 경고의 `row`와 `col`은 1부터 셉니다. `reason`은 번호가 비었으면 `empty`, 형식이 잘못됐으면 `invalid`, 가리키는 항목이 없으면 `unresolved`입니다. 마지막 경우에만 `index`를 제공합니다.
 - 저장된 결과가 없으면 `type`은 `uncached`, `raw`는 `null`입니다. 결과가 빈 문자열인 칸에는 `""`가 들어갑니다. BIFF8의 유한하지 않은 64비트 숫자는 `type`이 `nonfinite`이고 `raw`가 `null`입니다. `bits`에 원본 비트를 16진수로 남기고 읽기 경고를 냅니다.
 - 원본에는 숨긴 칸, 제어 문자, 수식의 참조가 포함될 수 있습니다. 외부로 전달할 때 확인하세요. 통합 문서에서 원본 칸이 200만 개 또는 원본 글이 16,777,216자를 넘으면 수집을 멈추고 경고합니다.
 
@@ -848,11 +860,11 @@ if (result.success) {
 
 #### 지원 범위와 경고
 
-BIFF8 시트의 글상자는 시트 뒤에 문단으로 둡니다. 메모는 결과의 `memos`에서 읽고, Markdown에도 넣으려면 `--memos`를 사용합니다. `--charts`는 지원하는 차트의 제목·계열·항목과 저장된 값을 문단으로 냅니다. `layoutTables: "keep"`에서는 차트 문단을 생략합니다.
+BIFF8과 XLSX는 시트 표 뒤에 글상자와 요청한 차트·그림을 원본에 저장된 순서로 둡니다. 메모는 결과의 `memos`에서 읽고, Markdown에도 넣으려면 `--memos`를 사용합니다. `--charts`는 지원하는 차트의 제목·계열·항목과 저장된 값을 읽습니다. BIFF8에서는 차트 안에 놓인 글상자도 읽습니다. `layoutTables: "keep"`에서는 차트를 생략합니다.
 
 BIFF8과 XLSX에서 그림도 읽으려면 `parse(file, { xlsxImages: true })` 또는 `kordoc 자료.cell --xlsx-images`를 사용하세요.
 
-XML 시트는 50MB까지 읽습니다. UTF-8·UTF-16과 인코딩 선언이 있는 EUC-KR·CP949를 지원합니다. 행·열 번호와 병합 범위를 원본 좌표로 남깁니다. 시트 전체가 숨겨져 있으면 표에 `sourceSheetHidden: true`를 기록합니다. 개별 행·열의 숨김은 반영하지 않습니다. 일반 파싱 결과에는 숨긴 글도 포함됩니다. 그림과 메모는 읽지 않습니다. 한 시트에 표가 여러 개면 첫 표만 읽고 해당 시트에 경고를 남깁니다. DOCX·PPTX에 삽입한 XML 시트도 `charts: true`로 읽을 수 있습니다.
+XML 시트는 50MB까지 읽습니다. UTF-8·UTF-16과 인코딩 선언이 있는 EUC-KR·CP949를 지원합니다. 행·열 번호와 병합 범위를 원본 좌표로 남깁니다. 시트 전체가 숨겨져 있으면 표에 `sourceSheetHidden: true`를 기록합니다. 숨긴 행·열의 글은 결과에 포함되며 해당 블록의 `invisibleText`에서 확인할 수 있습니다. [XML Spreadsheet 2003으로 저장할 때 사라지는 그림과 그리기 개체](https://support.microsoft.com/en-gb/excel/what-s-lost-when-i-save-my-workbook-as-an-xml-spreadsheet-2003-file)는 복원할 수 없습니다. XML 시트의 메모는 읽지 않습니다. 한 시트에 표가 여러 개면 첫 표만 읽고 해당 시트에 경고를 남깁니다. DOCX·PPTX에 삽입한 XML 시트도 `charts: true`로 읽을 수 있습니다.
 
 XLSX에서 일부 시트의 연결 정보만 빠졌다면 해당 시트를 건너뛰고 `PARTIAL_PARSE` 경고를 냅니다. 연결 정보가 모두 없을 때는 통합 문서가 기본 경로인 `xl/workbook.xml`에 있고 시트 번호와 관계 ID가 탭 순서와 일치할 때만 파일 번호 순서로 읽습니다. XLS에서 깨진 시트 목록 항목은 원래 번호를 유지합니다. 앞 시트를 건너뛰어도 `pages: 2`는 두 번째 시트를 가리킵니다.
 

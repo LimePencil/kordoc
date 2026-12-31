@@ -164,7 +164,9 @@ if fDiv100: num /= 100
 - `val[6..8] == 0xFFFF` 이고 `val[0] == 0x03`: empty
 - 그 외: `val`을 double로 해석
 
-**kordoc 정책**: 수식 텍스트는 무시, 결과값만 셀에 출력 (`includeFormulas` 옵션 미지원, v3.1+ 검토).
+Markdown에는 저장된 결과를 표시한다. `sheetCells: true`로 읽으면 해석할 수 있는 식을 `formula`로 받는다. 매크로 시트이거나 식을 해석할 수 없으면 `true`만 남긴다. 수식을 실행하지 않는다.
+
+같은 시트의 [PtgExp](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/f9aa266f-f1e9-4341-a232-e9f7ec94b8f1)가 가리키는 기준 칸에서 범위를 확인한다. [ShrFmla](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/984826cc-8bb7-412b-9907-7bbb9b08b4ad)는 각 칸의 상대 주소를 적용하고 [Array](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/c6ee7512-d6ec-4d81-8dfb-a01a744a1f39)는 같은 식을 쓴다. 범위에 좌표만 있는 빈 칸은 만들지 않는다.
 
 ---
 
