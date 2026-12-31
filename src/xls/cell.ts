@@ -206,7 +206,7 @@ export function extractSheetCells(
   look?: { styles: HidingStyles; hides: SheetHides },
   capture?: {
     collector: SheetCells; pageNumber: number; formats: SheetCell["numberFormat"][]
-    sheetNames?: ReadonlyMap<number, string>; ifError?: boolean
+    sheetNames?: ReadonlyMap<number, string>; ifError?: boolean; blankNames?: ReadonlySet<number>
   },
 ): { sheet: RawSheet; endIndex: number } {
   const cells: RawCell[] = []
@@ -216,7 +216,7 @@ export function extractSheetCells(
   const bofOffset = records[bofIndex].offset
   const macro = decodeBof(records[bofIndex].data)?.dt === DT_MACRO
   const groups = capture && !macro ? new FormulaGroups() : undefined
-  const pendingIf = new Map<number, { cell: SheetCell; text: string }[]>()
+  const pendingIf = new Map<number, { cell: SheetCell; text: string; nameIndices?: number[] }[]>()
   // 이스케이프한 SST 글: 같은 문자열을 가리키는 칸은 한 글을 같이 쓴다($·< 가 든 문자열을 칸마다 새로 만들면 칸 수만큼 곱으로 커졌다)
   const escapedSst = new Map<number, string>()
   // 칸은 해당 형식의 열 끝 안만, 시트마다 표 칸 상한까지만 담는다. 종전엔 밖 칸도 객체로 다 만든 뒤 표로 펼 때 버려, MULRK 레코드
@@ -242,6 +242,7 @@ export function extractSheetCells(
     else cell = { ...at, type: kind === "other" ? "error" : "string", raw }
     if (formats[ixfe]) cell.numberFormat = formats[ixfe]
     let expanded: string | undefined
+    let nameIndices: number[] | undefined
     let block: "IF" | "END.IF" | undefined
     if (rec.opcode === OP_FORMULA) {
       const end = rec.data.length >= 22 ? 22 + rec.data.readUInt16LE(20) : 0
@@ -251,9 +252,13 @@ export function extractSheetCells(
         // 공유 표시가 남아 있어도 PtgExp 대신 식을 직접 저장한 칸이 있다.
         const tokens = rec.data.subarray(22, end)
         cell.formula = formulaText(tokens) ?? true
-        if (cell.formula === true) expanded = formulaText(tokens, undefined, capture.sheetNames, {
-          ifError: capture.ifError, legacy: true, onBlock: name => { block = name },
-        })
+        if (cell.formula === true) {
+          const { sheetNames, ifError, blankNames } = capture
+          if (blankNames?.size) nameIndices = []
+          expanded = formulaText(tokens, undefined, sheetNames, {
+            ifError, blankNames, nameIndices, legacy: true, onBlock: name => { block = name },
+          })
+        }
       }
     }
     collector.add(cell)
@@ -261,7 +266,7 @@ export function extractSheetCells(
     // 인자 하나인 IF는 같은 열 아래쪽에 END.IF가 있어야 블록으로 인정한다.
     if (block === "IF") {
       const stack = pendingIf.get(col) ?? []
-      if (stack.length < 8) stack.push({ cell, text: expanded })
+      if (stack.length < 8) stack.push({ cell, text: expanded, nameIndices })
       else stack.length = 0
       pendingIf.set(col, stack)
       return
@@ -269,9 +274,11 @@ export function extractSheetCells(
     if (block === "END.IF") {
       const start = pendingIf.get(col)?.pop()
       if (!start || start.cell.row >= row) return
-      collector.expandFormula(start.cell, start.text)
+      if (collector.expandFormula(start.cell, start.text) && start.nameIndices?.length) {
+        start.cell.formulaNameIndices = start.nameIndices
+      }
     }
-    collector.expandFormula(cell, expanded)
+    if (collector.expandFormula(cell, expanded) && nameIndices?.length) cell.formulaNameIndices = nameIndices
   }
   const add = (h: CellHeader, value: CellValue, kind: ValueKind, isst?: number, linkLabel?: string): void => {
     const { row, col, ixfe } = h

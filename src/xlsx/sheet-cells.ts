@@ -48,6 +48,7 @@ export class SheetCells {
       this.warnFormulaLimit(prior)
       this.left += prior.formula.length
       prior.formula = true
+      delete prior.formulaNameIndices
       if (this.inferredInfo.at(-1) === prior) {
         this.inferredInfo.pop()
         this.left += prior.formulaInfo?.ref?.length ?? 0

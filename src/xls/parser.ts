@@ -121,6 +121,7 @@ interface GlobalsResult {
   formats: Map<number, NumberFormat>
   cellFormats: SheetCell["numberFormat"][]
   ifError: boolean
+  blankNames: ReadonlySet<number>
   /** 글을 안 보이게 하는 서식 (invisible.ts) */
   hiding: XlsHiding
   /** Globals 서브스트림이 끝난 records 인덱스 */
@@ -165,6 +166,8 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
   let codePage = 1200
   let encrypted = false
   let ifError = false
+  const blankNames = new Set<number>()
+  let nameIndex = 0
   let date1904 = false
   const customFormats = new Map<number, string>()
   const cellFormats: SheetCell["numberFormat"][] = []
@@ -182,8 +185,14 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
     }
     if (r.opcode === OP_BOUNDSHEET8) {
       sheets.push(decodeBoundSheet(r.data))
-    } else if (r.opcode === 0x0018 && options?.sheetCells && records[i + 1]?.opcode !== OP_CONTINUE) {
-      ifError ||= declaresIfError(r.data)
+    } else if (r.opcode === 0x0018 && options?.sheetCells) {
+      // [MS-XLS] 2.5.198.76 PtgName은 손상된 Lbl도 서수에 포함한다.
+      nameIndex++
+      if (records[i + 1]?.opcode !== OP_CONTINUE) {
+        ifError ||= declaresIfError(r.data)
+        const data = r.data
+        if (data.length === 15 && data[14] === 1 && data.subarray(0, 14).every(b => b === 0)) blankNames.add(nameIndex)
+      }
     } else if (r.opcode === OP_CODEPAGE && r.data.length >= 2) {
       codePage = r.data.readUInt16LE(0)
     } else if (r.opcode === OP_FILEPASS) {
@@ -232,7 +241,7 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
   const hiding = xlsHiding(fonts, xfs, palette, customFormats)
   const { strings: sst, runs: sstRuns } = decodeSSTRuns(globalsRecords, scriptOf, hiding)
 
-  return { sheets, sst, sstRuns, codePage, encrypted, formats, cellFormats, ifError, hiding, endIndex: i }
+  return { sheets, sst, sstRuns, codePage, encrypted, formats, cellFormats, ifError, blankNames, hiding, endIndex: i }
 }
 
 // ─── 시트 BOF 인덱스 찾기 ─────────────────────────
@@ -511,7 +520,10 @@ export function parseXlsDocumentSync(
         continue
       }
       const hides = sheetHides(meta.hidden)
-      const capture = collector && { collector, pageNumber: i + 1, formats: globals.cellFormats, sheetNames, ifError: globals.ifError }
+      const capture = collector && {
+        collector, pageNumber: i + 1, formats: globals.cellFormats, sheetNames,
+        ifError: globals.ifError, blankNames: globals.blankNames,
+      }
       const { sheet } = extractSheetCells(records, bofIdx, globals.sst, convertNum, globals.sstRuns, { styles: globals.hiding.styles, hides }, capture)
       if (sheet.firstErrorRowByKind) {
         const reasons = {

@@ -676,6 +676,8 @@ export type SheetCell = {
   col: number
   /** 맨 앞 등호를 뺀 식. 식의 존재만 확인할 수 있으면 true다. 계산하지 않는다. */
   formula?: string | true
+  /** BIFF8 식에서 빈 이름을 가리켜 #NAME?로 표시한 참조의 Lbl 번호. 식에 나온 순서대로 1부터 센 번호를 담는다. */
+  formulaNameIndices?: number[]
   formulaInfo?: { kind: "shared" | "array"; index?: number; ref?: string }
   numberFormat?: { id?: number; code?: string }
 } & (

@@ -112,12 +112,16 @@ function call(stack: Expression[], name: string, count: number, end: number): Ex
  */
 export function formulaText(
   tokens: Buffer, sharedCell?: Position, sheetNames?: ReadonlyMap<number, string>,
-  context?: { ifError?: boolean; legacy?: boolean; onBlock?: (name: "IF" | "END.IF") => void },
+  context?: {
+    ifError?: boolean; blankNames?: ReadonlySet<number>; nameIndices?: number[]
+    legacy?: boolean; onBlock?: (name: "IF" | "END.IF") => void
+  },
 ): string | undefined {
   let size = tokens.length
   if (size > 1800) return
   const stack: Expression[] = []
   const literal = (text: string) => stack.push({ text, precedence: 8, depth: 0 })
+  let literalNameError = false
   let at = 0
   while (at < tokens.length) {
     const ptg = tokens[at++]
@@ -171,6 +175,7 @@ export function formulaText(
       const n = tokens[at++]
       const text = kind === 0x1c ? ERRORS[n] : ["FALSE", "TRUE"][n]
       if (!text) return
+      if (text === "#NAME?") literalNameError = true
       literal(text)
     } else if (kind === 0x1e) {
       if (at + 2 > tokens.length) return
@@ -195,7 +200,8 @@ export function formulaText(
         const result = call(stack, name, argc, at)
         if (!result) return
         context.onBlock(name)
-        return result.text
+        stack.push(result)
+        continue
       }
       const command = (id & 0x8000) !== 0
       if (command && (!variable || at !== tokens.length)) return
@@ -208,6 +214,13 @@ export function formulaText(
       const result = call(stack, name, count ?? min, at)
       if (!result) return
       stack.push(result)
+    } else if (kind === 0x23) { // PtgName
+      if (at + 4 > tokens.length || !context?.nameIndices) return
+      const index = tokens.readUInt32LE(at)
+      if (!context.blankNames?.has(index)) return
+      context.nameIndices.push(index)
+      literal("#NAME?")
+      at += 4
     } else if (kind === 0x3a) { // PtgRef3d = ixti + RgceLoc
       if (at + 6 > tokens.length || !sheetNames) return
       const sheet = sheetNames.get(tokens.readUInt16LE(at))
@@ -236,5 +249,7 @@ export function formulaText(
     } else return
     if (size > 1800 || stack.length > 40) return
   }
+  // PtgErr와 빈 PtgName을 섞으면 어느 #NAME?가 어느 번호인지 구별할 수 없다.
+  if (literalNameError && context?.nameIndices?.length) return
   if (stack.length === 1 && stack[0].text && !stack[0].branch) return stack[0].text
 }
