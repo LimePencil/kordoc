@@ -2,17 +2,15 @@ import type { FormulaSheets } from "./formula-links.js"
 import type { DefinedName } from "./defined-names.js"
 import type { SheetCell } from "../types.js"
 import type { SheetCells } from "../xlsx/sheet-cells.js"
+import { dataTable } from "./data-table.js"
 import { a1, formulaText } from "./formula-text.js"
 import { OP_ARRAY, OP_SHRFMLA, OP_TABLE, type BiffRecord } from "./record.js"
 
 type Group = {
   r1: number; r2: number; c1: number; c2: number
-  kind: "shared" | "array"
-  tokens: Buffer
-  extra?: Buffer
   count: number
   cells: SheetCell[]
-}
+} & ({ kind: "shared" | "array"; tokens: Buffer; extra?: Buffer } | { kind: "table"; text: string })
 
 // [MS-XLS] 2.4.260 ShrFmla의 첫 사용 칸은 범위 안에만 있으면 된다.
 // 2.4.4 Array는 왼쪽 위 칸이 기준이며 범위의 모든 칸이 같은 식을 쓴다.
@@ -33,25 +31,31 @@ function definition(record: BiffRecord | undefined, cell: SheetCell, shared: boo
   return { r1, r2, c1, c2, count, kind: shared ? "shared" : "array", tokens: data.subarray(start, end), extra, cells: [] }
 }
 
-/** [MS-XLS] 2.5.198.58. 시트 안에서 PtgExp가 직접 가리킨 기준 칸만 찾고 범위를 펼치지 않는다. */
+// [MS-XLS] 2.5.198.58 PtgExp·2.5.198.92 PtgTbl이 직접 가리킨 기준 칸만 찾고 범위를 펼치지 않는다.
+// https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/5b2a3be1-7d98-4632-ac94-671c44d442c7
 export class FormulaGroups {
   private readonly groups = new Map<number, Group | undefined>()
 
   add(cell: SheetCell, data: Buffer, next: BiffRecord | undefined): void {
-    if (data.length !== 27 || data.readUInt16LE(20) !== 5 || data[22] !== 1) return
-    const shared = !!(data[14] & 8)
+    if (data.length !== 27 || data.readUInt16LE(20) !== 5) return
+    const shared = !!(data[14] & 8), table = data[22] === 2
+    if (table ? shared : data[22] !== 1) return
     const row = data.readUInt16LE(23), col = data.readUInt16LE(25)
     if (col > 255) return
     const key = row * 256 + col
     if (cell.row === row && cell.col === col) {
       if (this.groups.has(key)) this.groups.set(key, undefined)
-      else {
+      else if (table) {
+        if (next?.opcode !== OP_TABLE) return
+        const master = dataTable(next.data, row, col)
+        if (master) this.groups.set(key, { ...master, kind: "table", cells: [] })
+      } else {
         const master = definition(next, cell, shared)
         if (master) this.groups.set(key, master)
       }
     } else if (next?.opcode === OP_ARRAY || next?.opcode === OP_SHRFMLA || next?.opcode === OP_TABLE) return
     const group = this.groups.get(key)
-    if (!group || shared !== (group.kind === "shared")) return
+    if (!group || table !== (group.kind === "table") || shared !== (group.kind === "shared")) return
     const { r1, r2, c1, c2, cells } = group
     if (cell.row < r1 || cell.row > r2 || cell.col < c1 || cell.col > c2) return
     const prev = cells.at(-1)
@@ -66,7 +70,12 @@ export class FormulaGroups {
     const context = definedName && { definedName }
     for (const group of this.groups.values()) {
       if (!group || group.cells.length !== group.count) continue
-      const { r1, c1, r2, c2, kind, tokens, extra, cells } = group
+      const { r1, c1, r2, c2, cells } = group
+      if (group.kind === "table") {
+        for (const cell of cells) if (!collector.expandFormula(cell, group.text)) return
+        continue
+      }
+      const { kind, tokens, extra } = group
       const ref = a1(r1, c1) + ":" + a1(r2, c2)
       const array = kind === "array" ? formulaText(tokens, undefined, sheetNames, context, extra) : undefined
       for (const cell of cells) {

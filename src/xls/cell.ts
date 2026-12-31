@@ -249,7 +249,7 @@ export function extractSheetCells(
     if (rec.opcode === OP_FORMULA) {
       const end = rec.data.length >= 22 ? 22 + rec.data.readUInt16LE(20) : 0
       cell.formula = true
-      if (rec.data[22] === 1) groups?.add(cell, rec.data, records[i + 1])
+      if (rec.data[22] === 1 || rec.data[22] === 2) groups?.add(cell, rec.data, records[i + 1])
       else if (!macro && end > 22 && end <= rec.data.length) {
         // 공유 표시가 남아 있어도 PtgExp 대신 식을 직접 저장한 칸이 있다.
         const tokens = rec.data.subarray(22, end)
