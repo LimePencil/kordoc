@@ -10,22 +10,28 @@ function validName(name: string): boolean {
   return row < 1 || row > 65536 || col < 1 || col > 256
 }
 
-export type DefinedName = (index: number) => string | undefined
+type Name = { name: string; callable: boolean | "IFERROR" }
+export type DefinedName = (index: number) => Name | undefined
 
 export class DefinedNames {
-  private readonly entries = new Map<number, { name: string; sheet: number }>()
+  private readonly entries = new Map<number, Name & { sheet: number }>()
   private readonly scopes = new Map<string, number>()
 
   // [MS-XLS] 2.4.150 Lbl. 이름만 읽고 정의식과 그 뒤의 부가 데이터는 평가하지 않는다.
   add(index: number, data: Buffer): void {
     if (data.length < 15 || !data[3] || data[14] > 1 || data[2]) return
-    if (data.readUInt16LE(0) & 0x2e) return // 매크로와 기본 제공 이름
+    const flags = data.readUInt16LE(0)
     const end = 15 + data[3] * (data[14] + 1)
     const cce = data.readUInt16LE(4)
-    if (!cce || cce > 1800 || end + cce > data.length) return
+    const sheet = data.readUInt16LE(8)
+    // Ftab 0x00FF의 함수 인자는 정의식이 없는 통합 문서 함수 선언만 허용한다.
+    const callable = flags === 0x0e || flags === 0x0b
+    if (callable) {
+      if (sheet || cce || end !== data.length) return
+    } else if ((flags & 0x2e) || !cce || cce > 1800 || end + cce > data.length) return
     const name = data.toString(data[14] ? "utf16le" : "latin1", 15, end)
     if (!validName(name)) return
-    const sheet = data.readUInt16LE(8)
+    if (flags === 0x0b && !/^_xlfn\.[a-z][a-z0-9.]*$/i.test(name)) return
     const key = sheet + ":" + name.toUpperCase()
     const prev = this.scopes.get(key)
     if (prev !== undefined) {
@@ -33,7 +39,8 @@ export class DefinedNames {
       return
     }
     this.scopes.set(key, index)
-    this.entries.set(index, { name, sheet })
+    const ifError = flags === 0x0b && name === "_xlfn.IFERROR"
+    this.entries.set(index, { name, sheet, callable: ifError ? "IFERROR" : callable })
   }
 
   get size() { return this.entries.size }
@@ -45,9 +52,9 @@ export class DefinedNames {
       if (!entry) return
       const { name, sheet } = entry
       // 현재 시트에 같은 이름이 있으면 파일명 없이 통합 문서 이름을 구별할 수 없다.
-      if (!sheet) return this.scopes.has(page + ":" + name.toUpperCase()) ? undefined : name
+      if (!sheet) return this.scopes.has(page + ":" + name.toUpperCase()) ? undefined : entry
       const prefix = sheets?.get(sheet)
-      if (prefix) return sheet === page ? name : prefix + name
+      if (prefix) return sheet === page ? entry : { name: prefix + name, callable: false }
     }
   }
 }
