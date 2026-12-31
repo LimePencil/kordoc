@@ -23,6 +23,7 @@ import type {
 import { KordocError } from "../utils.js"
 import { blocksToMarkdown, MAX_TABLE_CELLS, type TableCellBudget } from "../table/builder.js"
 import { parseLenientCfb } from "../hwp5/cfb-lenient.js"
+import { DefinedNames } from "./defined-names.js"
 import { workbookStreamNames } from "./workbook-stream.js"
 import { summaryInfoMetadata } from "../hwp5/summary-info.js"
 import {
@@ -122,6 +123,7 @@ interface GlobalsResult {
   cellFormats: SheetCell["numberFormat"][]
   ifError: boolean
   blankNames: ReadonlySet<number>
+  definedNames: DefinedNames
   /** 글을 안 보이게 하는 서식 (invisible.ts) */
   hiding: XlsHiding
   /** Globals 서브스트림이 끝난 records 인덱스 */
@@ -167,6 +169,7 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
   let encrypted = false
   let ifError = false
   const blankNames = new Set<number>()
+  const definedNames = new DefinedNames()
   let nameIndex = 0
   let date1904 = false
   const customFormats = new Map<number, string>()
@@ -192,6 +195,7 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
         ifError ||= declaresIfError(r.data)
         const data = r.data
         if (data.length === 15 && data[14] === 1 && data.subarray(0, 14).every(b => b === 0)) blankNames.add(nameIndex)
+        else definedNames.add(nameIndex, data)
       }
     } else if (r.opcode === OP_CODEPAGE && r.data.length >= 2) {
       codePage = r.data.readUInt16LE(0)
@@ -241,7 +245,7 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
   const hiding = xlsHiding(fonts, xfs, palette, customFormats)
   const { strings: sst, runs: sstRuns } = decodeSSTRuns(globalsRecords, scriptOf, hiding)
 
-  return { sheets, sst, sstRuns, codePage, encrypted, formats, cellFormats, ifError, blankNames, hiding, endIndex: i }
+  return { sheets, sst, sstRuns, codePage, encrypted, formats, cellFormats, ifError, blankNames, definedNames, hiding, endIndex: i }
 }
 
 // ─── 시트 BOF 인덱스 찾기 ─────────────────────────
@@ -275,7 +279,21 @@ function formulaSheets(records: BiffRecord[], globals: GlobalsResult, pages: Rea
       table = data
     }
   }
-  if (!table || globals.sheets.length > 0x8000) return // XTI의 시트 번호는 부호 있는 16비트다.
+  if (!table || globals.sheets.length > 0x8000) return
+  const valid = formulaSheetNames(records, globals, pages)
+  if (!valid) return
+  const sheets = new Map<number, string>()
+  for (let at = 2; at < table.length; at += 6) {
+    const index = table.readInt16LE(at + 2)
+    if (table.readUInt16LE(at) !== self || index !== table.readInt16LE(at + 4) || !pages.has(index + 1)) continue
+    const name = valid.get(index + 1)
+    if (name) sheets.set((at - 2) / 6, name)
+  }
+  return sheets.size ? sheets : undefined
+}
+
+// Lbl.itab은 BoundSheet8 순서를 1부터 센다.
+function formulaSheetNames(records: BiffRecord[], globals: GlobalsResult, pages: ReadonlySet<number>) {
   const names = new Set<string>(), offsets = new Set<number>()
   for (const sheet of globals.sheets) {
     if (!sheet) continue
@@ -285,15 +303,13 @@ function formulaSheets(records: BiffRecord[], globals: GlobalsResult, pages: Rea
     offsets.add(sheet.lbPlyPos)
   }
   const sheets = new Map<number, string>()
-  for (let at = 2; at < table.length; at += 6) {
-    const index = table.readInt16LE(at + 2)
-    if (table.readUInt16LE(at) !== self || index !== table.readInt16LE(at + 4) || !pages.has(index + 1)) continue
-    const sheet = globals.sheets[index]
+  for (const page of pages) {
+    const sheet = globals.sheets[page - 1]
     if (!sheet?.complete || sheet.dt !== 0 || !sheet.name || sheet.name.length > 31) continue
     if (/^'|'$|[\u0000-\u001f\ud800-\udfff\\/:?*[\]]/u.test(sheet.name)) continue
     const bof = records[findSheetBofIndex(records, sheet.lbPlyPos)]
     if (bof?.offset !== sheet.lbPlyPos || decodeBof(bof.data)?.dt !== DT_WORKSHEET || bof.data.readUInt16LE(0) !== 0x0600) continue
-    sheets.set((at - 2) / 6, "'" + sheet.name.replaceAll("'", "''") + "'!")
+    sheets.set(page, "'" + sheet.name.replaceAll("'", "''") + "'!")
   }
   return sheets.size ? sheets : undefined
 }
@@ -429,6 +445,7 @@ export function parseXlsDocumentSync(
 
   const { pages, pageCount } = selectSheets(globals.sheets.length, options, warnings)
   const sheetNames = collector && formulaSheets(records, globals, pages)
+  const localSheets = globals.definedNames.size ? formulaSheetNames(records, globals, pages) : undefined
 
   const allBlocks: IRBlock[] = []
   const invisible = invisibleLog()
@@ -523,6 +540,7 @@ export function parseXlsDocumentSync(
       const capture = collector && {
         collector, pageNumber: i + 1, formats: globals.cellFormats, sheetNames,
         ifError: globals.ifError, blankNames: globals.blankNames,
+        definedName: globals.definedNames.forSheet(i + 1, localSheets),
       }
       const { sheet } = extractSheetCells(records, bofIdx, globals.sst, convertNum, globals.sstRuns, { styles: globals.hiding.styles, hides }, capture)
       if (sheet.firstErrorRowByKind) {

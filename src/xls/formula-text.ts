@@ -1,3 +1,5 @@
+import type { DefinedName } from "./defined-names.js"
+
 /** [MS-XLS] 2.5.198.17 Ftab. 인자 수가 고정이면 하나, 가변이면 최솟값과 최댓값을 적는다. */
 const FUNCTIONS: Record<number, [name: string, min: number, max?: number]> = {
   0: ["COUNT", 1, 30], 1: ["IF", 2, 3], 2: ["ISNA", 1], 3: ["ISERROR", 1],
@@ -157,7 +159,7 @@ function call(stack: Expression[], name: string | undefined, count: number, end:
 export function formulaText(
   tokens: Buffer, sharedCell?: Position, sheetNames?: ReadonlyMap<number, string>,
   context?: {
-    ifError?: boolean; blankNames?: ReadonlySet<number>; nameIndices?: number[]
+    ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName; nameIndices?: number[]
     legacy?: boolean; onBlock?: (name: "IF" | "END.IF") => void
   },
 ): string | undefined {
@@ -279,11 +281,16 @@ export function formulaText(
       result.text = space + result.text
       stack.push(result)
     } else if (kind === 0x23) { // PtgName
-      if (at + 4 > tokens.length || !context?.nameIndices) return
+      if (at + 4 > tokens.length || !context) return
       const index = tokens.readUInt32LE(at)
-      if (!context.blankNames?.has(index)) return
-      context.nameIndices.push(index)
-      literal("#NAME?")
+      if (context.blankNames?.has(index) && context.nameIndices) {
+        context.nameIndices.push(index)
+        literal("#NAME?")
+      } else {
+        const name = context.definedName?.(index)
+        if (!name) return
+        literal(name)
+      }
       at += 4
     } else if (kind === 0x3a) { // PtgRef3d = ixti + RgceLoc
       if (at + 6 > tokens.length || !sheetNames) return

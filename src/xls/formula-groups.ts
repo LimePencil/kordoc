@@ -1,3 +1,4 @@
+import type { DefinedName } from "./defined-names.js"
 import type { SheetCell } from "../types.js"
 import type { SheetCells } from "../xlsx/sheet-cells.js"
 import { a1, formulaText } from "./formula-text.js"
@@ -56,14 +57,15 @@ export class FormulaGroups {
     cells.push(cell)
   }
 
-  expand(collector: SheetCells): void {
+  expand(collector: SheetCells, sheetNames?: ReadonlyMap<number, string>, definedName?: DefinedName): void {
+    const context = definedName && { definedName }
     for (const group of this.groups.values()) {
       if (!group || group.cells.length !== group.count) continue
       const { r1, c1, r2, c2, kind, tokens, cells } = group
       const ref = a1(r1, c1) + ":" + a1(r2, c2)
-      const array = kind === "array" ? formulaText(tokens) : undefined
+      const array = kind === "array" ? formulaText(tokens, undefined, sheetNames, context) : undefined
       for (const cell of cells) {
-        const text = kind === "shared" ? formulaText(tokens, cell) : array
+        const text = kind === "shared" ? formulaText(tokens, cell, sheetNames, context) : array
         if (text && !collector.expandFormula(cell, text, { kind, ref })) return
       }
     }

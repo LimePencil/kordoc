@@ -7,6 +7,7 @@
  * 참조: docs/biff8-spec.md §3.4, §3.5
  */
 
+import type { DefinedName } from "./defined-names.js"
 import { escapeLiteralTags, tidyScriptTags, wrapScript } from "../script-tags.js"
 import type { SstRun } from "./sst.js"
 import { escapeLiteralDollar, MAX_TABLE_CELLS } from "../table/builder.js"
@@ -206,7 +207,7 @@ export function extractSheetCells(
   look?: { styles: HidingStyles; hides: SheetHides },
   capture?: {
     collector: SheetCells; pageNumber: number; formats: SheetCell["numberFormat"][]
-    sheetNames?: ReadonlyMap<number, string>; ifError?: boolean; blankNames?: ReadonlySet<number>
+    sheetNames?: ReadonlyMap<number, string>; ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName
   },
 ): { sheet: RawSheet; endIndex: number } {
   const cells: RawCell[] = []
@@ -257,7 +258,7 @@ export function extractSheetCells(
           const { sheetNames, ifError, blankNames } = capture
           if (blankNames?.size) nameIndices = []
           expanded = formulaText(tokens, undefined, sheetNames, {
-            ifError, blankNames, nameIndices, legacy: true, onBlock: name => { block = name },
+            ifError, blankNames, definedName: capture.definedName, nameIndices, legacy: true, onBlock: name => { block = name },
           })
         }
       }
@@ -464,7 +465,7 @@ export function extractSheetCells(
     i++
   }
 
-  if (capture && !capture.collector.full) groups?.expand(capture.collector)
+  if (capture && !capture.collector.full) groups?.expand(capture.collector, capture.sheetNames, capture.definedName)
   for (const l of formulaLinks) links.push(l)
   return {
     sheet: {
