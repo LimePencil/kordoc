@@ -33,6 +33,14 @@ const cellTexts = (r: Awaited<ReturnType<typeof parse>>) => {
 }
 
 describe("XLSX 칸 첨자 (vertAlign)", () => {
+  it("여러 run 에 걸쳐 적힌 _x0041_ 은 공유 문자열과 인라인 글 모두 원문 그대로 읽는다", async () => {
+    const split = run("Code_x") + run("0041_")
+    for (const note of ["", "<!-- DOM -->"]) {
+      const cells = cellTexts(await parse(await xlsx([split, run("Code_x0041_")], split, note)))
+      assert.deepEqual(cells, [["Code_x0041_", "Code_x0041_"], ["CodeA", ""]])
+    }
+  })
+
   it("공유 문자열 run 의 superscript·subscript 를 <sup>·<sub> 로", async () => {
     const r = await parse(await xlsx([
       run("면적(m") + run("2", "superscript") + run(")"),
@@ -66,6 +74,17 @@ describe("XLSX 칸 첨자 (vertAlign)", () => {
   it("원문 글자 <sup> 은 이스케이프되어 표지와 섞이지 않는다", async () => {
     const t = cellTexts(await parse(await xlsx([run("&lt;sup&gt;") + run("2", "superscript")])))
     assert.equal(t[0][0], "\\<sup><sup>2</sup>")
+  })
+
+  it("나눠 쓴 원문 태그는 보존하고 실제 첨자만 걷는다", async () => {
+    const split = run("코드_x003C_s") + run("up&gt;2&lt;/s") + run("up&gt;") + run("3", "superscript")
+    for (const note of ["", "<!-- DOM -->"]) {
+      const bytes = await xlsx([split], split, note)
+      for (const scriptTags of [false, true]) {
+        const text = "코드\\<sup>2\\</sup>" + (scriptTags ? "<sup>3</sup>" : "3")
+        assert.deepEqual(cellTexts(await parse(bytes, { scriptTags })), [[text, text]])
+      }
+    }
   })
 
   it("rPh(후리가나) 안 글은 여전히 빼고, 첨자는 남긴다", async () => {

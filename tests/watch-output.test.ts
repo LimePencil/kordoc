@@ -4,12 +4,13 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs"
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
 import { markdownToHwpx } from "../src/hwpx/generator.js"
+import { inlineCell, makeXlsx } from "./review46-ooxml.js"
 
 for (const format of ["markdown", "json"]) {
   test(`watch preserves subdirectories in ${format} output`, { timeout: 30000 }, async () => {
@@ -46,9 +47,25 @@ for (const format of ["markdown", "json"]) {
         assert.ok(readFileSync(path, "utf8").includes(`${folder} document`))
       }
       writeFileSync(join(input, "report.hwpx"), Buffer.from(await markdownToHwpx("root document")))
+      copyFileSync(new URL("./fixtures/xls/minutes.xls", import.meta.url), join(input, "beta", "minutes.NxL"))
       // 다른 프로세스가 writeFileSync 로 쓰는 중이면 파일은 있어도 글이 아직 없다: 글이 들 때까지 기다린다
       const root = join(output, `report${ext}`)
       await waitFor(() => existsSync(root) && readFileSync(root, "utf8").includes("root document"))
+      const workbook = join(output, "beta", `minutes${ext}`)
+      await waitFor(() => existsSync(workbook) && readFileSync(workbook, "utf8").includes("본관 3층 대회의실"))
+      if (format === "json") assert.equal(JSON.parse(readFileSync(workbook, "utf8")).fileType, "xls")
+
+      const cell = "공급 물량"
+      writeFileSync(join(input, "alpha", "inventory.cell"), await makeXlsx([{ name: "재고", rows: `<row r="1">${inlineCell("A1", cell)}</row>` }]))
+      copyFileSync(new URL("./fixtures/xls/budget.xls", import.meta.url), join(input, "beta", "budget.CELL"))
+      const watchedWorkbooks = [
+        [join(output, "alpha", `inventory${ext}`), cell, "xlsx"],
+        [join(output, "beta", `budget${ext}`), "2025년도 부서별 예산", "xls"],
+      ]
+      for (const [path, value, fileType] of watchedWorkbooks) {
+        await waitFor(() => existsSync(path) && readFileSync(path, "utf8").includes(value))
+        if (format === "json") assert.equal(JSON.parse(readFileSync(path, "utf8")).fileType, fileType)
+      }
     } finally {
       child.kill()
       await exited

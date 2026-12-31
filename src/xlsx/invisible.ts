@@ -5,9 +5,9 @@
  */
 
 import { addInvisible, INVISIBLE_PT, inkLength, isWhitishHex, type InvisibleLog, type InvisibleReason } from "../invisible-text.js"
-import { childrenByLocalName, findChildByLocalName } from "../shared/xml.js"
 import type { IRBlock } from "../types.js"
 import type { SheetMerge } from "./sheet-blocks.js"
+import { sheetChildren, styleItems } from "./markup.js"
 
 type FontReason = "color" | "size"
 
@@ -213,8 +213,8 @@ function isWhite(el: Element | null | undefined, palette: string[]): boolean {
 /** 글꼴(<font>, 조각의 <rPr>)이 글을 안 보이게 하는 까닭 */
 function fontReason(font: Element | undefined, palette: string[]): FontReason | undefined {
   if (!font) return undefined
-  if (parseFloat(findChildByLocalName(font, "sz")?.getAttribute("val") ?? "") < INVISIBLE_PT) return "size"
-  return isWhite(findChildByLocalName(font, "color"), palette) ? "color" : undefined
+  if (parseFloat(sheetChildren(font, "sz")[0]?.getAttribute("val") ?? "") < INVISIBLE_PT) return "size"
+  return isWhite(sheetChildren(font, "color")[0], palette) ? "color" : undefined
 }
 
 /** 조각 글꼴(<rPr> 안쪽 XML)이 글을 안 보이게 할 수 있는가: 3 미만 크기나 흰색일 수 있는 색이 적혀 있다 */
@@ -223,10 +223,10 @@ export const mayHide = (rPr: string): boolean =>
 
 /** 채움이 칸을 칠하는가: 채움 없음과 흰색 단색이 아니면 칠한 것이다 */
 function paints(fill: Element | undefined, palette: string[]): boolean {
-  const pattern = fill && findChildByLocalName(fill, "patternFill")
-  if (!pattern) return !!fill && !!findChildByLocalName(fill, "gradientFill")
+  const pattern = fill && sheetChildren(fill, "patternFill")[0]
+  if (!pattern) return !!fill && !!sheetChildren(fill, "gradientFill")[0]
   const type = pattern.getAttribute("patternType") ?? "none"
-  return type !== "none" && !(type === "solid" && isWhite(findChildByLocalName(pattern, "fgColor"), palette))
+  return type !== "none" && !(type === "solid" && isWhite(sheetChildren(pattern, "fgColor")[0], palette))
 }
 
 /** 통합 문서 서식에서 글을 안 보이게 하는 것과 칸을 칠하는 것 */
@@ -243,26 +243,29 @@ export interface HidingStyles {
 export const hidingStyles = (): HidingStyles => ({ xfs: new Map(), dxfs: new Set(), palette: [], runs: new Map() })
 
 export function readHidingStyles(styles: Document, into: HidingStyles): void {
-  const items = (group: string, name: string): Element[] => {
-    const el = findChildByLocalName(styles.documentElement, group)
-    return el ? childrenByLocalName(el, name) : []
-  }
-  into.palette = all(styles.documentElement, "rgbColor").map(c => c.getAttribute("rgb") ?? "")
-  const formats = new Map(items("numFmts", "numFmt").map(f => [f.getAttribute("numFmtId"), f.getAttribute("formatCode") ?? ""]))
-  const fonts = items("fonts", "font").map(f => fontReason(f, into.palette)), fills = items("fills", "fill").map(f => paints(f, into.palette))
-  items("cellXfs", "xf").forEach((xf, i) => {
+  const root = styles.documentElement
+  into.palette = Array.from(root.getElementsByTagNameNS(root.namespaceURI, "rgbColor")).map(c => c.getAttribute("rgb") ?? "")
+  const formats = new Map(styleItems(styles, "numFmts", "numFmt").map(f => [f.getAttribute("numFmtId"), f.getAttribute("formatCode") ?? ""]))
+  const fonts = styleItems(styles, "fonts", "font").map(f => fontReason(f, into.palette))
+  const fills = styleItems(styles, "fills", "fill").map(f => paints(f, into.palette))
+  styleItems(styles, "cellXfs", "xf").forEach((xf, i) => {
     const painted = fills[+(xf.getAttribute("fillId") ?? 0)], own = fonts[+(xf.getAttribute("fontId") ?? 0)]
     const font = own === "color" && painted ? undefined : own, mode = hidingFormat(formats.get(xf.getAttribute("numFmtId")))
     if (font || mode || painted) into.xfs.set(i, { ...(font ? { font } : {}), ...(mode ? { mode } : {}), ...(painted ? { painted } : {}) })
   })
-  items("dxfs", "dxf").forEach((dxf, i) => { if (all(dxf, "fill").length || all(dxf, "color").length) into.dxfs.add(i) })
+  styleItems(styles, "dxfs", "dxf").forEach((dxf, i) => { if (all(dxf, "fill").length || all(dxf, "color").length) into.dxfs.add(i) })
+}
+
+export function runProperties(r: Element): Element | undefined {
+  const props = sheetChildren(r, "rPr")
+  return props.find(p => p.parentNode === r) ?? props[0]
 }
 
 /** 칸 글(<si>·<is>)의 조각마다 제 글꼴이 글을 어떻게 보이게 하는가. 제 글꼴이 있는 조각이 없으면 undefined */
 export function textRuns(root: Element, palette: string[], toText: (raw: string) => string): TextRun[] | undefined {
-  const runs = childrenByLocalName(root, "r").map((r): TextRun => {
-    const text = childrenByLocalName(r, "t").map(t => toText(t.textContent ?? "")).join("")
-    const font = findChildByLocalName(r, "rPr")
+  const runs = sheetChildren(root, "r").map((r): TextRun => {
+    const text = sheetChildren(r, "t").map(t => toText(t.textContent ?? "")).join("")
+    const font = runProperties(r)
     return font ? { text, look: fontReason(font, palette) ?? "shown" } : { text }
   })
   return runs.some(r => r.look) ? runs : undefined
@@ -286,7 +289,7 @@ export function readSheetHides(root: Element, dxfs: Set<number>, hides: SheetHid
     if (truthy(col.getAttribute("hidden")) && min >= 1) hides.cols.push([min - 1, max - 1])
   }
   if (!hides.cells.size) return
-  if (childrenByLocalName(root, "picture").length) hides.painted.push(ALL_CELLS)
+  if (sheetChildren(root, "picture").length) hides.painted.push(ALL_CELLS)
   for (const cf of all(root, "conditionalFormatting")) {
     const paint = all(cf, "cfRule").some(rule => ["colorScale", "dataBar"].includes(rule.getAttribute("type") ?? "")
       || dxfs.has(parseInt(rule.getAttribute("dxfId") ?? "", 10)) || all(rule, "dxf").length > 0)
@@ -301,7 +304,7 @@ export function readSheetHides(root: Element, dxfs: Set<number>, hides: SheetHid
 
 /** 표 서식(xl/tables/tableN.xml)이 칠하는 범위: 밝은 서식은 줄무늬를 켰을 때만 본문을 칠하고, 1~7·15~21번은 머리 행도 칠하지 않는다 */
 export function tablePaint(table: Element): SheetMerge[] {
-  const style = findChildByLocalName(table, "tableStyleInfo"), name = style?.getAttribute("name") ?? "", range = rangeOf(table.getAttribute("ref") ?? "")
+  const style = sheetChildren(table, "tableStyleInfo")[0], name = style?.getAttribute("name") ?? "", range = rangeOf(table.getAttribute("ref") ?? "")
   if (!style || !name || !range) return []
   if (!/^TableStyleLight/.test(name) || truthy(style.getAttribute("showRowStripes")) || truthy(style.getAttribute("showColumnStripes"))) return [range]
   return /^TableStyleLight(?:[1-7]|1[5-9]|2[01])$/.test(name) || table.getAttribute("headerRowCount") === "0" ? [] : [{ ...range, r2: range.r1 }]

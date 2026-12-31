@@ -23,6 +23,39 @@ async function column(cells: string[], tail?: string, files?: Record<string, str
 }
 
 describe("XLSX HYPERLINK 수식", () => {
+  it("같은 공유 수식 범위 안에서만 각 칸의 결과 글에 상수 주소를 입힌다", async () => {
+    const rows = `<row><c t="str"><f t="shared" ref="A1:C1" si="0">HYPERLINK("https://example.com/",A2)</f><v>가</v></c>
+      <c t="str"><f t="shared" si="0"/><v>나</v></c><c t="str"><f t="shared" si="1"/><v>다</v></c>
+      <c t="str"><f t="shared" si="0"/><v>라</v></c></row>
+      <row><c t="str"><f t="shared" ref="A2:B2" si="2">HYPERLINK(A3,A4)</f><v>마</v></c>
+      <c t="str"><f t="shared" si="2"/><v>바</v></c></row>`
+    const bytes = await makeXlsx([{ name: "공유", rows }])
+    for (const xlsxLinks of [false, true]) {
+      const r = await parse(bytes, { xlsxLinks })
+      assert.ok(r.success)
+      const linked = xlsxLinks ? ["[가](https://example.com/)", "[나](https://example.com/)"] : ["가", "나"]
+      assert.deepEqual(r.blocks.find(b => b.table)?.table?.cells.map(row => row.map(c => c.text)), [
+        [...linked, "다", "라"], ["마", "바", "", ""],
+      ])
+    }
+  })
+
+  it("공유 수식에 저장 결과가 없을 때만 상수 글을 이어받고 계산한 빈 글은 유지한다", async () => {
+    const rows = `<row><c t="str"><f t="shared" ref="A1:C1" si="0">HYPERLINK("https://example.com/","보고서")</f></c>
+      <c t="str"><f t="shared" si="0"/></c><c t="str"><f t="shared" si="0"/><v/></c></row>
+      <row><c t="str"><f t="shared" ref="A2:B2" si="1">HYPERLINK("https://example.com/",A3)</f><v>가</v></c>
+      <c t="str"><f t="shared" si="1"/></c>${inlineCell("C2", "끝")}</row>`
+    const bytes = await makeXlsx([{ name: "공유", rows }])
+    for (const xlsxLinks of [false, true]) {
+      const r = await parse(bytes, { xlsxLinks })
+      assert.ok(r.success)
+      const label = xlsxLinks ? "[보고서](https://example.com/)" : "보고서"
+      assert.deepEqual(r.blocks.find(b => b.table)?.table?.cells.map(row => row.map(c => c.text)), [
+        [label, label, ""], [xlsxLinks ? "[가](https://example.com/)" : "가", "", "끝"],
+      ])
+    }
+  })
+
   it("저장된 결과 글에 수식의 주소를 입힌다", async () => {
     assert.deepEqual(await column([
       formulaCell("B2", 'HYPERLINK("https://example.com/a?x=1&y=2","누리집")', "누리집"),

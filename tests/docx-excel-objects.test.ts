@@ -6,7 +6,8 @@ import JSZip from "jszip"
 import { parseDocx } from "../src/index.js"
 import type { ParseOptions } from "../src/types.js"
 import { budget } from "./time-budget.js"
-import { workbook } from "./helpers/embedded-workbook.js"
+import { makeXls, mergeCells, number, rec } from "./review51-xls.js"
+import { workbook, XML_WORKBOOK } from "./helpers/embedded-workbook.js"
 
 const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 const NS = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${REL}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"`
@@ -18,7 +19,7 @@ const text = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`
 const object = (progId = "Excel.Sheet.12", type = "Embed") => `<w:p><w:r><w:object w:dxaOrig="1" w:dyaOrig="1"><v:shape id="_x0000_i1025"><v:imagedata r:id="rIdP" o:title=""/></v:shape>`
   + `<o:OLEObject Type="${type}" ProgID="${progId}" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1" r:id="rIdO"/></w:object></w:r></w:p>`
 
-async function read(body: string, part: string, data: Uint8Array, options: ParseOptions = { charts: true }) {
+async function read(body: string, part: string, data: Uint8Array, options: ParseOptions = { charts: true }, pages?: number) {
   const zip = new JSZip()
   const rels = (b: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${b}</Relationships>`
   zip.file("[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`)
@@ -27,6 +28,7 @@ async function read(body: string, part: string, data: Uint8Array, options: Parse
   zip.file("word/_rels/document.xml.rels", rels(`<Relationship Id="rIdO" Type="${REL}/package" Target="embeddings/${part}"/><Relationship Id="rIdP" Type="${REL}/image" Target="media/image1.png"/>`))
   zip.file(`word/embeddings/${part}`, data)
   zip.file("word/media/image1.png", PNG)
+  if (pages) zip.file("docProps/app.xml", `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Pages>${pages}</Pages></Properties>`)
   const result = await parseDocx(await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" }), options)
   assert.ok(result.success)
   return result
@@ -52,6 +54,71 @@ describe("DOCX 엑셀 개체", () => {
     const r = await read(object("Excel.Sheet.8"), "oleObject1.bin", XLS)
     assert.equal(r.blocks[0].type, "table")
     assert.match(r.blocks[0].table!.caption!, /^엑셀 개체: ./)
+  })
+
+  it("값 없이 병합만 있는 시트의 원본 좌표를 개체의 시트 제목에 남긴다", async () => {
+    const file = makeXls([
+      { name: "내역", records: [number(0, 0, 7)] },
+      { name: "양식", records: mergeCells([[2, 4, 1, 1]]) },
+    ])
+    const r = await read(object("Excel.Sheet.8"), "oleObject1.bin", new Uint8Array(file))
+    assert.equal(r.blocks[0].table?.cells[0][0].text, "7")
+    assert.equal(r.blocks[1]?.text, "엑셀 개체: 양식")
+    assert.deepEqual(r.blocks[1].sourceMerges, [{ r1: 2, r2: 4, c1: 1, c2: 1 }])
+    assert.equal(r.blocks[1].pageNumber, undefined)
+  })
+
+  it("Package의 CELL·NXL은 통합 문서일 때만 미리보기 대신 시트 표를 낸다", async () => {
+    for (const ext of ["CELL", "nxl"]) {
+      const part = `book.${ext}`
+      const r = await read(object("Package"), part, XLS)
+      assert.equal(r.blocks[0].type, "table")
+      assert.deepEqual((await read(object("Package"), part, PNG)).blocks.map(b => b.type), ["image"])
+    }
+  })
+
+  it("XML 형식의 CELL은 값과 원본 병합을 읽고 부분 지원을 알린다", async () => {
+    const r = await read(object("Package"), "book.cell", XML_WORKBOOK)
+    assert.deepEqual(r.blocks.map(b => b.type), ["table"])
+    assert.equal(r.blocks[0].table?.caption, "엑셀 개체: 자료")
+    assert.equal(r.blocks[0].table?.cells[0][0].text, "42")
+    assert.deepEqual(r.blocks[0].table?.sourceMerges, [{ r1: 0, c1: 0, r2: 0, c2: 1 }])
+    assert.ok(r.warnings?.some(w => w.code === "PARTIAL_PARSE" && w.message.startsWith("엑셀 개체 XML 시트")))
+  })
+
+  it("같은 개체를 쪽 나눔 앞뒤에 놓으면 시트 표도 미리보기와 같은 쪽에 나온다", async () => {
+    const body = object("Package") + object("Package").replace("<w:p>", "<w:p><w:r><w:t>첫 쪽</w:t><w:lastRenderedPageBreak/></w:r>") + text("둘째 쪽")
+    const preview = await read(body, "book.cell", XML_WORKBOOK, { pages: 2 }, 2)
+    assert.deepEqual(preview.blocks.map(b => [b.type, b.pageNumber]), [["image", 2], ["paragraph", 2]])
+    const on = await read(body, "book.cell", XML_WORKBOOK, { charts: true }, 2)
+    assert.deepEqual(on.blocks.filter(b => b.table).map(b => b.pageNumber), [1, 2])
+    const selected = await read(body, "book.cell", XML_WORKBOOK, { charts: true, pages: 2 }, 2)
+    assert.deepEqual(selected.blocks.map(b => [b.type, b.pageNumber]), [["table", 2], ["paragraph", 2]])
+    assert.equal(selected.blocks[0].table?.cells[0][0].text, "42")
+  })
+
+  it("이름 없는 시트의 표에 앞 시트 이름을 붙이지 않는다", async () => {
+    const book = Buffer.from(XML_WORKBOOK.toString().replace("</s:Workbook>",
+      "<s:Worksheet><s:Table><s:Row><s:Cell><s:Data>20</s:Data></s:Cell></s:Row></s:Table></s:Worksheet></s:Workbook>"))
+    const r = await read(object("Package"), "book.cell", book)
+    assert.deepEqual(r.blocks.map(b => [b.table?.caption, b.table?.cells[0][0].text]), [["엑셀 개체: 자료", "42"], ["엑셀 개체", "20"]])
+  })
+
+  it("암호를 건 BIFF8 개체는 미리보기만 남기고 부분 파싱을 알린다", async () => {
+    const book = makeXls([{ name: "비공개", records: [number(0, 0, 7)] }], [rec(0x002f)])
+    const r = await read(object("Package"), "book.nxl", new Uint8Array(book))
+    assert.deepEqual(r.blocks.map(b => b.type), ["image"])
+    assert.deepEqual(r.warnings?.map(w => w.code), ["PARTIAL_PARSE"])
+    assert.match(r.warnings![0].message, /엑셀 개체/)
+    assert.doesNotMatch(r.warnings![0].message, /비공개/)
+    const other = await read(object("Package"), "book.nxl", PNG)
+    assert.equal(other.warnings, undefined)
+  })
+
+  it("다른 XML 안의 Workbook은 시트로 읽지 않는다", async () => {
+    const r = await read(object("Package"), "book.cell", Buffer.from(`<doc>${XML_WORKBOOK}</doc>`))
+    assert.deepEqual(r.blocks.map(b => b.type), ["image"])
+    assert.equal(r.warnings?.some(w => w.code === "PARTIAL_PARSE") ?? false, false)
   })
 
   it("통합 문서의 숨긴 시트는 표에 표시하고, 경고는 쪽 번호 없이 엑셀 개체라고 적어 바깥 문서에 낸다", async () => {

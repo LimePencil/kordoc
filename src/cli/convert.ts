@@ -4,6 +4,7 @@ import { mkdirSync, statSync } from "fs"
 import { basename, dirname, resolve } from "path"
 import { readInputFile } from "../shared/input-file.js"
 import { stringifyWithBase64 } from "../shared/bytes-json.js"
+import { writeWarningLines } from "../shared/parse-warnings.js"
 import type { OptionValues } from "commander"
 import { detectFormat, detectZipFormat, inspectOle2Format, UNSUPPORTED_OLE2_LABEL } from "../detect.js"
 import type { ParseOptions } from "../types.js"
@@ -89,7 +90,7 @@ async function convertSequentially(
   // 종전엔 마크다운을 그 이름으로 쓰고 exit 0 이었다. 그 밖의 확장자는 글 파일 이름으로 보고 종전대로 쓴다
   const single = files.length === 1 && opts.output ? String(opts.output) : ""
   const toHwpx = /\.hwpx$/i.test(single) && opts.format !== "json" && opts.format !== "chunks"
-  const docExt = toHwpx ? undefined : /\.(?:hwpx?|hml|docx?|pdf|xlsx?|pptx?)$/i.exec(single)?.[0]
+  const docExt = toHwpx ? undefined : /\.(?:hwpx?|hml|docx?|pdf|xlsx?|nxl|cell|pptx?)$/i.exec(single)?.[0]
   for (let fi = 0; fi < files.length; fi++) {
     const filePath = files[fi]
     const absPath = resolve(filePath)
@@ -146,6 +147,8 @@ async function convertSequentially(
       if (opts.qrCodes) parseOptions.qrCodes = true
       if (opts.imageAlt) parseOptions.imageAlt = true
       if (opts.xlsxPercent) parseOptions.xlsxPercent = true
+      if (opts.xlsxFormat) parseOptions.xlsxFormat = true
+      if (opts.sheetCells && opts.format === "json") parseOptions.sheetCells = true
       if (opts.xlsxImages) parseOptions.xlsxImages = true
       if (opts.pptxOrder) parseOptions.pptxOrder = opts.pptxOrder as "xml" | "position"
       if (opts.charts) parseOptions.charts = true
@@ -247,16 +250,12 @@ async function convertSequentially(
       // OK 는 직렬화까지 된 뒤에: 결과가 커서 직렬화에서 실패하면(OUTPUT_TOO_LARGE) OK 뒤에 실패 JSON 이 나왔다
       if (showProgress) process.stderr.write(` OK\n`)
       if (refsNote) writeDiagnostic(refsNote)
-      // 마크다운 출력에는 경고를 실을 자리가 없어 stderr 에 한 줄씩(JSON 은 warnings 로 실린다). 쪽 범위 불일치·잘린 표가 조용한 성공이었다
-      const warnings = opts.format === "json" || opts.format === "chunks"
-        ? opts.chartImages && result.warnings?.filter(w => w.code === "SKIPPED_IMAGE")
-        : result.warnings
-      if (!opts.silent && warnings?.length) {
-        const SHOWN = 20
-        for (const w of warnings.slice(0, SHOWN)) {
-          writeDiagnostic(`[kordoc] ⚠️ ${fileName}${w.page ? ` ${w.page}쪽` : ""}: ${w.message.replace(/\s+/g, " ")} (${w.code})\n`)
-        }
-        if (warnings.length > SHOWN) writeDiagnostic(`[kordoc] ⚠️ ${fileName}: 경고 ${warnings.length - SHOWN}건 더 (--format json 의 warnings 에 전부)\n`)
+      // JSON 은 warnings 를 담고 청크 배열에는 문서 전체의 경고가 없어 부분 읽기를 stderr 로 알린다
+      if (!opts.silent) {
+        const warnings = opts.format === "json" || opts.format === "chunks"
+          ? result.warnings?.filter(w => (opts.format === "chunks" && w.code === "PARTIAL_PARSE") || (opts.chartImages && w.code === "SKIPPED_IMAGE"))
+          : result.warnings
+        writeWarningLines(fileName, warnings, line => writeDiagnostic(`[kordoc] ${line}\n`))
       }
 
       // 이미지 저장 (--out-dir 또는 --output 시) — 실제 인라인된 경우(HWP5)에만 미저장, 그 외엔 저장 유지

@@ -35,6 +35,8 @@ OPTION_NAMES: dict[str, str] = {
     "qr_codes": "qrCodes",
     "image_alt": "imageAlt",
     "xlsx_percent": "xlsxPercent",
+    "xlsx_format": "xlsxFormat",
+    "sheet_cells": "sheetCells",
     "xlsx_images": "xlsxImages",
     "pptx_order": "pptxOrder",
     "charts": "charts",

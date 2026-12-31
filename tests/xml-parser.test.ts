@@ -14,6 +14,17 @@ const read = (xml: string) => {
 }
 
 describe("XML 파서: 잘 짜인 문서", () => {
+  it("문자 참조로 쓴 U+FEFF와 뒤따르는 속성·글을 보존한다", () => {
+    const xml = '<r a="&#xFEFF;가"><b n="&#49;">나 &amp; 다</b></r>'
+    const parser = new DOMParser()
+    for (const doc of [parser.parseFromString(xml), parser.parseFromBytes(Buffer.from(xml))]) {
+      assert.ok(doc)
+      assert.equal(doc.documentElement.getAttribute("a"), "\uFEFF가")
+      assert.equal(doc.documentElement.firstChild?.textContent, "나 & 다")
+      assert.equal(doc.getElementsByTagName("b")[0].getAttribute("n"), "1")
+    }
+  })
+
   it("알림 없이 읽는다 — 엔티티·CDATA·주석·처리 명령·네임스페이스", () => {
     const r = read(`<?xml version="1.0"?><r xmlns:p="u"><p:a x="1 &amp; 2">a&lt;b<![CDATA[<c>]]><!--n--><?pi d?></p:a></r>`)
     assert.equal(r.xml, `<r xmlns:p="u"><p:a x="1 &amp; 2">a&lt;b<![CDATA[<c>]]><!--n--><?pi d?></p:a></r>`)

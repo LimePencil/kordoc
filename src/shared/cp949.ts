@@ -19,6 +19,9 @@ function extendedTable(): string[] {
     else if (trail === 0x7b) trail = 0x81
     else if (trail === (lead <= 0xa0 ? 0xff : 0xa1)) { lead++; trail = 0x41 }
   }
+  // Node의 EUC-KR 표에서 빠진 KS X 1001 추가 기호
+  table[0xa2e6] = "€"
+  table[0xa2e7] = "®"
   return table
 }
 

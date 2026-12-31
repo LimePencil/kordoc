@@ -64,7 +64,8 @@ const XML_NS = "http://www.w3.org/XML/1998/namespace"
 const EMPTY: XNode[] = []
 const EMPTY_DECL: readonly string[] = []
 const encoder = new TextEncoder()
-const decoder = new TextDecoder()
+// wasm이 합쳐 둔 문자열의 첫 U+FEFF도 데이터다. 지우면 이후 모든 조각의 시작점이 한 글자씩 어긋난다.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true })
 
 /** 문서 순서로 자손(자기 자신 빼고)마다 visit 을 부른다. 반복문이라 깊은 중첩에서도 호출 스택이 넘치지 않는다.
  *  발생기(function*)로 돌면 55만 요소 구역에서 getElementsByTagName 한 번이 0.1초였다 */

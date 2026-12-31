@@ -101,6 +101,7 @@ export function stripScriptTags<T extends { markdown?: string; blocks?: IRBlock[
       if (b.table) {
         if (b.table.caption) b.table.caption = s(b.table.caption)
         walk(b.table.captionBlocks)
+        for (const c of b.table.coveredCells ?? []) c.text = s(c.text)
         for (const row of b.table.cells) for (const c of row) { c.text = s(c.text); walk(c.blocks) }
       }
     }

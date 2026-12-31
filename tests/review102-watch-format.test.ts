@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { markdownToHwpx } from "../src/index.js"
 import { encodePng } from "../src/image/transcode.js"
+import { makeXlsx } from "./review46-ooxml.js"
 
 const CLI = ["--import", "tsx", "src/cli.ts"]
 
@@ -30,6 +31,9 @@ test("변환과 watch 의 --format 은 같은 값을 받고 같은 결과를 저
         await waitFor(/감시 시작/)
         await new Promise(r => setTimeout(r, 500)) // fs.watch 가 걸릴 시간
         writeFileSync(join(inbox, "글 (1).hwpx"), doc)
+        writeFileSync(join(inbox, "부분.cell"), await makeXlsx([{ name: "내역", rows: '<row r="1"><c r="A1"><v>7</v></c><c r="B1" t="s"><v>0</v></c></row>' }]))
+        await waitFor(/완료: 부분\.cell/)
+        assert.match(log, /부분\.cell.*칸 1개.*PARTIAL_PARSE/)
         await waitFor(/완료: 글 \(1\)\.hwpx/)
       } finally {
         child.kill()

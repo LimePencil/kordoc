@@ -54,8 +54,8 @@ const dirOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndex
 const relsPath = (part: string): string => { const dir = dirOf(part); return `${dir ? `${dir}/` : ""}_rels/${part.slice(part.lastIndexOf("/") + 1)}.rels` }
 
 /** part 의 문서 안 관계. 없거나 읽지 못하면 빈 목록(파서가 같은 파일을 읽으며 경고한다) */
-async function readTargets(zip: JSZip, part: string): Promise<Array<{ type: string; raw: string; path: string }>> {
-  const file = zip.file(relsPath(part))
+async function readTargets(zip: JSZip, part: string, rels = relsPath(part)): Promise<Array<{ type: string; raw: string; path: string }>> {
+  const file = zip.file(rels)
   if (!file) return []
   try {
     const doc = new DOMParser().parseFromString(stripDtd(await readZipEntry(file, "xml")), "text/xml")
@@ -93,17 +93,22 @@ async function linkParts(zip: JSZip): Promise<{ kind?: OoxmlKind; main?: string;
   const rels = find(relsPath(real))
   link(MAIN[kind], real)
   if (rels) link(relsPath(MAIN[kind]), rels)
+  else if (kind === "xlsx") delete zip.files[relsPath(MAIN[kind])]
 
-  for (const { type, raw, path } of await readTargets(zip, MAIN[kind])) {
+  const base = kind === "xlsx" ? real : MAIN[kind]
+  const unavailable = new Set<string>()
+  for (const { type, raw, path } of await readTargets(zip, base, rels)) {
     const part = Object.hasOwn(PARTS[kind], type) ? PARTS[kind][type] : undefined
     const found = find(path)
     if (!found || (part && MEDIA_RE.test(found))) {
       if (part) missing.push({ label: part[1], path })
+      if (part && kind === "xlsx") unavailable.add(part[0])
       continue
     }
     if (part) link(part[0], found)
-    for (const name of [path, `${dirOf(MAIN[kind])}/${raw}`]) if (!zip.files[name]) link(name, found)
+    for (const name of [path, `${dirOf(base)}/${raw}`]) if (!zip.files[name]) link(name, found)
   }
+  for (const name of unavailable) delete zip.files[name]
   return { kind, main, missing }
 }
 

@@ -255,7 +255,7 @@ export async function loadExcelObjects(doc: Document, excel: ExcelObjects, rels:
       const path = normalizePartPath(target.startsWith("/") ? target : `word/${target}`)
       const sheets = await excelObjectBlocks(excel, path, warnings, "DOCX")
       if (!sheets.length) continue
-      parts.set(id, sheets.map(b => ({ ...b, pageNumber: undefined }))) // 개체 안 쪽 번호는 시트 순번이다
+      parts.set(id, sheets)
     }
     SHOWN_AS_TABLE.add(object)
   }
@@ -267,17 +267,20 @@ function brokenGraphicPart(warnings: ParseWarning[] | undefined, path: string, r
 
 /** 문단 안 a:graphicData 의 차트(c:chart r:id)·SmartArt(dgm:relIds r:dm)와 엑셀 개체(o:OLEObject r:id)를 문서 순서대로. mc:Fallback 사본은 건너뛴다.
  *  글상자(w:txbxContent) 안은 boxes 를 켰을 때만: 본문 글상자는 부른 쪽이 문단마다 따로 보고, 표 칸 안 글상자는 표와 함께 본다 */
-export function emitParagraphGraphics(p: Element, parts: Map<string, IRBlock[]>, out: IRBlock[], boxes = false, depth = 0): void {
+export function emitParagraphGraphics(
+  p: Element, parts: Map<string, IRBlock[]>, out: IRBlock[], hostPageOf?: (node: Element) => number, boxes = false, depth = 0,
+): void {
   if (depth > 40) return
   for (const el of effectiveChildElements(p)) {
     if (matchesLocal(el, "Fallback") || (!boxes && matchesLocal(el, "txbxContent"))) continue
     if (matchesLocal(el, "chart") || matchesLocal(el, "relIds") || (matchesLocal(el, "OLEObject") && SHOWN_AS_TABLE.has(el.parentNode as Element))) {
       const id = getAttr(el, matchesLocal(el, "relIds") ? "dm" : "id")
       const blocks = id ? parts.get(id) : undefined
+      const pageNumber = hostPageOf?.(el)
       // 펼침 인자로 넘기지 않는다: SmartArt 노드 20만 개면 블록 20만 개라 호출 스택이 넘쳐 문서 전체가 실패했다
-      if (blocks) for (const b of blocks) out.push({ ...b })
+      if (blocks) for (const b of blocks) out.push({ ...b, pageNumber })
       continue
     }
-    emitParagraphGraphics(el, parts, out, boxes, depth + 1)
+    emitParagraphGraphics(el, parts, out, hostPageOf, boxes, depth + 1)
   }
 }

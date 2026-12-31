@@ -18,11 +18,12 @@ import type {
   InternalParseResult,
   ParseOptions,
   ParseWarning,
+  SheetCell,
 } from "../types.js"
 import { KordocError } from "../utils.js"
-import { parsePageRange } from "../page-range.js"
 import { blocksToMarkdown, MAX_TABLE_CELLS, type TableCellBudget } from "../table/builder.js"
 import { parseLenientCfb } from "../hwp5/cfb-lenient.js"
+import { workbookStreamNames } from "./workbook-stream.js"
 import { summaryInfoMetadata } from "../hwp5/summary-info.js"
 import {
   readRecords,
@@ -38,17 +39,21 @@ import {
   OP_XF, OP_FONT, OP_PALETTE,
   DT_GLOBALS,
   DT_WORKSHEET,
+  DT_MACRO,
+  DT_CHART,
   type BiffRecord,
 } from "./record.js"
 import { decodeSSTRuns, type SstRun } from "./sst.js"
 import type { ScriptKind } from "../script-tags.js"
 import { extractSheetCells, BIFF8_COLS, type RawSheet, type CellValue } from "./cell.js"
 import { decodeUtf16Le } from "./encoding.js"
-import { dateKindOfFmt, dateSerialToIso, digitFormat, percentDecimals, percentText, type DateKind, type DigitFormat, type PercentDigits } from "../xlsx/parser.js"
-import { MAX_SHEET_TEXT, MAX_SHEETS, sheetCapWarning, sheetToBlocks, type SheetTextBudget } from "../xlsx/sheet-blocks.js"
+import { numberFormat, type NumberFormat } from "../xlsx/parser.js"
+import { MAX_SHEET_TEXT, clipSheetMerge, selectSheets, sheetHeading, sheetToBlocks, type SheetTextBudget } from "../xlsx/sheet-blocks.js"
 import { sheetNotes, sheetTextObjects } from "./notes.js"
+import { sheetChartTexts } from "./charts.js"
 import { sheetPictureBlocks, workbookPictures } from "./pictures.js"
 import { recordBudget } from "../ppt/record.js"
+import { SheetCells } from "../xlsx/sheet-cells.js"
 import { linkSheetCells } from "../xlsx/sheet-links.js"
 import { locateMemoBlocks } from "../memo-notes.js"
 import { invisibleLog, reportInvisible, type InvisibleLog } from "../invisible-text.js"
@@ -64,7 +69,7 @@ interface BoundSheet {
   name: string
   /** Workbook 스트림 절대 오프셋 — 본 시트 BOF 위치 */
   lbPlyPos: number
-  /** 0=Worksheet, 1=Chart, 2=Macro */
+  /** [MS-XLS] 2.4.28: 0=Worksheet/Dialog, 1=Macro, 2=Chart, 6=VBA */
   dt: number
   /** 숨긴 시트(hsState 1 = 숨김, 2 = 아주 숨김) */
   hidden: boolean
@@ -104,28 +109,22 @@ function decodeBoundSheet(data: Buffer): BoundSheet | null {
 // ─── Globals 처리 ────────────────────────────────
 
 interface GlobalsResult {
-  sheets: BoundSheet[]
+  sheets: (BoundSheet | null)[]
   sst: string[]
   /** isst → 첨자 run (첨자 run 이 든 문자열만) */
   sstRuns: Map<number, SstRun[]>
   codePage: number
   encrypted: boolean
-  /** XF 인덱스(ixfe) → 날짜 서식 종류 (날짜 아닌 xf는 미포함) */
-  dateXfs: Map<number, DateKind>
-  /** XF 인덱스(ixfe) → 0 채움 숫자 서식 (xlsx digitFormat) */
-  digitXfs: Map<number, DigitFormat>
-  /** XF 인덱스(ixfe) → 백분율 서식 소수 자리 (xlsxPercent 옵션일 때만 채움) */
-  percentXfs: Map<number, PercentDigits>
+  formats: Map<number, NumberFormat>
+  cellFormats: SheetCell["numberFormat"][]
   /** 글을 안 보이게 하는 서식 (invisible.ts) */
   hiding: XlsHiding
-  /** DATE1904 레코드 — 1904 날짜 체계 */
-  date1904: boolean
   /** Globals 서브스트림이 끝난 records 인덱스 */
   endIndex: number
 }
 
 /** Format 레코드(0x041E) 디코딩 — ifmt(2) + XLUnicodeString(cch(2) flags(1) rgb) */
-function decodeFormatRecord(data: Buffer): { ifmt: number; code: string } | null {
+function decodeFormatRecord(data: Buffer): { ifmt: number; code: string; complete: boolean } | null {
   if (data.length < 5) return null
   const ifmt = data.readUInt16LE(0)
   const cch = data.readUInt16LE(2)
@@ -144,28 +143,20 @@ function decodeFormatRecord(data: Buffer): { ifmt: number; code: string } | null
     for (let i = 0; i < slice.length; i++) padded[i * 2] = slice[i]
     code = decodeUtf16Le(padded)
   }
-  return { ifmt, code }
+  return { ifmt, code, complete: flags <= 1 && data.length === start + cch * (highByte ? 2 : 1) }
 }
 
-function processGlobals(records: BiffRecord[], percent = false): GlobalsResult {
-  const sheets: BoundSheet[] = []
+function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsResult {
+  const sheets: GlobalsResult["sheets"] = []
   let codePage = 1200
   let encrypted = false
   let date1904 = false
   const customFormats = new Map<number, string>()
+  const cellFormats: SheetCell["numberFormat"][] = []
+  const codes = options?.sheetCells ? new Map<number, string>() : undefined
   const xfs: Buffer[] = [] // XF 레코드 순서 = ixfe 인덱스
   const fonts: Buffer[] = [] // Font 레코드 순서 = 글꼴 번호 (fontAt)
   let palette: Buffer | undefined
-
-  // 첫 BOF는 records[0]이어야 함
-  const firstBof = records[0]
-  if (!firstBof || firstBof.opcode !== OP_BOF) {
-    throw new KordocError("XLS: 첫 레코드가 BOF가 아님")
-  }
-  const bof = decodeBof(firstBof.data)
-  if (!bof || bof.dt !== DT_GLOBALS) {
-    throw new KordocError("XLS: Globals 서브스트림 BOF 누락")
-  }
 
   let i = 1
   while (i < records.length) {
@@ -175,8 +166,7 @@ function processGlobals(records: BiffRecord[], percent = false): GlobalsResult {
       break
     }
     if (r.opcode === OP_BOUNDSHEET8) {
-      const bs = decodeBoundSheet(r.data)
-      if (bs) sheets.push(bs)
+      sheets.push(decodeBoundSheet(r.data))
     } else if (r.opcode === OP_CODEPAGE && r.data.length >= 2) {
       codePage = r.data.readUInt16LE(0)
     } else if (r.opcode === OP_FILEPASS) {
@@ -185,30 +175,33 @@ function processGlobals(records: BiffRecord[], percent = false): GlobalsResult {
       date1904 = r.data.readUInt16LE(0) === 1
     } else if (r.opcode === OP_FORMAT) {
       const f = decodeFormatRecord(r.data)
-      if (f) customFormats.set(f.ifmt, f.code)
+      if (f) {
+        customFormats.set(f.ifmt, f.code)
+        if (f.complete) codes?.set(f.ifmt, f.code)
+        else codes?.delete(f.ifmt)
+      }
     } else if (r.opcode === OP_FONT) {
       fonts.push(r.data)
     } else if (r.opcode === OP_PALETTE) {
       palette = r.data
-    } else if (r.opcode === OP_XF && r.data.length >= 4) {
-      xfs.push(r.data)
+    } else if (r.opcode === OP_XF) {
+      if (codes && cellFormats.length < 0x10000) cellFormats.push(r.data.length >= 4 ? { id: r.data.readUInt16LE(2) } : undefined)
+      if (xfs.length < 0x10000) xfs.push(r.data)
     }
     i++
   }
 
-  // XF 인덱스별 날짜·0 채움 서식 판정 (내장 + 커스텀 Format)
-  const dateXfs = new Map<number, DateKind>()
-  const digitXfs = new Map<number, DigitFormat>()
-  const percentXfs = new Map<number, PercentDigits>()
+  if (codes?.size) for (const format of cellFormats) {
+    if (format?.id === undefined) continue
+    const code = codes.get(format.id)
+    if (code !== undefined) format.code = code
+  }
+  const formats = new Map<number, NumberFormat>()
   for (let k = 0; k < xfs.length; k++) {
+    if (xfs[k].length < 4) continue
     const ifmt = xfs[k].readUInt16LE(2) // XF: ifnt(2) ifmt(2) …
-    const kind = dateKindOfFmt(ifmt, customFormats)
-    if (kind) dateXfs.set(k, kind)
-    const digits = digitFormat(customFormats.get(ifmt) ?? "")
-    if (digits) digitXfs.set(k, digits)
-    // 백분율 서식: 내장 9 "0%"·10 "0.00%"([MS-XLS] 2.4.126 Format 의 내장 서식 번호는 XLSX numFmtId 와 같다)·% 든 사용자 서식
-    const pct = percent && !kind ? percentDecimals(ifmt, customFormats) : null
-    if (pct) percentXfs.set(k, pct)
+    const format = numberFormat(ifmt, customFormats, date1904, options)
+    if (format) formats.set(k, format)
   }
 
   // SST는 Globals 내부 어딘가 — 전체 records 검색하되 첫 EOF 이전만
@@ -222,31 +215,21 @@ function processGlobals(records: BiffRecord[], percent = false): GlobalsResult {
   const hiding = xlsHiding(fonts, xfs, palette, customFormats)
   const { strings: sst, runs: sstRuns } = decodeSSTRuns(globalsRecords, scriptOf, hiding)
 
-  return { sheets, sst, sstRuns, codePage, encrypted, dateXfs, digitXfs, percentXfs, hiding, date1904, endIndex: i }
+  return { sheets, sst, sstRuns, codePage, encrypted, formats, cellFormats, hiding, endIndex: i }
 }
 
 // ─── 시트 BOF 인덱스 찾기 ─────────────────────────
 
 export function findSheetBofIndex(records: BiffRecord[], lbPlyPos: number): number {
-  // 정확한 매칭 우선
-  const exact = records.findIndex(
-    r => r.opcode === OP_BOF && r.offset === lbPlyPos,
-  )
-  if (exact >= 0) return exact
-
-  // 못 찾으면 최근접(오프셋 ≥ lbPlyPos) BOF — 일괄 두 번째 BOF 폴백은
-  // 미매칭 시트가 전부 시트1 복제로 나오던 결함 (첫 BOF는 Globals라 제외)
-  let best = -1
-  let bestOffset = Infinity
-  for (let idx = 1; idx < records.length; idx++) {
-    const r = records[idx]
-    if (r.opcode !== OP_BOF) continue
-    if (r.offset >= lbPlyPos && r.offset < bestOffset) {
-      best = idx
-      bestOffset = r.offset
-    }
+  let lo = 0, hi = records.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (records[mid].offset < lbPlyPos) lo = mid + 1
+    else hi = mid
   }
-  return best
+  const start = records[lo]
+  if (start?.opcode !== OP_BOF) return -1
+  return start.offset === lbPlyPos || records[lo - 1]?.opcode === OP_EOF ? lo : -1
 }
 
 // ─── RawSheet → IRBlock[] ────────────────────────
@@ -263,13 +246,12 @@ function cellValueToText(v: CellValue): string {
   return v
 }
 
-/** RawSheet → 행별 칸 글(희소) + 병합 → 공용 시트 표 (xlsx/sheet-blocks). 열은 BIFF8 열 끝 안만(칸은 extractSheetCells 가 이미 거른다) */
 function rawSheetToBlocks(
   sheetName: string,
   sheet: RawSheet,
   sheetIndex: number,
   warnings: ParseWarning[],
-  keepAnchoredEmptyCols: boolean | undefined,
+  options: ParseOptions | undefined,
   textBudget: SheetTextBudget,
   hides: SheetHides,
   invisible: InvisibleLog,
@@ -283,20 +265,22 @@ function rawSheetToBlocks(
     row[c.col] = cellValueToText(c.value)
     if (c.col > maxCol) maxCol = c.col
   }
-  const merges = sheet.merges
-    .filter(m => m.c1 < BIFF8_COLS)
-    .map(m => ({ r1: m.r1, c1: m.c1, r2: m.r2, c2: Math.min(m.c2, BIFF8_COLS - 1) }))
+  const merges = sheet.merges.map(m => clipSheetMerge(m, BIFF8_COLS))
   const unseen = invisibleCells(rows, merges, hides)
   // 칸 하이퍼링크 → "[글](주소)" (XLSX 칸 링크와 같은 도우미)
-  if (sheet.links) linkSheetCells(rows, sheet.links)
+  if (sheet.links && options?.xlsxLinks !== false) linkSheetCells(rows, sheet.links)
   // 종전과 같이 병합 끝 열까지 표 폭에 넣는다 (셀 없는 병합 머리 행도 열이 산다)
   for (const m of merges) if (m.c2 > maxCol) maxCol = m.c2
-  const blocks = sheetToBlocks(sheetName, rows, maxCol, merges, sheetIndex, warnings, keepAnchoredEmptyCols, textBudget)
-  noteSheetInvisible(invisible, unseen, sheetIndex + 1, blocks.find(b => b.type === "table"))
+  const blocks = sheetToBlocks(sheetName, rows, maxCol, merges, sheetIndex, warnings, options?.keepTrailingEmptyCols, textBudget)
+  const tableBlock = blocks.find(b => b.type === "table")
+  if (hides.sheet && tableBlock?.table) tableBlock.table.sourceSheetHidden = true
+  noteSheetInvisible(invisible, unseen, sheetIndex + 1, tableBlock)
   return blocks
 }
 
 // ─── 메인 ─────────────────────────────────────────
+
+export class UnsupportedXlsVersionError extends KordocError {}
 
 export async function parseXlsDocument(buffer: ArrayBuffer, options?: ParseOptions): Promise<InternalParseResult> {
   // 시트 그림은 xlsxImages 를 켰을 때만(본문 칸 밖 자료, 끄면 출력 불변)
@@ -318,7 +302,6 @@ export function parseXlsDocumentSync(
 ): InternalParseResult {
   const buf = buffer instanceof Uint8Array ? Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength) : Buffer.from(buffer)
 
-  // 1. OLE2 컨테이너 → Workbook 스트림
   let cfb
   try {
     cfb = parseLenientCfb(buf)
@@ -328,29 +311,30 @@ export function parseXlsDocumentSync(
     )
   }
 
-  const wb = cfb.findStream("/Workbook") ?? cfb.findStream("/Book")
+  let wb: Buffer | null = null
+  for (const name of workbookStreamNames(cfb)) {
+    wb = cfb.findStream(name)
+    if (wb) break
+  }
   if (!wb) {
     throw new KordocError("XLS: Workbook 스트림이 없음 (BIFF5 또는 비표준 파일)")
   }
 
-  // 2. BIFF 레코드 시퀀스
+  if (wb.length < 4) throw new KordocError("XLS: 시그니처 레코드가 없음 (Workbook 스트림 손상)")
+  if (wb.readUInt16LE(0) !== OP_BOF) throw new KordocError("XLS: 첫 레코드가 BOF가 아님")
+  const firstBof = decodeBof(wb.subarray(4, 4 + wb.readUInt16LE(2)))
+  if (!firstBof || firstBof.dt !== DT_GLOBALS) throw new KordocError("XLS: Globals 서브스트림 BOF 누락")
+  if (firstBof.vers !== 0x0600) {
+    throw new UnsupportedXlsVersionError(`XLS: 지원하지 않는 통합 문서 버전 0x${firstBof.vers.toString(16)}입니다. XLSX로 저장한 뒤 다시 시도하세요.`)
+  }
+
   const readInfo: { truncated?: boolean } = {}
   const records = readRecords(wb, readInfo)
-  if (records.length === 0) {
-    throw new KordocError("XLS: 시그니처 레코드가 없음 (Workbook 스트림 손상)")
-  }
-
-  // 3. BIFF 버전 체크
-  const firstBof = decodeBof(records[0].data)
-  if (firstBof && firstBof.vers !== 0x0600) {
-    throw new KordocError(
-      `XLS: BIFF8(0x0600)만 지원 — 본 파일은 0x${firstBof.vers.toString(16)}`,
-    )
-  }
-
-  // 4. Globals 처리
-  const globals = processGlobals(records, options?.xlsxPercent === true)
   const warnings: ParseWarning[] = []
+  const charts = options?.charts === true && options.layoutTables !== "keep"
+
+  const collector = options?.sheetCells ? new SheetCells(warnings) : undefined
+  const globals = processGlobals(records, options)
 
   // 다른 포맷(HWP5/HWP3/HWPX)과 동일하게 throw → success:false + ENCRYPTED.
   // 종전엔 success:true + 빈 markdown 을 돌려줘 호출자가 실패를 감지 못했다.
@@ -358,20 +342,12 @@ export function parseXlsDocumentSync(
     throw new KordocError("XLS 파일이 암호화되어 있어 파싱할 수 없습니다")
   }
 
-  // 날짜·0 채움 서식 셀 변환 훅: 숫자 시리얼 → ISO 문자열, 1023456789(서식 000-0000-0000) → 010-2345-6789.
-  // 0 채움을 XLSX 에만 걸어 둬, .xls 명단의 주민·전화번호가 앞 0 과 줄표 없이 나와 가리기가 놓쳤다.
-  // xlsxPercent 면 백분율 서식 칸도 화면처럼 0.25 → "25%" (XLSX 와 같은 순서: 날짜 → 백분율 → 0 채움)
-  const convertNum = globals.dateXfs.size > 0 || globals.digitXfs.size > 0 || globals.percentXfs.size > 0
-    ? (n: number, ixfe: number): CellValue => {
-        const kind = globals.dateXfs.get(ixfe)
-        if (kind) {
-          const iso = dateSerialToIso(n, globals.date1904, kind)
-          if (iso) return iso
-        }
-        const pct = globals.percentXfs.get(ixfe)
-        if (pct) return percentText(String(n), pct) ?? n
-        return globals.digitXfs.get(ixfe)?.(String(n)) ?? n
-      }
+  if (!globals.sheets.length) {
+    throw new KordocError("XLS: 시트 목록을 복구할 수 없습니다")
+  }
+
+  const convertNum = globals.formats.size
+    ? (n: number, ixfe: number): CellValue => globals.formats.get(ixfe)?.(String(n)) ?? n
     : undefined
 
   // 레코드 상한에서 읽기를 멈췄으면 그 뒤가 빠졌다고 알린다. 멈춘 자리가 든 시트(시작이 마지막으로 읽은 레코드 앞인 시트 가운데
@@ -379,42 +355,52 @@ export function parseXlsDocumentSync(
   if (readInfo.truncated) {
     const last = records[records.length - 1].offset
     let cut = -1
-    globals.sheets.forEach((s, k) => { if (s.lbPlyPos <= last && (cut < 0 || s.lbPlyPos >= globals.sheets[cut].lbPlyPos)) cut = k })
-    const later = globals.sheets.some(s => s.lbPlyPos > last)
-    const where = cut < 0 ? "뒤 내용이" : `시트 "${globals.sheets[cut].name}" 의 뒤쪽 내용${later ? "과 그 뒤 시트가" : "이"}`
+    globals.sheets.forEach((s, k) => { if (s && s.lbPlyPos <= last && s.lbPlyPos >= (globals.sheets[cut]?.lbPlyPos ?? -1)) cut = k })
+    const later = globals.sheets.some(s => s && s.lbPlyPos > last)
+    const where = cut < 0 ? "뒤 내용이" : `시트 "${globals.sheets[cut]?.name}" 의 뒤쪽 내용${later ? "과 그 뒤 시트가" : "이"}`
     warnings.push({ ...(cut >= 0 ? { page: cut + 1 } : {}), message: `XLS 레코드 ${MAX_RECORDS.toLocaleString("en-US")}개 상한에서 읽기를 멈춰 ${where} 빠졌습니다`, code: "PARTIAL_PARSE" })
   }
 
-  // 5. 페이지/시트 필터
-  const totalSheets = Math.min(globals.sheets.length, MAX_SHEETS)
-  const capWarning = sheetCapWarning(globals.sheets.length)
-  if (capWarning) warnings.push(capWarning)
-  let pageFilter: Set<number> | null = null
-  if (options?.pages) {
-    pageFilter = parsePageRange(options.pages, totalSheets)
-  }
+  const { pages, pageCount } = selectSheets(globals.sheets.length, options?.pages, warnings)
 
-  // 6. 각 시트 처리
   const allBlocks: IRBlock[] = []
   const invisible = invisibleLog()
   const memos: MemoNote[] = []
   // 바깥 문서가 준 글자 예산(OLE 엑셀 개체)이 있으면 그것을 같이 쓴다
   const textBudget: SheetTextBudget = sheetText ?? { left: MAX_SHEET_TEXT }
   textBudget.cells ??= tableCells
-  const readBofs = new Map<number, string>() // 읽은 시트 BOF 레코드 순번 → 처음 읽은 시트 이름
+  const bofOwners = new Map<number, string>()
+  let hasSelectedBof = false
   // 그림: OfficeArt 레코드 걷기는 통합 문서 하나에 예산 하나. QR(qrCodes)은 images: false 여도 그림을 읽는다(바이트는 parse() 가 뗀다)
   const drawingBudget = recordBudget()
-  const store = pictures ? workbookPictures(records, globals.endIndex, options?.images !== false || options?.qrCodes === true, drawingBudget) : undefined
-  for (let i = 0; i < totalSheets; i++) {
-    if (pageFilter && !pageFilter.has(i + 1)) continue
+  const store = pictures && pages.size ? workbookPictures(records, globals.endIndex, options?.images !== false || options?.qrCodes === true, drawingBudget) : undefined
+  const lastPage = Math.max(0, ...pages)
+  let declaredOffsets: Set<number> | undefined
+  for (let i = 0; i < lastPage; i++) {
     const meta = globals.sheets[i]
-    // BoundSheet8.dt: 0=Worksheet, 1=Macro, 2=Chart — 워크시트만 처리
-    if (meta.dt !== 0) continue
-
-    options?.onProgress?.(i + 1, totalSheets)
-
+    const selected = pages.has(i + 1)
+    if (selected) options?.onProgress?.(i + 1, pageCount)
+    if (!meta) {
+      if (selected) warnings.push({ page: i + 1, message: "XLS 시트 목록 항목이 잘려 시트를 읽지 못했습니다", code: "PARTIAL_PARSE" })
+      continue
+    }
     const bofIdx = findSheetBofIndex(records, meta.lbPlyPos)
-    if (bofIdx < 0) {
+    const bof = records[bofIdx]
+    if (bof && bof.offset !== meta.lbPlyPos && !declaredOffsets) {
+      declaredOffsets = new Set()
+      for (const s of globals.sheets) if (s) declaredOffsets.add(s.lbPlyPos)
+    }
+    const wrongOffset = bof && bof.offset !== meta.lbPlyPos && declaredOffsets?.has(bof.offset)
+    const sheetBof = bof && !wrongOffset ? decodeBof(bof.data) : null
+    const biff8 = sheetBof?.vers === firstBof.vers
+    const worksheet = biff8 && meta.dt === 0 && sheetBof.dt === DT_WORKSHEET
+    const macro = biff8 && meta.dt === 1 && sheetBof.dt === DT_MACRO
+    const chartSheet = biff8 && charts && meta.dt === 2 && sheetBof.dt === DT_CHART
+    const first = bofOwners.get(bofIdx)
+    if ((worksheet || macro || chartSheet) && first === undefined) bofOwners.set(bofIdx, meta.name)
+
+    if (!selected) continue
+    if (!sheetBof || sheetBof.dt === DT_GLOBALS) {
       warnings.push({
         page: i + 1,
         message: `시트 "${meta.name}" BOF를 찾을 수 없음 (lbPlyPos=${meta.lbPlyPos})`,
@@ -423,46 +409,74 @@ export function parseXlsDocumentSync(
       continue
     }
 
-    // 시트 BOF 검증
-    const sheetBof = decodeBof(records[bofIdx].data)
-    if (sheetBof && sheetBof.dt !== DT_WORKSHEET) {
-      // 차트/매크로 등은 스킵
+    // 차트 계열도 칸과 같은 레코드를 쓴다.
+    if (!worksheet && !macro && !chartSheet) {
+      const reason = !biff8 ? "통합 문서와 시트의 버전이 달라"
+        : meta.dt === 2 || sheetBof.dt === DT_CHART ? "차트 내용을 읽지 못해" : "지원하지 않는 시트 종류라"
+      allBlocks.push(sheetHeading(meta.name, i))
+      warnings.push({ page: i + 1, message: `시트 "${meta.name}": ${reason} 이름만 냈습니다`, code: "PARTIAL_PARSE" })
       continue
     }
-    // BoundSheet 여럿이 같은 시트 BOF 를 가리키면 같은 표를 시트 수만큼 다시 만들었다: 한 번만 읽고 알린다
-    const first = readBofs.get(bofIdx)
     if (first !== undefined) {
       warnings.push({ page: i + 1, message: `시트 "${meta.name}" 는 앞 시트 "${first}" 와 같은 시트 자리(lbPlyPos=${meta.lbPlyPos})를 가리켜 다시 읽지 않았습니다`, code: "PARTIAL_PARSE" })
       continue
     }
-    readBofs.set(bofIdx, meta.name)
+    hasSelectedBof = true
 
     try {
+      const addDrawingTexts = () => {
+        const cut = textBudget.shapeCut ?? 0
+        const texts = !chartSheet ? sheetTextObjects(records, bofIdx, textBudget) : []
+        if (charts) for (const text of sheetChartTexts(records, bofIdx, textBudget)) texts.push(text)
+        for (const text of texts) {
+          const block: IRBlock = { type: "paragraph", text, pageNumber: i + 1 }
+          allBlocks.push(block)
+          if (meta.hidden) noteSheetInvisible(invisible, hiddenTexts([text]), i + 1, block)
+        }
+        if ((textBudget.shapeCut ?? 0) > cut) warnings.push({
+          page: i + 1, code: "PARTIAL_PARSE",
+          message: `시트 "${meta.name}": 글자 예산이나 차트 항목 상한을 넘어 도형 글 일부를 읽지 않았습니다`,
+        })
+        return texts.length > 0
+      }
+      if (chartSheet) {
+        allBlocks.push(sheetHeading(meta.name, i))
+        if (!addDrawingTexts()) warnings.push({ page: i + 1, message: `시트 "${meta.name}": 차트 내용을 읽지 못해 이름만 냈습니다`, code: "PARTIAL_PARSE" })
+        continue
+      }
       const hides = sheetHides(meta.hidden)
-      const { sheet } = extractSheetCells(records, bofIdx, globals.sst, convertNum, globals.sstRuns, { styles: globals.hiding.styles, hides })
+      const capture = collector && { collector, pageNumber: i + 1, formats: globals.cellFormats }
+      const { sheet } = extractSheetCells(records, bofIdx, globals.sst, convertNum, globals.sstRuns, { styles: globals.hiding.styles, hides }, capture)
+      if (sheet.firstErrorRowByKind) {
+        const reasons = {
+          number: "숫자 값이 잘못된 칸을 건너뛰었습니다",
+          sst: "공유 문자열(SST) 참조가 잘못되어 일부 칸의 글을 읽지 못했습니다",
+          formulaString: "저장된 수식 결과 문자열이 없거나 잘린 칸을 건너뛰었습니다",
+          record: "값이 잘렸거나 칸 정보가 맞지 않아 확인할 수 있는 값만 읽었습니다",
+        }
+        for (const [kind, row] of sheet.firstErrorRowByKind) {
+          warnings.push({ page: i + 1, ...(row !== undefined ? { row } : {}), sheetIssue: "cell", message: `시트 "${meta.name}": ${reasons[kind]}`, code: "PARTIAL_PARSE" })
+        }
+      }
       if (sheet.capped) {
         warnings.push({ page: i + 1, message: `시트 "${meta.name}": 칸이 표 칸 상한(${MAX_TABLE_CELLS.toLocaleString("en-US")}개)을 넘어 뒤 칸은 읽지 않았습니다`, code: "TRUNCATED_TABLE" })
       }
       if (sheet.mergesCapped) {
         warnings.push({ page: i + 1, message: `시트 "${meta.name}": 병합이 표 칸 상한(${MAX_TABLE_CELLS.toLocaleString("en-US")}개)을 넘어 뒤 병합은 읽지 않았습니다`, code: "TRUNCATED_TABLE" })
       }
-      const blocks = rawSheetToBlocks(meta.name, sheet, i, warnings, options?.keepTrailingEmptyCols, textBudget, hides, invisible)
+      const blocks = rawSheetToBlocks(meta.name, sheet, i, warnings, options, textBudget, hides, invisible)
       for (const b of blocks) allBlocks.push(b) // 표 칸 예산에 걸린 시트는 칸 글 문단 수십만 개라 펼침 인자로 넘기지 않는다
-      // 글상자·도형·체크 상자 글 — 시트 표 뒤 문단으로(칸 밖에 띄운 글도 문서 내용이다)
-      for (const text of sheetTextObjects(records, bofIdx)) {
-        allBlocks.push({ type: "paragraph", text, pageNumber: i + 1 })
-        if (meta.hidden) noteSheetInvisible(invisible, hiddenTexts([text]), i + 1, allBlocks[allBlocks.length - 1])
-      }
+      if (macro) continue
+      addDrawingTexts()
+      for (const m of sheetNotes(records, bofIdx, sheet.cells)) memos.push(m)
+      const images = store
+        ? sheetPictureBlocks(records, bofIdx, store, i + 1, warnings, drawingBudget, options?.imageAlt === true) : []
       // 그림 — 글상자 글 뒤에 그리는 차례대로
-      if (store) {
-        for (const b of sheetPictureBlocks(records, bofIdx, store, i + 1, warnings, drawingBudget, options?.imageAlt === true)) {
-          // 그림 설명도 시트 글자 예산에 든다(글상자 글과 같다): 넘으면 설명만 뺀다
-          if (b.alt && b.alt.length > textBudget.left) { delete b.alt; textBudget.left = 0 } else if (b.alt) textBudget.left -= b.alt.length
-          allBlocks.push(b)
-        }
+      for (const b of images) {
+        // 그림 설명도 시트 글자 예산에 든다(글상자 글과 같다): 넘으면 설명만 뺀다
+        if (b.alt && b.alt.length > textBudget.left) { delete b.alt; textBudget.left = 0 } else if (b.alt) textBudget.left -= b.alt.length
+        allBlocks.push(b)
       }
-      // 칸 메모 — 본문 표에는 섞지 않고 결과 memos 로(XLSX 칸 메모와 같다)
-      for (const m of sheetNotes(records, bofIdx, sheet.cells)) memos.push(m) // 칸 메모 수십만 개도 펼침 인자 스택 넘침 없이
     } catch (e) {
       warnings.push({
         page: i + 1,
@@ -472,13 +486,15 @@ export function parseXlsDocumentSync(
     }
   }
 
-  // 7. 메타데이터
-  const metadata: DocumentMetadata = {
-    pageCount: totalSheets,
+  if (pages.size && !hasSelectedBof && !allBlocks.length) {
+    throw new KordocError("XLS: 시트 시작 레코드(BOF)를 하나도 복구할 수 없습니다")
   }
+
+  const metadata: DocumentMetadata = { pageCount }
   // 문서 정보(제목·지은이·날짜): OLE2 SummaryInformation, HWP5·PPT 와 같은 속성 집합. 스트림이 깨졌으면 정보 없이 낸다
   try {
-    const summary = cfb.findStream("/\x05SummaryInformation", MAX_SUMMARY_BYTES)
+    const name = cfb.rootStreamName(/^\x05SummaryInformation$/i)
+    const summary = name && cfb.findStream(name, MAX_SUMMARY_BYTES)
     if (summary) summaryInfoMetadata(summary, metadata)
   } catch { /* 시트 글은 이미 읽었다 */ }
   const located = memos.length ? locateMemoBlocks(allBlocks, memos, warnings) : []
@@ -490,6 +506,7 @@ export function parseXlsDocumentSync(
     blocks: allBlocks,
     metadata,
     warnings: warnings.length > 0 ? warnings : undefined,
+    ...(collector ? { sheetCells: collector.cells } : {}),
     ...(store?.images.length ? { images: store.images } : {}),
     ...(located.length ? { memos: located } : {}),
   }

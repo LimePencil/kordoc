@@ -2,13 +2,13 @@
 
 > **출처**: [MS-XLS] Excel Binary File Format Specification, SheetJS BIFF 디코더, OpenOffice XLS Documentation
 > **대상 버전**: BIFF8 (Excel 97/2000/XP/2003) — `.xls`
-> **목적**: kordoc `src/xls/` 구현용 핵심 레코드/포맷 요약. 차트·매크로·그림은 범위 외.
+> **목적**: kordoc `src/xls/` 구현용 핵심 레코드/포맷 요약. 매크로 시트는 저장된 칸 값과 수식 결과만 읽고 매크로를 실행하지 않는다. 차트 시트는 이름만 내고 경고한다.
 
 ---
 
 ## 1. 컨테이너 구조 (OLE2)
 
-`.xls`는 **OLE2 (Compound File Binary) 컨테이너**. 내부 스트림 중 `"Workbook"` (또는 구버전의 `"Book"`)이 BIFF 레코드의 시퀀스를 담는다.
+`.xls`는 **OLE2 (Compound File Binary) 컨테이너**. 루트의 `Workbook` 또는 `Book` 스트림에서 BIFF 레코드를 읽는다. 대소문자를 구분하지 않으며 두 스트림이 모두 있으면 `Workbook`을 먼저 읽는다.
 
 ```
 .xls (OLE2 / CFB)
@@ -56,7 +56,7 @@ while offset < stream.length:
 
 | Opcode | 이름 | 길이 | 용도 |
 |--------|------|------|------|
-| `0x0809` | `BOF` | 16 | 서브스트림 시작 (Globals/Worksheet/Chart) |
+| `0x0809` | `BOF` | 16 | 서브스트림 시작 (Globals/Worksheet/Macro/Chart) |
 | `0x000A` | `EOF` | 0 | 서브스트림 종료 |
 
 **BOF 구조** (16바이트):
@@ -68,7 +68,7 @@ while offset < stream.length:
 
 | Opcode | 이름 | 핵심 필드 |
 |--------|------|-----------|
-| `0x0085` | `BoundSheet8` | `lbPlyPos` (u32) — 시트 BOF의 스트림 절대 오프셋, `hsState` (u8) — 가시성, `dt` (u8) — 타입(0=Worksheet, 1=Chart, 2=Macro), `stName` (Unicode XLString) |
+| `0x0085` | [`BoundSheet8`](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/b9ec509a-235d-424e-871d-f8e721106501) | `lbPlyPos` (u32) — 시트 BOF의 스트림 절대 오프셋, `hsState` (u8) — 가시성, `dt` (u8) — 타입(0=Worksheet/Dialog, 1=Macro, 2=Chart, 6=VBA), `stName` (Unicode XLString) |
 | `0x00FC` | `SST` | Shared String Table — `cstTotal` (u32), `cstUnique` (u32), 직후 unique 개수만큼 `XLUnicodeRichExtendedString` |
 | `0x00FF` | `ExtSST` | SST 인덱스 (성능, 무시 가능) |
 | `0x0042` | `CodePage` | `cv` (u16) — 보통 1200 (UTF-16) 또는 949 (CP949) |
@@ -78,7 +78,7 @@ while offset < stream.length:
 **BoundSheet8 파싱 흐름**:
 1. Globals 서브스트림 읽으며 BoundSheet8 수집 → `{name, offset, type}[]`
 2. SST 디코딩 → `string[]`
-3. 각 시트 오프셋 점프 → Worksheet 서브스트림 파싱
+3. 각 시트 오프셋에서 BOF 종류를 확인하고 워크시트·매크로 시트에서 칸을 읽는다.
 
 ### 3.3 SST (Shared String Table) — 핵심
 
@@ -127,7 +127,7 @@ SST data:
 | `0x0207` | `String` | Formula 결과가 문자열일 때 직후 따라옴 |
 | `0x00BE` | `MulBlank` | 빈 셀 다중 (스킵 가능) |
 | `0x00FE` | `Blank` | 빈 셀 (스킵 가능) |
-| `0x00BF` | `BoolErr` | 불리언/에러 셀 |
+| `0x0205` | `BoolErr` | 불리언/에러 셀 |
 | `0x000C` | `Calccount` | 무시 |
 | `0x0080` | `GUTS` | 무시 |
 | `0x0208` | `Row` | 행 메타 (높이 등, 무시 가능) |
@@ -183,10 +183,10 @@ type RawSheet = {
 
 ### 4.2 2차 패스: IRTable 변환
 
-- 시트당: `IRBlock` heading (시트명) + `IRTable`
-- `IRTable.rows[r].cells[c]` 채움 — 빈 셀은 `{ text: "" }`
-- 병합: `IRCell.colSpan` / `rowSpan`, 가려진 셀은 `merged: true` 표시 (XLSX 파서 동일 패턴)
-- 행/열 범위: `max(row) + 1` × `max(col) + 1`. 빈 끝행/끝열 트리밍.
+- 시트마다 이름을 `IRBlock` heading으로 내고 칸 값이 있으면 `IRTable`을 붙인다.
+- 기본 설정에서는 빈 행과 열을 뺀다. `IRTable.cells[r][c]`의 원본 시트 좌표는 `(sourceRows[r], sourceCols[c])`다.
+- `IRCell.colSpan`과 `rowSpan`은 표에 남은 열과 행을 센다. 원본 시트의 병합 범위는 `IRTable.sourceMerges`에 보존한다. 표가 없으면 시트 제목의 `IRBlock.sourceMerges`에 보존한다.
+- 원본 범위는 0부터 시작하며 두 끝을 포함한다. 잘린 범위와 거꾸로 된 범위는 제외한다. 한 통합 문서에서 원본 범위 수가 `MAX_TABLE_CELLS`를 넘으면 뒤 범위를 생략하고 `TRUNCATED_TABLE`로 알린다.
 
 ### 4.3 셀 값 포매팅
 

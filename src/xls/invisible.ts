@@ -35,6 +35,7 @@ export function xlsHiding(fonts: Buffer[], xfs: Buffer[], palette: Buffer | unde
   })
   // XF: ifnt(2) ifmt(2) … 채움 무늬 fls 는 14바이트째 u32 의 위 6비트(1 = 단색), 무늬 색 icvFore 는 18바이트째 아래 7비트
   xfs.forEach((d, i) => {
+    if (d.length < 4) return
     const fill = d.length >= 20 ? d.readUInt32LE(14) >>> 26 : 0
     const painted = fill > 0 && !(fill === 1 && isWhite(d.readUInt16LE(18) & 0x7f, palette))
     const own = fontAt(reasons, d.readUInt16LE(0)), font = own === "color" && painted ? undefined : own, mode = hidingFormat(formats.get(d.readUInt16LE(2)))

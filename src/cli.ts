@@ -59,9 +59,9 @@ const program = new Command()
 
 program
   .name("kordoc")
-  .description("모두 파싱해버리겠다 — HWP, HWPX, PDF, XLSX, DOCX, ODT, 이미지(PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX) → Markdown")
+  .description("모두 파싱해버리겠다 — HWP, HWPX, PDF, XLS·XLSX(.nxl·.cell 포함, 0x1001 제외), DOCX, ODT, 이미지(PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX) → Markdown")
   .version(VERSION)
-  .argument("<files...>", "변환할 파일 경로 (HWP, HWPX, PDF, XLSX, DOCX, ODT, PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX — 이미지는 OCR 자동 적용)")
+  .argument("<files...>", "변환할 파일 경로 (HWP, HWPX, PDF, XLS·XLSX(.nxl·.cell 포함, 0x1001 제외), DOCX, ODT, PNG/JPG/WebP/TIFF/GIF/BMP/AVIF/HEIC/PCX — 이미지는 OCR 자동 적용)")
   .option("-o, --output <path>", "출력 파일 경로 (단일 파일 시)")
   .option("--jobs <count>", "병렬 변환 프로세스 수 (기본 1, 다중 파일은 -d 필요)", "1")
   .option("-d, --out-dir <dir>", "출력 디렉토리 (다중 파일 시)")
@@ -99,6 +99,8 @@ program
   .option("--qr-codes", "그림 속 QR 코드 값을 그림 블록 qr 과 그림 자리 다음 줄에 (optional dependency zxing-wasm 필요)")
   .option("--image-alt", "그림 설명(대체 텍스트)을 그림 블록 alt 와 그림 자리 다음 줄 \"*그림: 설명*\" 으로 (자동 생성·경로·파일 이름·숫자만인 설명은 뺌, PPTX·DOCX·PPT·ODT·HWPX·HWP, XLSX·XLS 는 --xlsx-images 와 함께)")
   .option("--xlsx-percent", "엑셀 백분율 서식 칸을 화면처럼 \"25%\" 로 (기본은 칸의 원래 값 0.25)")
+  .option("--xlsx-format", "시트의 날짜·금액·백분율 등 지원하는 숫자 서식을 표시값에 적용")
+  .option("--sheet-cells", "--format json 결과의 sheetCells 에 칸별 원래 값과 수식을 담음 (숨긴 값이 포함될 수 있음)")
   .option("--xlsx-images", "엑셀(XLSX·XLS) 시트 그림을 시트 표 뒤 그림 블록과 그림 파일로 (기본은 내지 않음)")
   .option("--pptx-order <order>", "PPTX·PPT 도형 읽는 순서: xml (기본, 저장 순서) | position (화면 위 자리로 위→아래·왼→오른쪽, 제목 먼저)")
   .option("--silent", "진행 메시지 숨기기")
@@ -110,6 +112,9 @@ program
       process.exit(1)
     }
     opts.format = format
+    if (opts.sheetCells && format !== "json") {
+      program.error("[kordoc] --sheet-cells 는 --format json 과 함께 사용하세요")
+    }
     if (opts.tableFormat !== undefined && opts.tableFormat !== "gfm") {
       process.stderr.write(`[kordoc] 지원하지 않는 표 형식: ${opts.tableFormat} (gfm)\n`)
       process.exit(1)

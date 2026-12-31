@@ -2,12 +2,13 @@
 
 import { mkdirSync, statSync, existsSync } from "fs"
 import { basename, dirname, extname, resolve } from "path"
-import type { numberBlocksFromIR } from "../hwpx/number-lint.js"
+import type { ParseSuccess } from "../types.js"
 import type { DocType, WritingProfile } from "../hwpx/writing-profile.js"
 import { buildGongmunOptions, BODY_FONTS, H2_MARKERS, BULLET2_CHARS, TOTAL_ROWS, parseLevelsSpec, levelFontRecord, templateConflictMessage, GONGMUN_ONLY_KEYS, gongmunOnlyMessage } from "../hwpx/gongmun-surface.js"
 import type { FormatProfile } from "../hwpx/gen-profile.js"
 import { toArrayBuffer, sanitizeError, classifyError, KordocError } from "../utils.js"
 import { decodeText, readInputFile, readInputStdin } from "../shared/input-file.js"
+import { writeWarningLines } from "../shared/parse-warnings.js"
 import type { Command } from "commander"
 import { assertOutputExt, createOutputGuard } from "./output-path.js"
 import { writeResult } from "../shared/write-result.js"
@@ -518,7 +519,7 @@ export function registerGenerateCommands(program: Command): void {
     .option("--slop", "윤문 검수 병행 — 생성형 AI 문체(결산 접속어·평론 상투구·체감 상투구·추상 성과 줄·번역투)")
     .option("--logic", "구성 검수 병행 — 보고서·계획서의 논리 구조(왜→무엇→어떻게, 문제점↔방안 짝, 배경 사실·기대효과 목표치)")
     .option("--budget", "예산 문서 검수 병행 — 산출근거 곱셈 검산·표 합계 재계산(틀리면 error, exit 1)·합계 행 위치·외화 표기(원화 먼저·환율 기준)·증감 기준(본예산/최종예산)")
-    .option("--gate", "공문서 게이트 — 표기법·문체 error 와 윤문·구성 지적(경고 포함)이 하나라도 있으면 exit 1 (결재 올리기 전 최종 점검)")
+    .option("--gate", "공문서 게이트 — 표기법·문체 error 나 윤문·구성 지적(경고 포함)이 있거나 스프레드시트를 일부만 읽으면 exit 1")
     .option("--preset <name>", "게이트 범위를 프리셋에 맞춤 — 개조식 계열이면 문체, 보고서·계획서 계열이면 구성 검수를 켬")
     .option("--pack <kpack>", "기관팩 견본과 견주기: 구성 순서·빠진 절·□·ㅇ 개수·끝맺음·(소제목) 비율·표기 (exit 코드에는 영향 없음)")
     .option("--pack-kind <kind>", "--pack 의 문서 종류 (기본: 종류가 하나면 그것)")
@@ -526,17 +527,16 @@ export function registerGenerateCommands(program: Command): void {
     .option("--doc-type <type>", "--pack·--writing 견주기의 문서 종류: 원페이퍼·계획·검토·결과·착수·기본계획·사업별쪽 (없으면 제목·쪽수·□ 개수로 가름)")
     .action(async (file: string, opts) => {
       try {
-        const { detectFormat, PRESET_ALIAS, runLintSuite, usesGaejosikMunche } = await import("../index.js")
+        const { detectFormat, PRESET_ALIAS, usesGaejosikMunche } = await import("../index.js")
+        const { lintDocument } = await import("../hwpx/lint-suite.js")
         const { DOC_TYPES } = await import("../hwpx/writing-profile.js")
         const raw = file === "-" ? await readInputStdin() : await readInputFile(resolve(file))
         // 문서 파일은 파싱한 본문 마크다운을 검사한다 — UTF-8 텍스트로 읽으면 압축 바이트가 본문으로 둔갑해
         // 위반 수백~수천 건이 쏟아졌다("보고서.hwpx" 실측 1,193건)
         const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer
         const kind = detectFormat(ab)
-        let text: string
-        let irBlocks: Parameters<typeof numberBlocksFromIR>[0] | undefined
-        let pages: number | undefined
-        if (kind === "unknown") text = decodeText(raw)
+        let input: string | ParseSuccess
+        if (kind === "unknown") input = decodeText(raw)
         else {
           const { parse } = await import("../index.js")
           const parsed = await parse(ab, lintParseOptions(file === "-" ? undefined : resolve(file), !!(opts.pack || opts.writing)))
@@ -544,13 +544,10 @@ export function registerGenerateCommands(program: Command): void {
             process.stderr.write(`[kordoc] 오류: ${kind} 문서를 읽지 못했습니다 — ${parsed.error}\n`)
             process.exit(1)
           }
-          text = parsed.markdown
-          irBlocks = parsed.blocks
-          // 쪽 수는 실제 쪽일 때만(HWPX 줄 배치 정보·PDF). 원페이퍼 가르기
-          if (parsed.metadata?.pageMode !== "section") pages = parsed.metadata?.pageCount
+          input = parsed
         }
         // 문체 검수는 옵트인 — 축이 다르고(표기법 vs 종결·수사), 개조식이 아닌 원고에는
-        // 적용하면 안 되기 때문에 기본 동작은 종전 그대로 둔다 (판정은 MCP lint_document 와 같은 runLintSuite)
+        // 적용하면 안 되기 때문에 기본 동작은 종전 그대로 둔다 (판정은 MCP lint_document 와 같은 lintDocument)
         const presetKey = opts.preset === undefined ? undefined : String(opts.preset).trim()
         const preset = presetKey !== undefined && Object.hasOwn(PRESET_ALIAS, presetKey) ? PRESET_ALIAS[presetKey] : undefined
         if (opts.preset !== undefined && !preset) {
@@ -578,8 +575,8 @@ export function registerGenerateCommands(program: Command): void {
           process.stderr.write(`[kordoc] 알 수 없는 문서 종류: ${opts.docType} (${DOC_TYPES.join("·")})\n`)
           process.exit(1)
         }
-        const suite = runLintSuite(text, {
-          parsed: kind !== "unknown", irBlocks, preset, writing, writingDocType: opts.docType as DocType | undefined, pages,
+        const { suite, warnings, partialSpreadsheet } = lintDocument(input, {
+          preset, writing, writingDocType: opts.docType as DocType | undefined,
           munche: opts.munche, numbers: opts.numbers, budget: opts.budget, slop: opts.slop, logic: opts.logic, gate: opts.gate,
         })
         const { findings, numbers } = suite
@@ -590,9 +587,10 @@ export function registerGenerateCommands(program: Command): void {
         const failed = !suite.summary.ok
         if (opts.json) {
           const { summary, ...rest } = suite
-          process.stdout.write(JSON.stringify({ ...rest, ...(styles ? { styles } : {}), summary }, null, 2) + "\n")
+          process.stdout.write(JSON.stringify({ ...rest, ...(styles ? { styles } : {}), warnings, summary }, null, 2) + "\n")
         } else {
           // 사람용 리포트는 stderr — 기계용(--json)만 stdout (validate와 채널 일관)
+          writeWarningLines(basename(file), warnings, line => process.stderr.write(`[kordoc] ${line}\n`))
           process.stderr.write(`[kordoc] 표기법 검수: 위반 ${findings.length}건 (error ${findings.filter((f) => f.severity === "error").length}, warning ${findings.filter((f) => f.severity !== "error").length})\n`)
           for (const f of findings) {
             process.stderr.write(`  L${f.line} [${f.severity}] ${f.rule}: "${f.match}" — ${f.message}${f.suggest ? ` → ${f.suggest}` : ""}\n`)
@@ -622,7 +620,10 @@ export function registerGenerateCommands(program: Command): void {
               process.stderr.write(`  L${f.line} [${f.severity}] ${f.rule}: "${f.match}" — ${f.message}${f.suggest ? ` → ${f.suggest}` : ""}\n`)
             }
           }
-          if (opts.gate) process.stderr.write(failed ? `[kordoc] 게이트 미통과 — 표기법·문체 error 와 윤문·구성 지적을 모두 고쳐 쓰세요\n` : `[kordoc] 게이트 통과\n`)
+          if (opts.gate) {
+            if (partialSpreadsheet) process.stderr.write("[kordoc] 게이트 미통과 — 스프레드시트를 일부만 읽었습니다. 원본을 확인하고 다시 저장한 뒤 검수하세요.\n")
+            else process.stderr.write(failed ? `[kordoc] 게이트 미통과 — 표기법·문체 error 와 윤문·구성 지적을 모두 고쳐 쓰세요\n` : `[kordoc] 게이트 통과\n`)
+          }
         }
         process.exit(failed ? 1 : 0)
       } catch (err) {

@@ -9,27 +9,29 @@ import type JSZip from "jszip"
 import { DOMParser, warnInto } from "../xml/dom.js"
 import type {
   IRBlock, IRTable, IRCell, DocumentMetadata, InternalParseResult,
-  ParseOptions, ParseWarning, ExtractedImage, MemoNote,
+  ParseOptions, ParseWarning, ExtractedImage, MemoNote, SheetCell,
 } from "../types.js"
 import { KordocError, precheckZipSize, unzipLimitBytes, stripDtd } from "../utils.js"
 import { blocksToMarkdown, escapeLiteralDollar, MAX_TABLE_CELLS, newTableCellBudget, SPARSE_GRID_RATIO } from "../table/builder.js"
 import { escapeLiteralTags, tidyScriptTags, wrapScript, type ScriptKind } from "../script-tags.js"
-import { MAX_SHEET_COLS, MAX_SHEET_TEXT, MAX_SHEETS, sheetCapWarning, sheetToBlocks, type SheetMerge, type SheetTextBudget } from "./sheet-blocks.js"
+import { MAX_SHEET_COLS, MAX_SHEET_ROWS, MAX_SHEET_TEXT, clipSheetMerge, selectSheets, sheetToBlocks, type SheetMerge, type SheetTextBudget } from "./sheet-blocks.js"
 import { readZipEntry } from "../hwpx/parser-shared.js"
 import { readRels, resolvePart, sheetChartBlocks, sheetDrawingItems, sheetPartReads } from "./sheet-charts.js"
 import { XlsxImages } from "./sheet-pictures.js"
 import { sheetComments } from "./sheet-comments.js"
-import { applySheetLinks, hyperlinkFormula, type SheetLink } from "./sheet-links.js"
+import { applySheetLinks, hyperlinkFormula, MAX_RANGE_CHARS, type SheetLink } from "./sheet-links.js"
+import { SheetCells } from "./sheet-cells.js"
+import { addXmlCell, type SourceCell } from "./xml-cell.js"
 import { decodeXstring } from "./xstring.js"
-import { elementChildren, localName } from "../shared/xml.js"
+import { NS_REL, NS_REL_STRICT, selectAlternates, sheetChildren, sheetElements, styleItems } from "./markup.js"
 import { locateMemoBlocks } from "../memo-notes.js"
-import { percentDecimals, percentText, type PercentDigits } from "./percent-format.js"
+import { hasPercent, numericSections, numericSectionText, percentDecimals, percentText, pickSection, type PercentDigits } from "./percent-format.js"
 import { nameTable } from "../shared/name-table.js"
 import { applyCoreProperties } from "../shared/core-props.js"
 import { openOoxml } from "../shared/ooxml-package.js"
 import { invisibleLog, reportInvisible } from "../invisible-text.js"
 import {
-  hiddenTexts, hidingStyles, invisibleCells, markCell, MAX_RICH_STRINGS, mayHide, noteSheetInvisible, readHidingStyles, readSheetHides, sheetHides, tablePaint, textRuns,
+  hiddenTexts, hidingStyles, invisibleCells, markCell, MAX_RICH_STRINGS, mayHide, noteSheetInvisible, readHidingStyles, readSheetHides, runProperties, sheetHides, tablePaint, textRuns,
   type HidingStyles, type SheetHides, type TextRun,
 } from "./invisible.js"
 export { percentDecimals, percentText, type PercentDigits }
@@ -38,8 +40,19 @@ export { percentDecimals, percentText, type PercentDigits }
 
 /** ZIP 압축 해제 누적 최대 크기 (100MB) — ZIP bomb 방지 */
 const MAX_DECOMPRESS_SIZE = unzipLimitBytes(100 * 1024 * 1024)
-/** 셀 주소 행 상한 — 엑셀 시트 최대 행(1,048,576). 표로 펼치는 행 수는 sheet-blocks 칸 예산이 따로 막는다 */
-const MAX_SHEET_ROWS = 1_048_576
+const MAX_XLSX_ENTRIES = 500
+
+/** 외부 참조마다 붙는 관계 파일 한 개만 본체와 묶어 센다. openOoxml 이 만든 별칭은 원래 ZIP 이름으로 가린다. */
+function pairedExternalLinkRels(zip: JSZip): number {
+  let pairs = 0
+  for (const path of Object.keys(zip.files)) {
+    const match = /^xl\/externalLinks\/_rels\/(externalLink[1-9]\d*\.xml)\.rels$/.exec(path)
+    if (!match || zip.file(path)?.unsafeOriginalName !== path) continue
+    const part = `xl/externalLinks/${match[1]}`
+    if (zip.file(part)?.unsafeOriginalName === part) pairs++
+  }
+  return pairs
+}
 
 // ─── 숫자값 정리 ──────────────────────────────────────
 
@@ -66,31 +79,20 @@ function parseCellRef(ref: string): { col: number; row: number } | null {
   return { col: col - 1, row: parseInt(m[2], 10) - 1 }
 }
 
-/** "A1:C3" → { startCol, startRow, endCol, endRow } */
-function parseMergeRef(ref: string): { startCol: number; startRow: number; endCol: number; endRow: number } | null {
+function parseMergeRef(ref: string): SheetMerge | null {
   const parts = ref.split(":")
-  if (parts.length !== 2) return null
+  if (parts.length > 2) return null
   const start = parseCellRef(parts[0])
-  const end = parseCellRef(parts[1])
+  const end = parts.length === 1 ? start : parseCellRef(parts[1])
   if (!start || !end) return null
-  return { startCol: start.col, startRow: start.row, endCol: end.col, endRow: end.row }
+  return { r1: start.row, c1: start.col, r2: end.row, c2: end.col }
 }
 
 // ─── XML 헬퍼 ──────────────────────────────────────────
 
 function getElements(parent: Element, tagName: string): Element[] {
-  const nodes = parent.getElementsByTagName(tagName)
-  const result: Element[] = []
-  for (let i = 0; i < nodes.length; i++) result.push(nodes[i] as Element)
-  if (result.length > 0) return result
-  // 한셀(HCell) 등은 spreadsheetml을 접두사로 선언(<x:sheet>) — localName 폴백 매칭
-  const nsNodes = parent.getElementsByTagNameNS?.("*", tagName)
-  if (nsNodes) for (let i = 0; i < nsNodes.length; i++) result.push(nsNodes[i] as Element)
-  return result
-}
-
-function getTextContent(el: Element): string {
-  return el.textContent?.trim() ?? ""
+  // 같은 파트에서 기본 이름과 접두사가 섞여도 같은 네임스페이스의 요소를 문서 순서대로 읽는다.
+  return Array.from(parent.getElementsByTagNameNS(parent.namespaceURI, tagName))
 }
 
 /** 칸 글 → IR 글: 엑셀 이스케이프(_x000D_)를 풀고, 리터럴 $ 는 \$, "<sub>" 는 \<sub> (#122) */
@@ -98,8 +100,38 @@ function cellText(raw: string): string {
   return escapeLiteralTags(escapeLiteralDollar(decodeXstring(raw)))
 }
 
+type RichText = string | { text: string; raw: string }
+
+function richText(text: string, raw?: string): RichText {
+  return raw === undefined || text === raw ? text : { text, raw }
+}
+
+type ScriptSpan = { start: number; end: number; kind: ScriptKind }
+
+/** _xHHHH_ 는 t 별로 풀지만 원문 태그는 여러 t 에 걸칠 수 있다. 글 전체를 이스케이프한 뒤 실제 첨자만 감싼다. */
+function richCellText(text: string, scripts: ScriptSpan[]): string {
+  const escaped = escapeLiteralTags(text)
+  if (!scripts.length) return escapeLiteralDollar(escaped)
+  let i = 0, added = 0
+  const offset = (end: number) => {
+    if (escaped.length !== text.length) {
+      for (; i < end; i++) if (text[i] !== escaped[i + added]) added++
+    }
+    return end + added
+  }
+  let out = "", prev = 0
+  for (const span of scripts) {
+    const start = offset(span.start), end = offset(span.end)
+    out += escaped.slice(prev, start) + wrapScript(escaped.slice(start, end), span.kind)
+    prev = end
+  }
+  return tidyScriptTags(escapeLiteralDollar(out + escaped.slice(prev)))
+}
+
 function parseXml(text: string, warnings?: ParseWarning[], part = ""): Document {
-  return new DOMParser(warnInto(warnings, `XLSX ${part}`)).parseFromString(stripDtd(text), "text/xml") as unknown as Document
+  const doc = new DOMParser(warnInto(warnings, `XLSX ${part}`)).parseFromString(stripDtd(text), "text/xml") as unknown as Document
+  if (text.includes("AlternateContent")) selectAlternates(doc.documentElement)
+  return doc
 }
 
 // ─── 공유 문자열 파싱 ──────────────────────────────────
@@ -131,9 +163,9 @@ function elementSpans(xml: string, name: string): Array<[number, number, number,
 
 /** 공유 문자열의 흔한 꼴(si 안 t·r·rPh, 기본 엔티티)은 DOM 없이 읽는다: 묶음 DOM 으로도 82MB(300만 항목)에 RSS 2GB 를 썼다.
  *  CDATA·주석·DTD·모르는 엔티티·짝이 맞지 않는 태그가 있으면 null (DOM 으로). 규칙은 collectRichText 와 같다: rPh(후리가나) 글은 빼고 t 글을 잇는다 */
-function sharedStringsFast(xml: string): string[] | null {
+function sharedStringsFast(xml: string, keepRaw: boolean): RichText[] | null {
   if (/<!\[CDATA\[|<!--|<!DOCTYPE|<!ENTITY/.test(xml)) return null
-  const out: string[] = []
+  const out: RichText[] = []
   const sis = elementSpans(xml, "si")
   if (!sis) return null
   for (const [, from, to] of sis) {
@@ -159,26 +191,32 @@ function sharedStringsFast(xml: string): string[] | null {
       }
       pieces.push([body.slice(at), null])
     } else pieces.push([body, null])
-    let cell = ""
+    let cell = "", source = ""
+    const scripts: ScriptSpan[] = []
     for (const [part, kind] of pieces) {
       const ts = elementSpans(part, "t")
       if (!ts) return null
       let text = ""
-      for (const [, a, b] of ts) text += part.slice(a, b)
-      // 글 안에 태그·엔티티 아닌 & 가 있으면 DOM 으로 (깨진 XML 은 DOM 이 경고를 낸다)
-      if (text.includes("<") || /&(?!(?:#\d+|#x[0-9a-fA-F]+|\w+);)/.test(text)) return null
-      let bad = false
-      // XML 줄 끝 정규화(\r\n·\r → \n)와 기본·숫자 엔티티 풀기
-      const decoded = text.replace(/\r\n?/g, "\n").replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(\w+));/g, (all, dec, hex, name) => {
-        if (dec || hex) { const cp = parseInt(dec ?? hex, dec ? 10 : 16); if (cp > 0 && cp <= 0x10ffff) return String.fromCodePoint(cp) }
-        else if (NAMED[name]) return NAMED[name]
-        bad = true
-        return all
-      })
-      if (bad) return null
-      cell += wrapScript(cellText(decoded), kind)
+      for (const [, a, b] of ts) {
+        const raw = part.slice(a, b)
+        // 글 안에 태그·엔티티 아닌 & 가 있으면 DOM 으로 (깨진 XML 은 DOM 이 경고를 낸다)
+        if (raw.includes("<") || /&(?!(?:#\d+|#x[0-9a-fA-F]+|\w+);)/.test(raw)) return null
+        let bad = false
+        const decoded = raw.replace(/\r\n?/g, "\n").replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(\w+));/g, (all, dec, hex, name) => {
+          if (dec || hex) { const cp = parseInt(dec ?? hex, dec ? 10 : 16); if (cp > 0 && cp <= 0x10ffff) return String.fromCodePoint(cp) }
+          else if (NAMED[name]) return NAMED[name]
+          bad = true
+          return all
+        })
+        if (bad) return null
+        // _xHHHH_ 는 한 t 안에서만 이스케이프다.
+        text += decodeXstring(decoded)
+        if (keepRaw) source += decodeXstring(decoded, true)
+      }
+      if (kind) scripts.push({ start: cell.length, end: cell.length + text.length, kind })
+      cell += text
     }
-    out.push(pieces.some(([, k]) => k) ? tidyScriptTags(cell) : cell)
+    out.push(richText(richCellText(cell, scripts), keepRaw ? source : undefined))
   }
   return out
 }
@@ -197,69 +235,91 @@ function runScriptKind(run: string): ScriptKind | null {
 
 /** DOM run 의 rPr > vertAlign → 첨자 종류 */
 function runScriptKindOf(r: Element): ScriptKind | null {
-  for (const c of elementChildren(r)) {
-    if (localName(c) !== "rPr") continue
-    for (const p of elementChildren(c)) {
-      if (localName(p) !== "vertAlign") continue
-      const val = p.getAttribute("val")
-      return val === "superscript" ? "sup" : val === "subscript" ? "sub" : null
-    }
-  }
-  return null
+  const props = runProperties(r)
+  if (!props) return null
+  const alignment = sheetChildren(props, "vertAlign")[0]
+  const val = alignment?.getAttribute("val")
+  return val === "superscript" ? "sup" : val === "subscript" ? "sub" : null
 }
 
 /** si/is 하위 t 텍스트 수집 — rPh(후리가나) 하위 t는 본문이 아니므로 제외 */
-function collectRichText(root: Element): string {
-  let out = ""
-  let scripted = false
+function collectRichText(root: Element, keepRaw: boolean): RichText {
+  let out = "", source = ""
+  function append(text: string) {
+    out += decodeXstring(text)
+    if (keepRaw) source += decodeXstring(text, true)
+  }
+  const scripts: ScriptSpan[] = []
+  let fallback: Element | undefined
   let kind: ScriptKind | null
   // 재귀 대신 스택으로(차례는 같다): si 안 8,000겹이 호출 스택을 넘겨 문서 전체가 실패했다
-  const stack: Array<{ list: ArrayLike<Node>; i: number }> = [{ list: root.childNodes as unknown as ArrayLike<Node>, i: 0 }]
+  const children = sheetElements(root)
+  const stack = [{ parent: root, children, i: 0 }]
   while (stack.length) {
     const top = stack[stack.length - 1]
-    if (top.i >= top.list.length) { stack.pop(); continue }
-    const child = top.list[top.i++]
-    if (child.nodeType !== 1) continue
-    const el = child as Element
-    const local = el.localName || el.tagName?.replace(/^[^:]+:/, "") || ""
+    if (top.i >= top.children.length) { stack.pop(); continue }
+    const el = top.children[top.i++]
+    const local = el.localName
     if (local === "rPh") continue
-    if (local === "t") out += cellText(el.textContent ?? "")
+    // 같은 접두사를 물려받은 조각마다 루트까지 거슬러 올라가지 않는다.
+    const inherited = el.parentNode === top.parent && el.prefix === top.parent.prefix && !el.hasAttribute(el.prefix ? `xmlns:${el.prefix}` : "xmlns")
+    if (!inherited && el.namespaceURI !== root.namespaceURI) {
+      // 본문 대신 다른 네임스페이스의 t 하나만 바로 넣은 파일도 읽는다.
+      if (local === "t" && top.parent === root) fallback = el
+      continue
+    }
+    if (local === "t") append(el.textContent ?? "")
     else if (local === "r" && (kind = runScriptKindOf(el))) {
       // 첨자 run 은 그 run 이 바로 품은 t 글만 감싼다(§18.4.4 run = rPr + t). 첨자가 아닌 run 은 종전처럼 안으로 내려간다
-      let text = ""
-      for (const c of elementChildren(el)) if (localName(c) === "t") text += cellText(c.textContent ?? "")
-      scripted = true
-      out += wrapScript(text, kind)
-    } else stack.push({ list: el.childNodes as unknown as ArrayLike<Node>, i: 0 })
+      const start = out.length
+      for (const c of sheetChildren(el, "t")) append(c.textContent ?? "")
+      scripts.push({ start, end: out.length, kind })
+    } else stack.push({ parent: el, children: sheetElements(el), i: 0 })
   }
-  return scripted ? tidyScriptTags(out) : out
+  if (fallback && children.length === 1) append(fallback.textContent ?? "")
+  return richText(richCellText(out, scripts), keepRaw ? source : undefined)
+}
+
+/** 빠른 길은 요소의 접두사를 구별하지 않으므로 루트와 같은 접두사만 쓰고 안에서 다시 선언하지 않을 때만 쓴다. */
+function uniformSstNamespace(body: string, prefix: string): boolean {
+  if (/\sxmlns(?::|\s*=)/.test(body)) return false
+  if (!prefix) return !/<[^\s<>/:]+:/.test(body)
+  for (let i = body.indexOf("<"); i >= 0; i = body.indexOf("<", i + 1)) {
+    if (body[i + 1] !== "/" && !body.startsWith(prefix, i + 1)) return false
+  }
+  return true
 }
 
 /** 공유 문자열: 통째로 DOM 을 만들면 82MB(300만 항목)에 RSS 3.6GB 를 썼다. 시트처럼 </si> 경계에서 잘라 묶음마다 DOM 을 만들고 버린다
  *  (루트 여는 태그를 다시 씌워 네임스페이스는 같다). CDATA·주석이 있으면 경계 문자열이 글로 끼어들 수 있어 통째로 */
-function parseSharedStrings(xml: string, warnings?: ParseWarning[]): string[] {
-  const fast = sharedStringsFast(xml)
-  if (fast) return fast
-  const strings: string[] = []
+function parseSharedStrings(xml: string, hiding: HidingStyles, keepRaw: boolean, warnings?: ParseWarning[]): RichText[] {
+  if (!xml) return []
+  const root = /<([\w.-]+:)?sst\b[^>]*>/.exec(xml)
+  if (root && uniformSstNamespace(xml.slice(root.index + root[0].length), root[1] ?? "")) {
+    const fast = sharedStringsFast(xml, keepRaw)
+    if (fast) {
+      hiding.runs = sharedTextRuns(xml, hiding)
+      return fast
+    }
+  }
+  const strings: RichText[] = []
   const take = (part: string) => {
     const doc = parseXml(part, warnings, "xl/sharedStrings.xml")
     // <si><t>text</t></si> 또는 <si><r><t>text</t></r>...</si>
-    for (const si of getElements(doc.documentElement, "si")) strings.push(collectRichText(si))
+    for (const si of sheetChildren(doc.documentElement, "si")) {
+      if (hiding.runs.size < MAX_RICH_STRINGS) {
+        const runs = textRuns(si, hiding.palette, cellText)
+        if (runs) hiding.runs.set(strings.length, runs)
+      }
+      strings.push(collectRichText(si, keepRaw))
+    }
   }
-  const root = /<([\w.-]+:)?sst\b[^>]*>/.exec(xml)
   if (!root || xml.includes("<![CDATA[") || xml.includes("<!--")) { take(xml); return strings }
   const close = `</${root[1] ?? ""}sst>`
   const end = xml.lastIndexOf(close)
   if (end < 0) { take(xml); return strings }
-  const siEnd = /<\/(?:[\w.-]+:)?si>/g
-  siEnd.lastIndex = root.index + root[0].length
-  let start = siEnd.lastIndex
-  for (let m = siEnd.exec(xml); m && m.index < end; m = siEnd.exec(xml)) {
-    if (siEnd.lastIndex - start < CHUNK_CHARS) continue
-    take(root[0] + xml.slice(start, siEnd.lastIndex) + close)
-    start = siEnd.lastIndex
-  }
-  if (start < end || !strings.length) take(root[0] + xml.slice(start, end) + close)
+  const body = xml.slice(root.index + root[0].length, end)
+  for (const chunk of xmlChunks(body, /<\/(?:[\w.-]+:)?si>/g)) take(root[0] + chunk + close)
   return strings
 }
 
@@ -278,7 +338,7 @@ function sharedTextRuns(xml: string, hiding: HidingStyles): Map<number, TextRun[
   let part = "", picked: number[] = []
   const take = () => {
     const doc = parseXml(`${root[0]}${part}</${root[1] ?? ""}sst>`)
-    getElements(doc.documentElement, "si").forEach((si, n) => {
+    sheetChildren(doc.documentElement, "si").forEach((si, n) => {
       const pieces = textRuns(si, hiding.palette, cellText)
       if (pieces) runs.set(picked[n], pieces)
     })
@@ -302,10 +362,10 @@ function sharedTextRuns(xml: string, hiding: HidingStyles): Map<number, TextRun[
 
 /**
  * 날짜 서식 셀의 종류: "elapsed" 는 [h]:mm:ss 처럼 24시간을 넘겨 세는 경과 시간(날짜가 아니라 길이).
- * "time:<서식>" 은 날짜 없이 시각만 든 서식(h:mm·h:mm:ss AM/PM·h"시" mm"분" 등): 엑셀 화면처럼 그 서식대로 시각을 낸다.
+ * "elapsed:<자리 수>" 는 소수 초까지 센다. "time:<서식>" 은 연·일 없이 시각을 적은 서식으로 월·요일이 함께 올 수 있다.
  * "weekday:<서식>" 은 한국어 요일만 든 서식(aaa "월"·aaaa "월요일")
  */
-export type DateKind = "date" | "datetime" | "elapsed" | `time:${string}` | `weekday:${string}`
+export type DateKind = "date" | "datetime" | "elapsed" | `elapsed:${number}` | `time:${string}` | `weekday:${string}`
 
 /** ECMA-376 내장 날짜 numFmtId (14~17: 날짜, 18~22·45·47: 시각 포함, 46: 경과 시간 [h]:mm:ss).
  *  27~36·50~58 은 동아시아 판 내장 서식(로캘마다 모양이 다르다, §18.8.30) — 한국어판 표를 따른다: 32·33 은 시각
@@ -322,40 +382,34 @@ const BUILTIN_DATE_FMT: ReadonlyMap<number, DateKind> = new Map<number, DateKind
 
 /**
  * 커스텀 formatCode의 날짜 패턴 감지.
- * 따옴표 리터럴·[조건/색상]·\이스케이프를 제거한 뒤 y/m/d/h가 있으면 날짜,
+ * 따옴표 리터럴·[조건/색상]·\이스케이프를 제거한 뒤 y/m/d/h/s가 있으면 날짜,
  * 그중 h/s가 있으면 시간 포함(datetime)으로 분류. 날짜 아니면 null.
  * [h]·[mm]·[ss] 는 24시간을 넘겨 세는 경과 시간이라 elapsed — 대괄호를 지우기 전에 본다.
  * aaa·aaaa 만 있으면 요일(근무표에서 날짜 칸을 한 번 더 참조해 "월" 로 보인다). 종전엔 날짜로 보지 않아 일련번호 46370 이 나왔다.
  * y·d 없이 h/s 만 있으면 시각만 든 서식이라 "time:<서식>"(종전엔 datetime 이라 "1899-12-31T09:30:00" 처럼 기준일이 붙었다).
  */
 export function classifyDateFormat(code: string): DateKind | null {
-  if (/\[(?:h+|m+|s+)\]/i.test(code.replace(/"[^"]*"/g, "").replace(/\\./g, ""))) return "elapsed"
-  const stripped = code.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "").replace(/\\./g, "")
-  if (!/[ymdh]/i.test(stripped)) return /a{3}/i.test(stripped) ? `weekday:${code}` : null
+  const visible = code.replace(/"[^"]*"|[\\_*]./g, " ")
+  if (/\[(?:h+|m+|s+)\]/i.test(visible)) {
+    const fraction = /(?:s|\[s+\])\.(0+)/i.exec(visible)
+    return fraction ? `elapsed:${fraction[1].length}` : "elapsed"
+  }
+  const stripped = visible.replace(/\[[^\]]*\]/g, "")
+  if (!/[ymdhs]/i.test(stripped)) return /a{3}/i.test(stripped) ? `weekday:${code}` : null
   if (!/[hs]/i.test(stripped)) return "date"
   // AM/PM·A/P 의 a·p·m 은 서식 글자가 아니다
   return /[yd]/i.test(stripped.replace(/AM\/PM|A\/P/gi, "")) ? "datetime" : `time:${code}`
 }
 
 /**
- * 시각만 든 서식으로 시리얼의 하루 안 시각을 엑셀 화면처럼 쓴다: h·hh(시), m·mm(분), s·ss(초), 초 뒤 .0·.00(초 소수),
+ * 연·일 없는 시각 서식에서 h·hh(시), m·mm(월 또는 분), s·ss(초), 초 뒤 .0·.00(소수 초), aaa·aaaa(요일),
  * AM/PM(오전/오후, [$-409] 같은 다른 로캘이면 AM/PM)·A/P, 따옴표 글·역슬래시 글자는 그대로, [색·로캘]·_x·*x 는 뺀다.
- * 구역(;)이 여럿이면 첫 구역. 엑셀처럼 초 단위(초 소수 자리가 있으면 그 자리)로 반올림하고 더 큰 단위는 자른다
  */
-function formatTimeOfDay(serial: number, code: string): string {
-  // 첫 구역(따옴표 밖 ;)
-  let section = ""
-  for (let i = 0, quoted = false; i < code.length; i++) {
-    const c = code[i]
-    if (c === '"') quoted = !quoted
-    else if (c === "\\" && !quoted) { section += c + (code[i + 1] ?? ""); i++; continue }
-    else if (c === ";" && !quoted) break
-    section += c
-  }
+function formatDateTime(serial: number, section: string, date1904: boolean, calendar = false): string | null {
   // 로캘 표지가 없거나 한국어([$-412])·시스템([$-F400]) 이면 오전/오후, 다른 로캘([$-409] 등)이면 AM/PM
   const loc = /\[\$[^-\]]*-([^\]]*)\]/.exec(section)?.[1]?.toLowerCase()
-  const english = loc !== undefined && !/^(?:0*412|f400|f800|x-sys\w*)$/.test(loc)
-  type Tok = { t: "h" | "m" | "s" | "frac" | "ampm" | "ap" | "lit"; n: number; v?: string }
+  const english = loc !== undefined && !/^(?:0*412|f400|f800|x-sys\w*)$/.test(loc) && !(calendar && /^(?:ko|ko-kr)$/.test(loc))
+  type Tok = { t: "y" | "d" | "h" | "m" | "s" | "month" | "weekday" | "frac" | "ampm" | "ap" | "lit"; n: number; v?: string }
   const toks: Tok[] = []
   for (let i = 0; i < section.length;) {
     const c = section[i]
@@ -366,23 +420,44 @@ function formatTimeOfDay(serial: number, code: string): string {
     else if (c === "_" || c === "*") i += 2
     else if (/^AM\/PM/i.test(section.slice(i, i + 5))) { toks.push({ t: "ampm", n: 0 }); i += 5 }
     else if (/^A\/P/i.test(section.slice(i, i + 3))) { toks.push({ t: "ap", n: 0, v: section[i] }); i += 3 }
+    else if (/^aaa/i.test(section.slice(i, i + 3))) { const n = section[i + 3]?.toLowerCase() === "a" ? 4 : 3; toks.push({ t: "weekday", n }); i += n }
+    else if (calendar && /[yd]/i.test(c)) { const n = run(c.toLowerCase()); toks.push({ t: c.toLowerCase() as "y" | "d", n }); i += n }
     else if (/[hms]/i.test(c)) { const n = run(c.toLowerCase()); toks.push({ t: c.toLowerCase() as "h" | "m" | "s", n }); i += n }
     else if (c === "." && section[i + 1] === "0" && toks.some(x => x.t === "s")) { let k = i + 1; while (section[k] === "0") k++; toks.push({ t: "frac", n: k - i - 1 }); i = k }
     else { toks.push({ t: "lit", n: 0, v: c }); i++ }
   }
+  // 글자를 건너뛰고 시 바로 뒤 또는 초 바로 앞의 m·mm 만 분이다. mm"월" h:mm 의 두 mm 는 서로 다르다.
+  const fields = toks.filter(x => x.t !== "lit")
+  fields.forEach((x, i) => {
+    if (x.t === "m" && (x.n > 2 || (fields[i - 1]?.t !== "h" && fields[i + 1]?.t !== "s"))) x.t = "month"
+  })
   const digits = Math.min(3, toks.find(x => x.t === "frac")?.n ?? 0)
   const unit = 10 ** digits
   const day = 86400 * unit
-  let units = Math.round((serial - Math.floor(serial)) * day)
-  if (units >= day) units -= day
+  let date = Math.floor(serial)
+  let units = Math.round((serial - date) * day)
+  if (units >= day) {
+    units -= day
+    if (!calendar || fields.some(x => x.t === "h" || x.t === "s")) date++
+  }
   const sec = Math.floor(units / unit), sub = units % unit
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60
   const twelve = toks.some(x => x.t === "ampm" || x.t === "ap")
   const pad = (v: number, n: number): string => (n >= 2 ? String(v).padStart(2, "0") : String(v))
+  let iso: string | null = null
   let out = ""
   for (const x of toks) {
     if (x.t === "h") out += pad(twelve ? h % 12 || 12 : h, x.n)
     else if (x.t === "m") out += pad(m, x.n)
+    else if (x.t === "y" || x.t === "month" || x.t === "d") {
+      // 1900 체계의 0일은 ISO 날짜로는 1899-12-31이지만 표시 서식에서는 1900년 1월 0일로 센다.
+      iso ??= !date1904 && date === 0 ? "1900-01-00" : calendarIso(date, date1904, "date")
+      if (!iso) return null
+      if (x.t === "y") out += iso.slice(x.n <= 2 ? 2 : 0, 4)
+      else if (x.t === "month") out += pad(Number(iso.slice(5, 7)), x.n)
+      else if (x.n >= 3) out += weekday(date, date1904, x.n)
+      else out += pad(Number(iso.slice(8)), x.n)
+    } else if (x.t === "weekday") out += weekday(date, date1904, x.n)
     else if (x.t === "s") out += pad(s, x.n)
     else if (x.t === "frac") out += "." + String(sub).padStart(digits, "0").slice(0, x.n).padEnd(x.n, "0")
     else if (x.t === "ampm") out += english ? (h < 12 ? "AM" : "PM") : (h < 12 ? "오전" : "오후")
@@ -390,6 +465,12 @@ function formatTimeOfDay(serial: number, code: string): string {
     else out += x.v
   }
   return out.trim()
+}
+
+// 엑셀 요일은 시리얼을 7로 나눈 나머지(1 = 일요일)
+function weekday(serial: number, date1904: boolean, width: number): string {
+  const day = "토일월화수목금"[Math.floor(serial + (date1904 ? 1462 : 0)) % 7]
+  return day + (width > 3 ? "요일" : "")
 }
 
 /** 내장/커스텀 numFmtId → 날짜 종류 (날짜 아니면 null) */
@@ -407,22 +488,28 @@ export function dateKindOfFmt(fmtId: number, customFormats: Map<number, string>)
  */
 export function dateSerialToIso(serial: number, date1904: boolean, kind: DateKind): string | null {
   if (!isFinite(serial) || serial < 0) return null
-  // 시각만 든 서식은 하루 안 시각만 서식대로(9:30·오후 3:05:00·9시 30분). 날짜 체계와 무관하다
-  if (kind.startsWith("time:")) return formatTimeOfDay(serial, kind.slice(5))
+  if (kind.startsWith("time:")) return formatDateTime(serial, kind.slice(5), date1904)
   // 경과 시간은 날짜가 아니라 길이 — 기준일을 붙이지 않고 24시간을 넘겨 센다(1.5 → 36:00:00, 근무 시간 합계 등)
-  if (kind === "elapsed") {
-    const total = Math.round(serial * 86400)
+  if (kind === "elapsed" || kind.startsWith("elapsed:")) {
+    const places = kind === "elapsed" ? 0 : Number(kind.slice(8))
+    const digits = Math.min(3, places)
+    const unit = 10 ** digits
+    const units = Math.round(serial * 86400 * unit)
+    const total = Math.floor(units / unit)
     const hh = Math.floor(total / 3600)
     const mm = Math.floor((total % 3600) / 60)
     const ss = total % 60
-    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`
+    const fraction = places ? "." + String(units % unit).padStart(digits, "0").padEnd(places, "0") : ""
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}${fraction}`
   }
   if (kind.startsWith("weekday:")) {
-    // 엑셀 요일은 시리얼을 7로 나눈 나머지(1 = 일요일)
-    const day = "토일월화수목금"[Math.floor(serial + (date1904 ? 1462 : 0)) % 7]
-    return kind.slice(8).split(";")[0].replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|[_*].|a{3,4}/gi,
-      (m, quoted?: string, escaped?: string) => quoted ?? escaped ?? (/^a/i.test(m) ? day + (m.length > 3 ? "요일" : "") : "")).trim()
+    return kind.slice(8).replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|[_*].|a{3,4}/gi,
+      (m, quoted?: string, escaped?: string) => quoted ?? escaped ?? (/^a/i.test(m) ? weekday(serial, date1904, m.length) : "")).trim()
   }
+  return calendarIso(serial, date1904, kind)
+}
+
+function calendarIso(serial: number, date1904: boolean, kind: DateKind): string | null {
   // 1900 체계 시리얼 60 은 엑셀이 있다고 치는 1900-02-29 다(엑셀 화면도 그렇게 보인다). Date 로는 만들 수 없어 글로 짓는다.
   // 종전엔 59 와 같은 1900-02-28 로 나왔다(XLS·XLSX 공통)
   if (!date1904 && serial >= 60) {
@@ -442,9 +529,9 @@ export function dateSerialToIso(serial: number, date1904: boolean, kind: DateKin
 
 /**
  * 자리 채움 숫자 서식("000-0000-0000"·"000000-0000000"·"00000"·"0##-####-####") 한 구역 → 칸 모양(자리 0·# 과 글자). 자리와 구분 글자
- * (줄표·빈칸·괄호·빗금, 따옴표·역슬래시로 적은 글자, 폭 맞춤 "_x" 는 빈칸, 채움 "*x" 는 없음)만 든 구역만. 엑셀에 01023456789 를 치면
+ * (줄표·빈칸·괄호, 따옴표·역슬래시로 적은 글자, 폭 맞춤 "_x" 는 빈칸, 채움 "*x" 는 없음)만 든 구역만. 엑셀에 01023456789 를 치면
  * 숫자 1023456789 와 이 서식으로 저장돼, 원시값만 읽으면 앞 0 과 줄표가 빠진 번호가 나왔다(전화·주민번호 가리기가 못 찾음).
- * 따옴표·이스케이프 밖 점은 소수점이고 쉼표는 천 단위라 받지 않는다(0.000 서식의 1234). hash 가 false 면 # 자리가 든 구역도 받지 않는다.
+ * 따옴표·이스케이프 밖 점은 소수점, 쉼표는 천 단위, 빗금은 분수라 받지 않는다. hash 가 false 면 # 자리가 든 구역도 받지 않는다.
  * 자리 글자의 뜻은 ECMA-376 Part 1 §18.8.31: 0 은 숫자가 없으면 0, # 은 비움
  */
 export function digitPattern(code: string, hash = false): string | null {
@@ -462,7 +549,7 @@ export function digitPattern(code: string, hash = false): string | null {
       out += literal(code.slice(i + 1, end))
       i = end
     } else if (hash && (c === "_" || c === "*") && i + 1 < code.length) { out += c === "_" ? " " : ""; i++ }
-    else if ("- ()/".includes(c)) out += c
+    else if ("- ()".includes(c)) out += c
     else return null
   }
   return zeros >= 4 ? out : null
@@ -490,38 +577,18 @@ function hasEmptyGroup(digits: number, pattern: string): boolean {
   return false
 }
 
-/** 서식 코드를 따옴표·역슬래시 밖의 ";" 에서 구역으로 가른다 */
-function formatSections(code: string): string[] {
-  const out: string[] = []
-  let from = 0
-  for (let i = 0; i < code.length; i++) {
-    const c = code[i]
-    if (c === "\\") i++
-    else if (c === '"') { const end = code.indexOf('"', i + 1); if (end < 0) break; i = end }
-    else if (c === ";") { out.push(code.slice(from, i)); from = i + 1 }
-  }
-  out.push(code.slice(from))
-  return out
-}
-
-/** 구역 머리의 대괄호 표지: 조건("[<=9999999]")은 값 판정 함수로, 색("[Red]"·"[빨강]"·"[Color3]")과 언어("[$-412]")는 걷는다.
- *  경과 시간("[h]")·통화 기호("[$₩-412]")처럼 숫자 자리 서식이 아닌 표지면 null */
-function sectionHead(section: string): { test?: (v: number) => boolean; body: string } | null {
-  let body = section, test: ((v: number) => boolean) | undefined
+function sectionDigitPattern(body: string): string | null {
   for (let m; (m = /^\[([^\]]*)\]/.exec(body)); body = body.slice(m[0].length)) {
-    const cond = /^(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)$/.exec(m[1])
-    if (cond) {
-      const n = Number(cond[2]), op = cond[1]
-      test = v => (op === "<" ? v < n : op === "<=" ? v <= n : op === ">" ? v > n : op === ">=" ? v >= n : op === "=" ? v === n : v !== n)
-    } else if (!/^\$-[0-9A-Fa-f]+$/.test(m[1]) && (/^[hms]+$/i.test(m[1]) || !/^(?:[A-Za-z]+|[가-힣]+)\s?\d*$/.test(m[1]))) return null
+    if (/^(?:<=|>=|<>|<|>|=)\s*-?\d+(?:\.\d+)?$/.test(m[1]) || /^\$-[0-9A-Fa-f]+$/.test(m[1])) continue
+    if (/^[hms]+$/i.test(m[1]) || !/^(?:[A-Za-z]+|[가-힣]+)\s?\d*$/.test(m[1])) return null
   }
-  return { test, body }
+  return digitPattern(body, true)
 }
 
 /**
  * 자리 채움 숫자 서식 → 값을 칸 글로 바꾸는 함수(못 채우면 null 을 돌려 원시값을 쓴다). 엑셀이 구역을 고르는 규칙(ECMA-376 Part 1 §18.8.31)대로:
- * 조건이 있으면("[<=9999999]###-####;(0##) ###-####") 조건이 맞는 첫 구역, 맞는 것이 없으면 조건 없는 다음 구역. 조건이 없으면 양수는
- * 첫 구역, 0 은 셋째 구역(없으면 첫 구역). 값은 음이 아닌 정수만 받으므로 음수 구역은 쓰이지 않는다.
+ * 날짜·백분율과 같은 규칙으로 구역을 고른다. 숫자 구역이 셋이면 조건 없는 둘째 구역은 음수용이다.
+ * 값은 음이 아닌 정수만 받으므로 음수 구역은 쓰이지 않는다.
  * # 자리가 든 구역("0##-####-####")은 숫자가 모자라면 자리를 비운다. 그래서 줄표·빗금으로 시작하게 되는 짧은 값은 음수·분수로 읽히니 원시값으로 두고,
  * 가운데 묶음이 통째로 비는 값(0 → "0--0")도 원시값으로 둔다(hasEmptyGroup).
  * 종전엔 한 구역 서식에서 # 자리를 받지 않아 "0##-####-####" 칸의 01012345678 이 1012345678 로 나왔다.
@@ -531,23 +598,15 @@ function sectionHead(section: string): { test?: (v: number) => boolean; body: st
  */
 export type DigitFormat = (raw: string) => string | null
 export function digitFormat(code: string): DigitFormat | null {
-  const heads = formatSections(code).map(sectionHead)
-  if (heads.length > 4 || heads.some(h => !h)) return null
-  const sections = (heads as Array<NonNullable<typeof heads[number]>>).map(h => ({ test: h.test, pattern: digitPattern(h.body, true) }))
-  const conditional = sections.some(s => s.test)
-  // 조건 구역은 앞의 한두 구역에만 온다. 그 밖의 꼴(조건 없는 구역 뒤의 조건)은 엑셀이 암묵 조건을 넣어 읽으므로 받지 않는다
-  if (conditional && (!sections[0].test || sections.length > 3 || sections.slice(1).some((s, i) => s.test && !sections[i].test))) return null
-  const pick = (v: number): string | null | undefined => {
-    if (conditional) return (sections.find(s => s.test?.(v)) ?? sections.find(s => !s.test))?.pattern
-    return (v === 0 && sections.length >= 3 ? sections[2] : sections[0]).pattern
-  }
+  const sections = numericSections(code).map(s => ({ ...s, pattern: sectionDigitPattern(s.code) }))
+  const conditional = sections.some(s => s.cond)
   // 값이 갈 구역 가운데 채울 수 있는 것이 하나도 없으면 숫자 자리 서식이 아니다
   if (!sections.some((s, i) => s.pattern && (conditional || i === 0 || i === 2))) return null
   if (!conditional && !sections[0].pattern) return null
   if (!conditional && sections.some((s, i) => (i === 0 || i === 2) && s.pattern && /^[^0#]*#/.test(s.pattern))) return null
   return raw => {
     if (!/^\d+$/.test(raw)) return null
-    const pattern = pick(Number(raw))
+    const pattern = pickSection(Number(raw), sections)?.section.pattern
     if (!pattern) return null
     const text = fillDigits(raw, pattern)
     if (text === null || !pattern.includes("#")) return text
@@ -557,31 +616,119 @@ export function digitFormat(code: string): DigitFormat | null {
   }
 }
 
-/** styles.xml → cellXfs 인덱스별 날짜 서식 종류 (날짜 아닌 xf는 미포함). digitXfs 를 주면 0 채움 숫자 서식도, hiding 을 주면 글을 안 보이게 하는 서식도 채운다 */
-function parseStyleDateXfs(xml: string, warnings?: ParseWarning[], digitXfs?: Map<number, DigitFormat>, percentXfs?: Map<number, PercentDigits>, hiding?: HidingStyles): Map<number, DateKind> {
+export type NumberFormat = (raw: string, cleaned?: string) => string | null
+
+// ECMA-376 §18.8.30. 통화 기호가 로캘에 따라 달라지는 내장 서식은 기호를 추측하지 않는다.
+const BUILTIN_DISPLAY = new Map<number, string>([
+  [1, "0"], [2, "0.00"], [3, "#,##0"], [4, "#,##0.00"], [9, "0%"], [10, "0.00%"],
+  [31, 'yyyy"년" mm"월" dd"일"'],
+  [37, "#,##0;(#,##0)"], [38, "#,##0;(#,##0)"], [39, "#,##0.00;(#,##0.00)"], [40, "#,##0.00;(#,##0.00)"],
+])
+
+export function displayNumberFormat(code: string, date1904: boolean): NumberFormat | null {
+  if (!code || code.length > 255) return null
+  const sections = numericSections(code, true).map(section => {
+    const kind = classifyDateFormat(section.code)
+    const visible = section.tokens.filter(t => !t.lit).map(t => t.s).join("")
+    const supported = kind
+      ? !/[a-z0-9#?%]/i.test(visible.replace(/AM\/PM|A\/P|a{3,4}|s{1,2}(?:\.0+)?|h{1,2}|m{1,2}|d{1,4}|y{1,4}/gi, "")) && !/m{3}/i.test(visible)
+      : !/[a-z1-9/]|\..*\./i.test(visible) && (/[0#?]/.test(visible) || /["\\]/.test(section.code) || visible.trim() === "-")
+    return { ...section, kind, supported, pattern: kind ? null : sectionDigitPattern(section.code) }
+  })
+  if (!sections.some(s => s.supported)) return null
+  return raw => {
+    const n = Number(raw)
+    if (!Number.isFinite(n) || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim())) return null
+    const picked = pickSection(n, sections)
+    if (!picked?.section.supported) return null
+    const { section, sign } = picked
+    let text: string | null
+    if (section.kind) {
+      if (n < 0) return null
+      text = section.kind.startsWith("elapsed") ? dateSerialToIso(n, date1904, section.kind)
+        : formatDateTime(n, section.code, date1904, true)
+    } else {
+      if (Number.isInteger(n) && Math.abs(n) >= 1e15) return null
+      const pattern = section.pattern
+      if (pattern?.includes("#") && Number.isInteger(n) && hasEmptyGroup(String(Math.abs(n)).length, pattern)) return null
+      text = numericSectionText(n, section, sign)
+    }
+    return text ? escapeLiteralTags(escapeLiteralDollar(text)) : null
+  }
+}
+
+export function numberFormat(id: number, custom: Map<number, string>, date1904: boolean, options?: ParseOptions): NumberFormat | null {
+  const code = custom.get(id)
+  if (options?.xlsxFormat) {
+    const display = code ?? BUILTIN_DISPLAY.get(id)
+    if (display !== undefined) return displayNumberFormat(display, date1904)
+  }
+  const percent = options?.xlsxPercent === true
+  const kind = dateKindOfFmt(id, custom)
+  if (!kind) {
+    const pct = percent && percentDecimals(id, custom)
+    const digits = code ? digitFormat(code) : null
+    if (pct) return (raw, cleaned = raw) => percentText(raw, pct) ?? digits?.(cleaned) ?? null
+    return digits && ((raw, cleaned = raw) => digits(cleaned))
+  }
+  if (!code || BUILTIN_DATE_FMT.has(id) || !/;|\[[<>=]/.test(code)) return raw => dateSerialToIso(parseFloat(raw), date1904, kind)
+  const formats = numericSections(code).map(section => {
+    const kind = classifyDateFormat(section.code)
+    return { ...section, kind, percent: percent && hasPercent(section), digits: kind ? null : digitFormat(section.code) }
+  })
+  if (!formats.length) return null
+  return (raw, cleaned = raw) => {
+    const n = Number(raw)
+    if (!raw.trim() || !Number.isFinite(n)) return null
+    const pick = pickSection(n, formats)
+    if (!pick) return null
+    const { section, sign } = pick
+    if (section.kind) return dateSerialToIso(n, date1904, section.kind)
+    if (section.percent) return numericSectionText(n, section, sign)
+    return section.digits?.(cleaned) ?? null
+  }
+}
+
+interface SheetStyles {
+  display: Map<number, NumberFormat>
+  implicit?: NumberFormat
+  originals?: Map<number, NonNullable<SheetCell["numberFormat"]>>
+}
+
+function unsignedId(value: string): number {
+  return /^\d+$/.test(value) && +value <= 0xffffffff ? +value : -1
+}
+
+function parseStyleXfs(xml: string, date1904: boolean, options: ParseOptions | undefined, hiding: HidingStyles, warnings: ParseWarning[]): SheetStyles {
   const doc = parseXml(xml, warnings, "xl/styles.xml")
-  if (hiding) readHidingStyles(doc, hiding)
+  readHidingStyles(doc, hiding)
   const customFormats = new Map<number, string>()
-  for (const el of getElements(doc.documentElement, "numFmt")) {
-    const id = parseInt(el.getAttribute("numFmtId") ?? "", 10)
+  const codes = options?.sheetCells ? new Map<number, string>() : undefined
+  for (const el of styleItems(doc, "numFmts", "numFmt")) {
+    const attr = el.getAttribute("numFmtId") ?? ""
+    const id = parseInt(attr, 10)
     if (isNaN(id)) continue
-    customFormats.set(id, el.getAttribute("formatCode") ?? "")
+    const code = el.getAttribute("formatCode") ?? ""
+    customFormats.set(id, code)
+    if (codes && id >= 0 && unsignedId(attr) === id && code) codes.set(id, decodeXstring(code, true))
   }
-  const dateXfs = new Map<number, DateKind>()
-  const cellXfsEls = getElements(doc.documentElement, "cellXfs")
-  if (cellXfsEls.length === 0) return dateXfs
-  const xfs = getElements(cellXfsEls[0], "xf")
+  const formats = new Map<number, NumberFormat>()
+  const originals: SheetStyles["originals"] = codes ? new Map() : undefined
+  const xfs = styleItems(doc, "cellXfs", "xf")
   for (let i = 0; i < xfs.length; i++) {
-    const fmtId = parseInt(xfs[i].getAttribute("numFmtId") ?? "", 10)
+    const attr = xfs[i].getAttribute("numFmtId") ?? ""
+    const fmtId = parseInt(attr, 10)
     if (isNaN(fmtId)) continue
-    const kind = dateKindOfFmt(fmtId, customFormats)
-    if (kind) dateXfs.set(i, kind)
-    const digits = digitXfs && customFormats.has(fmtId) ? digitFormat(customFormats.get(fmtId)!) : null
-    if (digits) digitXfs!.set(i, digits)
-    const pct = percentXfs ? percentDecimals(fmtId, customFormats) : null
-    if (pct) percentXfs!.set(i, pct)
+    const disabled = /^(?:0|false)$/.test(xfs[i].getAttribute("applyNumberFormat") ?? "")
+    if (originals && !disabled && fmtId >= 0 && unsignedId(attr) === fmtId) {
+      const code = codes?.get(fmtId)
+      originals.set(i, code ? { id: fmtId, code } : { id: fmtId })
+    }
+    if (options?.xlsxFormat && disabled) continue
+    const format = numberFormat(fmtId, customFormats, date1904, options)
+    if (format) formats.set(i, format)
   }
-  return dateXfs
+  return { display: formats, implicit: options?.xlsxFormat ? formats.get(0) : undefined, originals }
 }
 
 // ─── 시트 목록 파싱 ─────────────────────────────────────
@@ -593,16 +740,12 @@ interface SheetInfo {
   hidden: boolean
 }
 
-const NS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-const NS_REL_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships"
-
 function parseWorkbook(xml: string, warnings?: ParseWarning[]): { sheets: SheetInfo[]; date1904: boolean } {
   const doc = parseXml(xml, warnings, "xl/workbook.xml")
   const sheets: SheetInfo[] = []
-  const sheetElements = getElements(doc.documentElement, "sheet")
-  for (const el of sheetElements) {
+  for (const el of getElements(doc.documentElement, "sheet")) {
     sheets.push({
-      name: el.getAttribute("name") ?? `Sheet${sheets.length + 1}`,
+      name: decodeXstring(el.getAttribute("name") ?? `Sheet${sheets.length + 1}`),
       sheetId: el.getAttribute("sheetId") ?? "",
       rId: el.getAttributeNS(NS_REL, "id") ?? el.getAttributeNS(NS_REL_STRICT, "id") ?? el.getAttribute("r:id") ?? "",
       hidden: /^(?:veryH|h)idden$/.test(el.getAttribute("state") ?? ""),
@@ -634,19 +777,48 @@ function parseRels(xml: string, warnings?: ParseWarning[]): Map<string, string> 
  *  (행 폭과 무관하게 묶음 DOM 이 수십 MB 안 — 256K 자로 같은 시트 RSS 4.4GB → 0.7~0.9GB) */
 const CHUNK_CHARS = 1 << 18
 
+const CHUNK_TAGS = /<(\/?)(?:[^\s<>/:]+:)?(?:row|si|AlternateContent)(?=[\s/>])[^<>]*?(\/?)>/g
+
+function* xmlChunks(body: string, close: RegExp): Generator<string> {
+  if (body.length <= CHUNK_CHARS) { yield body; return }
+  const tags = body.includes("AlternateContent") ? CHUNK_TAGS : close
+  let start = 0, depth = 0
+  for (const m of body.matchAll(tags)) {
+    if (m[1] !== undefined && !m[2]) depth += m[1] ? -1 : 1
+    const end = m.index + m[0].length
+    if (depth || end - start < CHUNK_CHARS) continue
+    yield body.slice(start, end)
+    start = end
+  }
+  if (start < body.length) yield body.slice(start)
+}
+
 /**
  * 시트 XML 을 행 묶음 문서 문자열로 자른다 — 묶음마다 루트 여는 태그(네임스페이스 선언)와 sheetData 여는 태그를 다시 씌워
  * 행 안 해석(접두어·엔티티)은 통째 파싱과 같다. 마지막 묶음은 sheetData 뒤(병합 목록)를 담은 문서. sheetData 가 없거나
  * 행 경계 문자열이 글로 끼어들 수 있는 CDATA·주석이 sheetData 안에 있으면 통째로 한 묶음
  */
 function* sheetXmlChunks(xml: string): Generator<string> {
-  const root = /<([\w.-]+:)?worksheet\b[^>]*>/.exec(xml)
-  const sd = /<(([\w.-]+:)?sheetData)\b[^>]*?(\/?)>/.exec(xml)
-  if (!root || !sd || sd.index < root.index) { yield xml; return }
-  const rootClose = `</${root[1] ?? ""}worksheet>`
+  const tags = /<!--|<!\[CDATA\[|<((?:[\w.-]+:)?(worksheet|sheetData))(?=[\s/>])[^<>]*?(\/?)>/g
+  let root, sd
+  for (let m = tags.exec(xml); m; m = tags.exec(xml)) {
+    if (!m[1]) {
+      const end = xml.indexOf(m[0] === "<!--" ? "-->" : "]]>", tags.lastIndex)
+      if (end < 0) break
+      tags.lastIndex = end + 3
+    } else if (m[2] === "worksheet") root ??= m
+    else { sd = m; break }
+  }
+  if (!root || !sd) { yield xml; return }
+  const rootClose = `</${root[1]}>`
   // 병합 목록을 담는 마지막 묶음에는 sheetData 앞 부분도 싣는다 — 스키마(CT_Worksheet) 순서상 mergeCells 는 sheetData 뒤지만
   // 앞에 두는 생성기도 있고, 통째 파싱하던 종전 파서는 위치와 무관하게 읽었다
   const head = xml.slice(root.index + root[0].length, sd.index)
+  if (head.includes("AlternateContent")) {
+    let depth = 0
+    for (const m of head.matchAll(CHUNK_TAGS)) if (!m[2]) depth += m[1] ? -1 : 1
+    if (depth > 0) { yield xml; return }
+  }
   if (sd[3] === "/") { yield root[0] + head + xml.slice(sd.index + sd[0].length); return }
   const bodyStart = sd.index + sd[0].length
   const sdClose = `</${sd[1]}>`
@@ -654,42 +826,75 @@ function* sheetXmlChunks(xml: string): Generator<string> {
   const cdata = xml.indexOf("<![CDATA[", bodyStart), comment = xml.indexOf("<!--", bodyStart)
   if (bodyEnd < 0 || (cdata >= 0 && cdata < bodyEnd) || (comment >= 0 && comment < bodyEnd)) { yield xml; return }
   const wrap = (body: string) => `${root[0]}${sd[0]}${body}${sdClose}${rootClose}`
-  const rowEnd = /<\/(?:[\w.-]+:)?row>/g
-  rowEnd.lastIndex = bodyStart
-  let start = bodyStart
-  for (let m = rowEnd.exec(xml); m && m.index < bodyEnd; m = rowEnd.exec(xml)) {
-    if (rowEnd.lastIndex - start < CHUNK_CHARS) continue
-    yield wrap(xml.slice(start, rowEnd.lastIndex))
-    start = rowEnd.lastIndex
-  }
-  if (start < bodyEnd) yield wrap(xml.slice(start, bodyEnd))
+  for (const chunk of xmlChunks(xml.slice(bodyStart, bodyEnd), /<\/(?:[\w.-]+:)?row>/g)) yield wrap(chunk)
   yield root[0] + head + xml.slice(bodyEnd + sdClose.length)
 }
 
+function sourceFormula(cell: SourceCell, f: Element, formula: string): void {
+  cell.formula = formula.trim() ? formula : true
+  const kind = f.getAttribute("t")
+  if (kind !== "shared" && kind !== "array") return
+  const info: NonNullable<SheetCell["formulaInfo"]> = { kind }
+  cell.formulaInfo = info
+  const index = unsignedId(f.getAttribute("si") ?? "")
+  if (kind === "shared" && index >= 0) info.index = index
+  const ref = f.getAttribute("ref")
+  if (!ref) return
+  const m = parseMergeRef(ref)
+  if (m && m.r1 >= 0 && m.r1 <= cell.row && cell.row <= m.r2 && m.r2 < MAX_SHEET_ROWS
+      && m.c1 <= cell.col && cell.col <= m.c2 && m.c2 < MAX_SHEET_COLS) info.ref = ref
+}
+
 /** 워크시트 XML → 행별 칸 글(희소, 행 번호 → 열별 글) + 병합. 표로 펼치는 건 sheet-blocks. 글을 안 보이게 하는 것은 hides 에 모은다 */
-function parseWorksheet(
+async function parseWorksheet(
   xml: string,
-  sharedStrings: string[],
-  dateXfs: Map<number, DateKind>,
-  date1904: boolean,
+  loadStrings: () => Promise<RichText[]>,
+  styles: SheetStyles,
   warnings: ParseWarning[] | undefined,
   part: string | undefined,
-  digitXfs: Map<number, DigitFormat> | undefined,
-  percentXfs: Map<number, PercentDigits> | undefined,
   hiding: HidingStyles,
   hides: SheetHides,
-): { rows: Map<number, string[]>; merges: SheetMerge[]; maxCol: number; links: SheetLink[]; lost: number } {
+  pageNumber: number,
+  collector?: SheetCells,
+) {
+  let sharedStrings: RichText[] | undefined
   const rows = new Map<number, string[]>()
-  let lost = 0 // 공유 문자열에 없는 번호를 가리켜 글을 잃은 칸
+  const lost = { count: 0, row: MAX_SHEET_ROWS }
   const links: SheetLink[] = [] // HYPERLINK 수식 칸의 주소
+  const sharedLinks = new Map<number, { range: SheetMerge; target: string; label?: string }>()
+  let sharedChars = MAX_RANGE_CHARS
   let maxCol = -1
   let prevRow = -1 // 직전 행 번호 — r 부재 행의 순차 유도용 (ECMA-376: r은 optional)
-  let doc: Document | undefined // 마지막 묶음 — sheetData 뒤(병합 목록)가 담긴 문서
+  let lastChunkRoot: Element | undefined
+
+  // 공유 수식은 첫 칸에만 식을 쓴다. 같은 시트·si·ref 안에서만 상수 주소와 결과가 없을 때 쓸 상수 글을 이어받는다.
+  function formulaLink(f: Element, formula: string, pos: { row: number; col: number }, cached?: string): ReturnType<typeof hyperlinkFormula> {
+    const link = hyperlinkFormula(formula)
+    if (f.getAttribute("t") !== "shared") return link
+    const si = f.getAttribute("si") ?? ""
+    if (unsignedId(si) < 0) return link
+    if (formula) {
+      sharedLinks.delete(+si)
+      const range = parseMergeRef(f.getAttribute("ref") ?? "")
+      if (link && range && range.r1 === pos.row && range.c1 === pos.col
+        && range.r2 < MAX_SHEET_ROWS && range.c2 < MAX_SHEET_COLS) {
+        sharedLinks.set(+si, { range, ...link })
+      }
+      return link
+    }
+    const shared = sharedLinks.get(+si)
+    if (!shared || f.hasAttribute("ref")) return null
+    const { range, target, label } = shared
+    const text = cached ?? label
+    if (!text || pos.row < range.r1 || pos.row > range.r2 || pos.col < range.c1 || pos.col > range.c2) return null
+    sharedChars -= text.length + target.length
+    return sharedChars > 0 ? shared : null
+  }
 
   // 데이터 행 파싱 (행 묶음마다)
   for (const chunk of sheetXmlChunks(xml)) {
-    doc = parseXml(chunk, warnings, part)
-    const rowEls = getElements(doc.documentElement, "row")
+    lastChunkRoot = parseXml(chunk, warnings, part).documentElement
+    const rowEls = getElements(lastChunkRoot, "row")
     for (const rowEl of rowEls) {
       const rAttr = rowEl.getAttribute("r")
       const rowNum = rAttr !== null ? parseInt(rAttr, 10) - 1 : prevRow + 1
@@ -710,46 +915,47 @@ function parseWorksheet(
         const type = cellEl.getAttribute("t")
         const vElements = getElements(cellEl, "v")
         const fElements = getElements(cellEl, "f")
+        const sAttr = cellEl.getAttribute("s")
+        const target = collector?.full ? undefined : collector
         let value = "", runs: TextRun[] | undefined
+        let source: string | undefined
 
         if (vElements.length > 0) {
-          const raw = getTextContent(vElements[0])
+          source = vElements[0].textContent ?? ""
+          const raw = source.trim()
           if (type === "s") {
-            // shared string
-            const idx = parseInt(raw, 10)
-            value = sharedStrings[idx] ?? ""
+            sharedStrings ??= await loadStrings()
+            const idx = unsignedId(raw)
+            const shared = sharedStrings[idx]
+            source = typeof shared === "string" ? shared : shared?.raw
+            value = typeof shared === "string" ? shared : shared?.text ?? ""
             runs = hiding.runs.get(idx)
-            if (sharedStrings[idx] === undefined) lost++
+            if (shared === undefined) {
+              lost.count++
+              lost.row = Math.min(lost.row, pos.row + 1)
+            }
           } else if (type === "b") {
             value = raw === "1" ? "TRUE" : "FALSE"
           } else if (type === "str") {
             // 수식 결과 글도 공유 문자열·XLS 와 같은 글이다(종전엔 원문 그대로라 "$10 ~ $20" 이 수식으로 읽혔다)
             value = cellText(raw)
+            if (target) source = decodeXstring(source, true)
           } else {
             value = raw
             if (type === null || type === "n") {
               // 숫자값 부동소수점 아티팩트 정리 (9895607.8000000007 → 9895607.8). 수식 결과 문자열(t="str")의 "1E5"·"1.50" 은 글자라 그대로
               value = cleanNumericValue(raw)
-              // 날짜 서식 셀(s → cellXfs 날짜 판정)은 시리얼 → ISO 문자열
-              const sAttr = cellEl.getAttribute("s")
-              const kind = sAttr !== null ? dateXfs.get(parseInt(sAttr, 10)) : undefined
-              if (kind) {
-                const iso = dateSerialToIso(parseFloat(raw), date1904, kind)
-                if (iso) value = iso
-              } else if (sAttr !== null && percentXfs?.has(parseInt(sAttr, 10))) {
-                // 백분율 서식은 화면처럼 (원시 소수 0.25 가 나갔다)
-                value = percentText(raw, percentXfs.get(parseInt(sAttr, 10))!) ?? value
-              } else if (sAttr !== null && digitXfs?.size) {
-                const filled = digitXfs.get(parseInt(sAttr, 10))?.(value)
-                if (filled) value = filled
-              }
+              const format = sAttr === null ? styles.implicit : styles.display.get(parseInt(sAttr, 10))
+              value = format?.(raw, value) ?? value
             }
           }
         } else if (type === "inlineStr") {
           // <is><t>text</t></is>
           const isEl = getElements(cellEl, "is")
           if (isEl.length > 0) {
-            value = collectRichText(isEl[0])
+            const inline = collectRichText(isEl[0], !!target)
+            source = typeof inline === "string" ? inline : inline.raw
+            value = typeof inline === "string" ? inline : inline.text
             runs = textRuns(isEl[0], hiding.palette, cellText)
           }
         }
@@ -757,9 +963,18 @@ function parseWorksheet(
         // 계산한 적 없는 수식만 수식으로 보인다. t="str" 의 빈 값은 =IF(B3="","",…) 가 낸 빈칸이다(종전엔 빈칸 자리에 수식 글이 나갔다).
         // t 없는 <v></v> 는 값을 저장하지 않는 프로그램이 쓴 꼴이라 수식, t="str" 이어도 <v> 가 아예 없으면 결과가 없어 수식이다.
         // 공유 수식은 둘째 칸부터 <f/> 에 글이 없다("=" 하나만 나갔다)
-        const computedEmpty = type === "str" && vElements.length > 0
-        const formula = fElements.length > 0 ? getTextContent(fElements[0]) : ""
-        const link = hyperlinkFormula(formula), uncomputed = !value && !computedEmpty && formula.trim() !== ""
+        const computed = value !== "" || (type === "str" && vElements.length > 0)
+        const expression = fElements[0]?.textContent ?? ""
+        if (target) {
+          const cell: SourceCell = { pageNumber, row: pos.row, col: pos.col }
+          const format = styles.originals?.get(sAttr === null ? 0 : unsignedId(sAttr))
+          if (format) cell.numberFormat = format
+          if (fElements.length) sourceFormula(cell, fElements[0], expression)
+          addXmlCell(target, cell, type ?? "n", source)
+        }
+        const formula = expression.trim()
+        const link = fElements.length ? formulaLink(fElements[0], formula, pos, computed ? value : undefined) : null
+        const uncomputed = !computed && (formula !== "" || link?.label !== undefined)
         // HYPERLINK 의 결과는 둘째 인자 그대로라 상수면 계산한 적이 없어도 화면 글을 안다
         if (uncomputed) value = link?.label !== undefined ? cellText(link.label) : `=${cellText(formula)}`
         // 수식 글을 낸 칸은 주소가 글에 보이니 두지 않는다. "#시트!A1" 은 이 문서 안 위치라 바깥 주소가 아니다
@@ -769,7 +984,7 @@ function parseWorksheet(
         let row = rows.get(pos.row)
         if (!row) rows.set(pos.row, (row = []))
         row[pos.col] = value
-        const look = hiding.xfs.get(+(cellEl.getAttribute("s") ?? 0))
+        const look = hiding.xfs.get(+(sAttr ?? 0))
         if (value && (look || runs)) markCell(hides, pos.row, pos.col, look, type === "b" || type === "e" ? "other" : type === null || type === "n" || type === "d" ? "number" : "text", runs)
 
         if (pos.col > maxCol) maxCol = pos.col
@@ -777,27 +992,19 @@ function parseWorksheet(
     }
   }
 
-  if (doc) readSheetHides(doc.documentElement, hiding.dxfs, hides)
+  if (lastChunkRoot) readSheetHides(lastChunkRoot, hiding.dxfs, hides)
 
   // 병합 셀 파싱
   const merges: SheetMerge[] = []
-  const mergeCellElements = doc ? getElements(doc.documentElement, "mergeCell") : []
+  const mergeCellElements = lastChunkRoot ? getElements(lastChunkRoot, "mergeCell") : []
   for (const el of mergeCellElements) {
     const ref = el.getAttribute("ref")
     if (!ref) continue
     const m = parseMergeRef(ref)
-    // 범위 클램프 — 거대 mergeCell 하나로 병합 맵 폭주 방지 (덮인 칸 표시는 sheet-blocks 가 펼칠 범위 안만)
-    if (m) {
-      merges.push({
-        r1: Math.min(m.startRow, MAX_SHEET_ROWS - 1),
-        c1: Math.min(m.startCol, MAX_SHEET_COLS - 1),
-        r2: Math.min(m.endRow, MAX_SHEET_ROWS - 1),
-        c2: Math.min(m.endCol, MAX_SHEET_COLS - 1),
-      })
-    }
+    if (m) merges.push(clipSheetMerge(m))
   }
 
-  return { rows, merges, maxCol, links, lost }
+  return { rows, merges, maxCol, links, lost, root: lastChunkRoot }
 }
 
 /** 시트의 표 서식(xl/tables/tableN.xml)이 칠하는 범위들 */
@@ -819,11 +1026,15 @@ export async function parseXlsxDocument(
   options?: ParseOptions,
   sheetText?: SheetTextBudget,
 ): Promise<InternalParseResult> {
-  // ZIP bomb 사전 검사
-  precheckZipSize(buffer, MAX_DECOMPRESS_SIZE)
+  // 비압축 크기는 관계 파일까지 모두 센다. 모든 파트에 짝이 있어도 엔트리는 상한의 두 배까지다.
+  const { entryCount } = precheckZipSize(buffer, MAX_DECOMPRESS_SIZE, MAX_XLSX_ENTRIES * 2)
 
   const warnings: ParseWarning[] = []
   const zip = await openOoxml(buffer, "xlsx", warnings)
+  if (entryCount > MAX_XLSX_ENTRIES) {
+    const count = entryCount - pairedExternalLinkRels(zip)
+    if (count > MAX_XLSX_ENTRIES) throw new KordocError(`ZIP 엔트리 수 초과: ${count} (최대 ${MAX_XLSX_ENTRIES})`)
+  }
 
   // XLSX 구조 검증
   const workbookFile = zip.file("xl/workbook.xml")
@@ -831,26 +1042,19 @@ export async function parseXlsxDocument(
     throw new KordocError("유효하지 않은 XLSX 파일: xl/workbook.xml이 없습니다")
   }
 
-  // 1. 공유 문자열 로드
-  const ssFile = zip.file("xl/sharedStrings.xml")
-  let stringsXml = ssFile ? await readZipEntry(ssFile, "xml") : ""
-  const sharedStrings = stringsXml ? parseSharedStrings(stringsXml, warnings) : []
-
-  // 2. 시트 목록 로드
+  // 1. 시트 목록 로드
   const { sheets, date1904 } = parseWorkbook(await readZipEntry(workbookFile, "xml"), warnings)
   if (sheets.length === 0) {
     throw new KordocError("XLSX 파일에 시트가 없습니다")
   }
 
-  // 2.5 스타일 로드 — 날짜 서식 xf 판정 (실패 시 날짜 변환만 생략)
-  let dateXfs = new Map<number, DateKind>()
-  const digitXfs = new Map<number, DigitFormat>()
-  const percentXfs = new Map<number, PercentDigits>()
+  const collector = options?.sheetCells ? new SheetCells(warnings) : undefined
+  let styles: SheetStyles = { display: new Map() }
   const hiding = hidingStyles()
   const stylesFile = zip.file("xl/styles.xml")
   if (stylesFile) {
     try {
-      dateXfs = parseStyleDateXfs(await readZipEntry(stylesFile, "xml"), warnings, digitXfs, options?.xlsxPercent ? percentXfs : undefined, hiding)
+      styles = parseStyleXfs(await readZipEntry(stylesFile, "xml"), date1904, options, hiding, warnings)
     } catch {
       // 날짜 판정 실패해도 파싱은 계속 — 대신 날짜 셀이 시리얼 숫자로 노출됨을 경고로 남긴다
       warnings.push({
@@ -860,8 +1064,13 @@ export async function parseXlsxDocument(
     }
   }
 
-  hiding.runs = sharedTextRuns(stringsXml, hiding)
-  stringsXml = ""
+  // 공유 문자열과 조각 서식을 같은 번호로 읽는다.
+  const ssFile = zip.file("xl/sharedStrings.xml")
+  let strings: Promise<RichText[]> | undefined
+  const loadStrings = () => strings ??= ssFile
+    ? readZipEntry(ssFile, "xml").then(xml => parseSharedStrings(xml, hiding, !!collector, warnings))
+    : Promise.resolve([])
+  if (options?.pages === undefined) await loadStrings()
 
   // 3. 관계 매핑 (rId → 파일 경로)
   let relsMap = new Map<string, string>()
@@ -869,21 +1078,16 @@ export async function parseXlsxDocument(
   if (relsFile) {
     relsMap = parseRels(await readZipEntry(relsFile, "xml"), warnings)
   }
+  // 통합 문서가 옮겨졌거나 관계가 일부라도 있으면 번호로 짐작한 파일은 다른 탭의 것일 수 있다.
+  const canUseSheetOrder = workbookFile.name.toLowerCase() === "xl/workbook.xml" && relsMap.size === 0 && sheets.every(({ sheetId, rId }, i) =>
+    (!sheetId || sheetId === String(i + 1)) && (!rId || rId === `rId${i + 1}`))
 
   // 4. 페이지 필터
-  let pageFilter: Set<number> | null = null
-  if (options?.pages) {
-    const { parsePageRange } = await import("../page-range.js")
-    pageFilter = parsePageRange(options.pages, sheets.length)
-  }
+  const { pages, pageCount } = selectSheets(sheets.length, options?.pages, warnings)
 
   // 5. 각 시트 파싱
   const blocks: IRBlock[] = []
   const memos: MemoNote[] = []
-  const processedSheets = Math.min(sheets.length, MAX_SHEETS)
-  // 상한을 넘는 시트는 빠진다는 것을 알린다 (101번째 시트부터 글이 경고 없이 빠졌다)
-  const capWarning = sheetCapWarning(sheets.length)
-  if (capWarning) warnings.push(capWarning)
   const textBudget: SheetTextBudget = sheetText ?? { left: MAX_SHEET_TEXT }
   const partReads = sheetPartReads()
   // 그림: QR(qrCodes)은 images: false 여도 그림을 읽는다(바이트는 parse() 가 뗀다, DOCX·ODT 와 같다)
@@ -891,37 +1095,33 @@ export async function parseXlsxDocument(
   // 읽은 시트 파트 → 처음 읽은 시트 이름. 시트 여럿이 같은 파트를 가리키면(관계 Target 이 같다) 같은 표를 시트 수만큼 다시 만들었다(658KB 별칭 30개 31초·1.9GB)
   const readParts = new Map<string, string>()
   const invisible = invisibleLog()
-  for (let i = 0; i < processedSheets; i++) {
-    if (pageFilter && !pageFilter.has(i + 1)) continue
-
+  for (const page of pages) {
+    const i = page - 1
     const sheet = sheets[i]
-    options?.onProgress?.(i + 1, processedSheets)
+    options?.onProgress?.(page, pageCount)
 
     // 시트 파일 경로 결정("./"·".." 정규화 + "xl/" 중복 접두어 하위 호환)
     const rawTarget = relsMap.get(sheet.rId)
-    let sheetPath: string
-    if (rawTarget) {
-      const normalized = resolvePart("xl/workbook.xml", rawTarget)
-      if (!zip.file(normalized) && rawTarget.startsWith("xl/")) {
-        const legacy = resolvePart("", rawTarget)
-        sheetPath = zip.file(legacy) ? legacy : normalized
-      } else {
-        sheetPath = normalized
-      }
-    } else {
-      sheetPath = `xl/worksheets/sheet${i + 1}.xml`
-    }
-
-    const sheetFile = zip.file(sheetPath)
-    if (!sheetFile) {
+    if (!rawTarget && !canUseSheetOrder) {
       warnings.push({
         page: i + 1,
-        message: `시트 "${sheet.name}" 파일을 찾을 수 없습니다: ${sheetPath}`,
+        message: `시트 "${sheet.name}"의 관계가 없어 파일을 확인할 수 없습니다`,
         code: "PARTIAL_PARSE",
       })
       continue
     }
-    const first = readParts.get(sheetFile.name) // 대소문자만 다른 관계 이름도 같은 파트다
+    const target = rawTarget ? resolvePart(workbookFile.name, rawTarget) : `xl/worksheets/sheet${i + 1}.xml`
+    const sheetFile = zip.file(target) ?? (rawTarget?.startsWith("xl/") ? zip.file(resolvePart("", rawTarget)) : null)
+    if (!sheetFile) {
+      warnings.push({
+        page: i + 1,
+        message: `시트 "${sheet.name}" 파일을 찾을 수 없습니다: ${target}`,
+        code: "PARTIAL_PARSE",
+      })
+      continue
+    }
+    const sheetPath = sheetFile.name
+    const first = readParts.get(sheetPath)
     if (first !== undefined) {
       warnings.push({
         page: i + 1,
@@ -930,19 +1130,21 @@ export async function parseXlsxDocument(
       })
       continue
     }
-    readParts.set(sheetFile.name, sheet.name)
+    readParts.set(sheetPath, sheet.name)
 
     try {
       const sheetXml = await readZipEntry(sheetFile, "xml")
       const hides = sheetHides(sheet.hidden)
-      const { rows, merges, maxCol, links, lost } = parseWorksheet(sheetXml, sharedStrings, dateXfs, date1904, warnings, sheetPath, digitXfs, percentXfs, hiding, hides)
-      if (lost) warnings.push({ page: i + 1, message: `시트 "${sheet.name}": 공유 문자열에 없는 번호를 가리키는 칸 ${lost}개의 글을 읽지 못했습니다`, code: "PARTIAL_PARSE" })
+      const { rows, merges, maxCol, links, lost, root } = await parseWorksheet(sheetXml, loadStrings, styles, warnings, sheetPath, hiding, hides, i + 1, collector)
+      if (lost.count) warnings.push({ page: i + 1, row: lost.row, sheetIssue: "cell", message: `시트 "${sheet.name}": 공유 문자열에 없는 번호를 가리키는 칸 ${lost.count}개의 글을 읽지 못했습니다`, code: "PARTIAL_PARSE" })
       if (hides.cells.size) hides.painted.push(...await tablePaints(zip, sheetPath))
       const unseen = invisibleCells(rows, merges, hides)
-      await applySheetLinks(zip, sheetPath, sheetXml, rows, links)  // 칸 하이퍼링크·HYPERLINK 수식 → "[글](주소)"
+      if (options?.xlsxLinks !== false) await applySheetLinks(zip, sheetPath, root, rows, links)
       const sheetBlocks = sheetToBlocks(sheet.name, rows, maxCol, merges, i, warnings, options?.keepTrailingEmptyCols, textBudget)
       for (const b of sheetBlocks) blocks.push(b) // 표 칸 예산에 걸린 시트는 칸 글 문단 수십만 개라 펼침 인자로 넘기지 않는다
-      noteSheetInvisible(invisible, unseen, i + 1, sheetBlocks.find(b => b.type === "table"))
+      const tableBlock = sheetBlocks.find(b => b.type === "table")
+      if (sheet.hidden && tableBlock?.table) tableBlock.table.sourceSheetHidden = true
+      noteSheetInvisible(invisible, unseen, i + 1, tableBlock)
       // charts 옵션을 켰을 때만. 원본 표 구조 모드(layoutTables "keep")는 내지 않는다 — 표 서수가 시트 표와 어긋난다
       const repeats = partReads.repeats, cut = textBudget.shapeCut ?? 0
       if (options?.charts && options.layoutTables !== "keep") {
@@ -997,9 +1199,7 @@ export async function parseXlsxDocument(
   }
 
   // 6. 메타데이터 추출
-  const metadata: DocumentMetadata = {
-    pageCount: processedSheets,
-  }
+  const metadata: DocumentMetadata = { pageCount }
   const coreFile = zip.file("docProps/core.xml")
   if (coreFile) {
     try {
@@ -1015,6 +1215,7 @@ export async function parseXlsxDocument(
 
   return {
     markdown, blocks, metadata, warnings: warnings.length > 0 ? warnings : undefined,
+    ...(collector ? { sheetCells: collector.cells } : {}),
     ...(pictures.images.length ? { images: pictures.images } : {}),
     ...(located.length ? { memos: located } : {}),
   }

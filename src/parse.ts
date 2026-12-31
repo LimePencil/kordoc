@@ -6,14 +6,16 @@ import { toHtmlTables } from "./html-tables.js"
 import { htmlCellLinks } from "./html-cell-links.js"
 import { memosMarkdown } from "./memo-notes.js"
 import { readInputFile } from "./shared/input-file.js"
-import { detectFormat, detectZipFormat, inspectOle2Format, inspectZipFormat, isZipFile, pdfHeaderOffset, unsupportedImageName } from "./detect.js"
+import { detectFormat, detectZipFormat, inspectOle2Format, inspectZipFormat, isXmlSpreadsheet, isZipFile, pdfHeaderOffset, unsupportedImageName } from "./detect.js"
 import { parseHwpxDocument } from "./hwpx/parser.js"
 import { parseHwp5Document } from "./hwp5/parser.js"
 import { parseHwp3Document } from "./hwp3/parser.js"
 import { isComFallbackAvailable, extractTextViaCom, comResultToParseResult } from "./hwpx/com-fallback.js"
 import { isDistributionSentinel } from "./hwp5/sentinel.js"
 import { parseXlsxDocument } from "./xlsx/parser.js"
-import { parseXlsDocument } from "./xls/parser.js"
+import { selectSheets } from "./xlsx/sheet-blocks.js"
+import { parseXmlSpreadsheet } from "./xls/spreadsheet-xml.js"
+import { parseXlsDocument, UnsupportedXlsVersionError } from "./xls/parser.js"
 import { parsePptDocument } from "./ppt/parser.js"
 import { parseDocxDocument } from "./docx/parser.js"
 import { splitPagedBlocks } from "./docx/page-breaks.js"
@@ -123,9 +125,11 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
     else if ((result.fileType === "hwp" || result.fileType === "hwpx") && (result.metadata?.pageMode === "layout" || result.metadata?.pageMode === "reflow")) attachRowPages(result.blocks, "layout", result.warnings)
   }
   let out = result
-  const selectedPages = result.success && opts.pages && result.pageCount
-    ? parsePageRange(opts.pages, result.pageCount)
-    : undefined
+  let selectedPages: Set<number> | undefined
+  if (result.success && result.pageCount && opts.pages !== undefined) {
+    if (result.fileType === "xls" || result.fileType === "xlsx") selectedPages = selectSheets(result.pageCount, opts.pages).pages
+    else if (opts.pages) selectedPages = parsePageRange(opts.pages, result.pageCount)
+  }
   if (result.success && selectedPages?.size === 0) {
     out = { ...result, warnings: [...(result.warnings ?? []), { code: "PARTIAL_PARSE", message: `요청한 쪽 범위(${opts.pages})가 문서 쪽(1~${result.pageCount})과 겹치지 않습니다` }] }
   }
@@ -246,6 +250,8 @@ async function dispatch(
       if (other) return { success: false, fileType: "unknown", error: other, code: ole2Format === "encrypted-ooxml" ? "ENCRYPTED" : "UNSUPPORTED_FORMAT" }
       return parseHwp(buffer, opts)
     }
+    case "xls":
+      return parseXls(buffer, opts)
     case "hwp3":
       return parseHwp3(buffer, opts)
     case "hwpml":
@@ -615,14 +621,14 @@ export async function parseXlsx(buffer: ArrayBuffer, options?: ParseOptions): Pr
   const optionError = rejectedOptions(options)
   if (optionError) return { success: false, fileType: "xlsx", error: optionError }
   try {
-    const { markdown, blocks, metadata, warnings, memos, images } = await parseXlsxDocument(buffer, options)
+    const { markdown, blocks, metadata, warnings, memos, images, sheetCells } = await parseXlsxDocument(buffer, options)
     // 그림 QR·빈 그림 빼기·형식 바꾸기는 DOCX·PPTX 와 같다
     const budget = newPixelBudget()
     const qr = await withImageQr(blocks, markdown, warnings, images, options, budget)
     const blank = await withoutBlankImages(blocks, qr.markdown, qr.warnings, images, options, budget)
     const webp = await withImageFormat(blocks, blank.markdown, blank.warnings, images, options, budget)
     const md = options?.memos && memos?.length ? webp.markdown + memosMarkdown(memos) : webp.markdown
-    return scriptsOff({ success: true, fileType: "xlsx", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }, options?.scriptTags === false)
+    return scriptsOff({ success: true, fileType: "xlsx", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(sheetCells ? { sheetCells } : {}), ...(memos?.length ? { memos } : {}) }, options?.scriptTags === false)
   } catch (err) {
     return { success: false, fileType: "xlsx", error: sanitizeError(err), code: classifyError(err) }
   }
@@ -654,16 +660,18 @@ export async function parseXls(buffer: ArrayBuffer, options?: ParseOptions): Pro
   const optionError = rejectedOptions(options)
   if (optionError) return { success: false, fileType: "xls", error: optionError }
   try {
-    const { markdown, blocks, metadata, warnings, memos, images } = await parseXlsDocument(buffer, options)
+    const { markdown, blocks, metadata, warnings, memos, images, sheetCells } = isXmlSpreadsheet(buffer)
+      ? parseXmlSpreadsheet(buffer, options)
+      : await parseXlsDocument(buffer, options)
     // 그림 QR·빈 그림 빼기·형식 바꾸기는 PPT·PPTX 와 같다
     const budget = newPixelBudget()
     const qr = await withImageQr(blocks, markdown, warnings, images, options, budget)
     const blank = await withoutBlankImages(blocks, qr.markdown, qr.warnings, images, options, budget)
     const webp = await withImageFormat(blocks, blank.markdown, blank.warnings, images, options, budget)
     const md = options?.memos && memos?.length ? webp.markdown + memosMarkdown(memos) : webp.markdown
-    return scriptsOff({ success: true, fileType: "xls", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }, options?.scriptTags === false)
+    return scriptsOff({ success: true, fileType: "xls", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(sheetCells ? { sheetCells } : {}), ...(memos?.length ? { memos } : {}) }, options?.scriptTags === false)
   } catch (err) {
-    return { success: false, fileType: "xls", error: sanitizeError(err), code: classifyError(err) }
+    return { success: false, fileType: "xls", error: sanitizeError(err), code: err instanceof UnsupportedXlsVersionError ? "UNSUPPORTED_FORMAT" : classifyError(err) }
   }
 }
 

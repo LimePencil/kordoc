@@ -41,6 +41,8 @@ interface DirEntry {
 export interface LenientCfbContainer {
   /** 이름 기반 스트림 탐색. 디렉터리에 적힌 크기가 100MB 와 maxSize 를 다 넘으면 던진다 */
   findStream(path: string, maxSize?: number): Buffer | null
+  /** 루트 바로 아래에서 찾는다. 하위 저장소가 없으면 연결이 끊겨도 이름이 맞는 유일한 스트림을 허용한다 */
+  rootStreamName(pattern: RegExp): string | undefined
   hasStorage(path: string): boolean
   /** 디렉토리 엔트리 목록 */
   entries(): DirEntry[]
@@ -88,10 +90,10 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
     return firstSectorOffset + id * sectorSize
   }
 
-  function readSectorData(id: number): Buffer {
+  function readSectorData(id: number, size = sectorSize): Buffer {
     const off = sectorOffset(id)
-    if (off + sectorSize > data.length) return Buffer.alloc(0)
-    return data.subarray(off, off + sectorSize)
+    if (off + size > data.length) return Buffer.alloc(0)
+    return data.subarray(off, off + size)
   }
 
   // ── DIFAT → FAT 섹터 목록 ──
@@ -160,11 +162,10 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
       if (visited.size > MAX_CHAIN_LENGTH) break
       visited.add(current)
 
-      const buf = readSectorData(current)
-      const remaining = maxBytes - totalRead
-      chunks.push(remaining < sectorSize ? buf.subarray(0, remaining) : buf)
-      totalRead += Math.min(buf.length, remaining)
-      claim(Math.min(buf.length, remaining))
+      const buf = readSectorData(current, Math.min(sectorSize, maxBytes - totalRead))
+      chunks.push(buf)
+      totalRead += buf.length
+      claim(buf.length)
 
       current = current < fatTable.length ? fatTable[current] : END_OF_CHAIN
     }
@@ -279,8 +280,8 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
 
   // ── 경로 기반 탐색 ──
 
-  /** 스토리지의 자식 가운데 이름이 같은 엔트리 — 형제 트리를 따라간다 (순환·범위 밖 번호는 건너뛴다) */
-  function findChild(parent: DirEntry, name: string): DirEntry | null {
+  /** 스토리지의 자식 가운데 조건에 맞는 엔트리 — 형제 트리를 따라간다 (순환·범위 밖 번호는 건너뛴다) */
+  function findChild(parent: DirEntry, matches: (entry: DirEntry) => boolean): DirEntry | null {
     const pending = [parent.child]
     const visited = new Set<number>()
     while (pending.length) {
@@ -288,7 +289,7 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
       if (id === END_OF_CHAIN || id === FREE_SECT || id >= dirEntries.length || visited.has(id)) continue
       visited.add(id)
       const e = dirEntries[id]
-      if (e.name === name) return e
+      if (matches(e)) return e
       pending.push(e.left, e.right)
     }
     return null
@@ -305,10 +306,10 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
     if (root) {
       let current: DirEntry | null = root
       for (const part of parts) {
-        const next: DirEntry | null = current ? findChild(current, part) : null
+        const next: DirEntry | null = current ? findChild(current, e => e.name === part) : null
         current = next && next.type === 1 ? next : null
       }
-      const hit = current ? findChild(current, last) : null
+      const hit = current ? findChild(current, e => e.name === last) : null
       if (hit && (hit.type === 1 || hit.type === 2 || hit.type === 5)) return hit
     }
     const named = dirEntries.filter(e => e.name === last && (e.type === 1 || e.type === 2 || e.type === 5))
@@ -325,6 +326,15 @@ export function parseLenientCfb(data: Buffer): LenientCfbContainer {
       if (!entry || entry.type !== 2) return null
       const stream = readStreamData(entry, maxSize)
       return stream.length > 0 ? stream : null
+    },
+
+    rootStreamName(pattern) {
+      const matches = (e: DirEntry) => e.type === 2 && pattern.test(e.name)
+      const streams = dirEntries.filter(matches)
+      if (!streams.length) return
+      if (streams.length === 1 && !dirEntries.some(e => e.type === 1)) return streams[0].name
+      const root = dirEntries.find(e => e.type === 5)
+      return root && findChild(root, matches)?.name
     },
 
     hasStorage: path => findEntryByPath(path)?.type === 1,

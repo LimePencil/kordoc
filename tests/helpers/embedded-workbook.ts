@@ -1,8 +1,13 @@
-/** 다른 문서에 끼울 작은 .xlsx: 시트 이름 → 행(칸 글은 t="str" 값) */
 import JSZip from "jszip"
 
 const MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+export const XML_WORKBOOK = Buffer.from(`<s:Workbook xmlns:s="urn:schemas-microsoft-com:office:spreadsheet">
+  <s:Worksheet s:Name="자료"><s:Table><s:Row><s:Cell s:MergeAcross="1">
+    <s:Data s:Type="Number">42</s:Data>
+  </s:Cell></s:Row></s:Table></s:Worksheet>
+</s:Workbook>`)
 
 export async function workbook(sheets: Record<string, string[][]>, extra: Record<string, string | Uint8Array> = {}): Promise<Uint8Array> {
   const zip = new JSZip(), names = Object.keys(sheets)

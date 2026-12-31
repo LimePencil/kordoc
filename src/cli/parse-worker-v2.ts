@@ -68,6 +68,8 @@ const optionsSchema = z.object({
   qrCodes: z.boolean(),
   imageAlt: z.boolean(),
   xlsxPercent: z.boolean(),
+  xlsxFormat: z.boolean(),
+  sheetCells: z.boolean(),
   xlsxImages: z.boolean(),
   pptxOrder: z.enum(["xml", "position"]),
   charts: z.boolean(),
@@ -327,6 +329,10 @@ export async function runParseWorkerV2(opts: ParseWorkerV2Options = {}): Promise
     let options: ParseOptions
     try { options = toParseOptions(req.data.options, file) } catch (err) {
       await fail(id, (err as WorkerProtocolError).code, (err as Error).message)
+      continue
+    }
+    if (options.sheetCells && resultMode !== undefined) {
+      await fail(id, "INVALID_REQUEST", "options.sheetCells 가 true 이면 transport.result 를 생략하세요")
       continue
     }
     const result = await parseWorkerFile(file, options)

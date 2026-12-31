@@ -24,9 +24,9 @@ function summary(props: [number, Buffer][]): Buffer {
   const table = props.map(([id, v]) => { const row = Buffer.concat([u32(id), u32(at)]); at += v.length; return row })
   return Buffer.concat([head, u32(at), u32(props.length), ...table, ...props.map(([, v]) => v)])
 }
-function withSummary(stream?: Buffer): ArrayBuffer {
+function withSummary(stream?: Buffer, folder = "/"): ArrayBuffer {
   const cfb = CFB.read(BUDGET, { type: "buffer" })
-  if (stream) CFB.utils.cfb_add(cfb, "/\x05SummaryInformation", stream)
+  if (stream) CFB.utils.cfb_add(cfb, folder + "\x05SummaryInformation", stream)
   const out = CFB.write(cfb, { type: "buffer" }) as Buffer
   return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength) as ArrayBuffer
 }
@@ -46,6 +46,13 @@ describe("XLS 문서 정보", () => {
     assert.deepEqual(info, { title: "예산", author: "홍길동", keywords: ["a", "b", "c"], description: "note", createdAt: "2009-03-02T01:00:00Z", modifiedAt: "2010-04-16T17:51:42Z" })
     assert.ok(pageCount! > 0)
     assert.equal(r.markdown, (await read()).markdown, "시트 글은 그대로")
+  })
+
+  it("하위 개체의 제목을 통합 문서 제목으로 쓰지 않는다", async () => {
+    const child = summary([[2, lpstr(Buffer.from("Nested"))]])
+    const r = await parse(withSummary(child, "/ObjectPool/"))
+    assert.ok(r.success)
+    assert.equal(r.metadata?.title, undefined)
   })
 
   it("설명이 비면 주제(PPT·HWP 와 같다)", async () => {

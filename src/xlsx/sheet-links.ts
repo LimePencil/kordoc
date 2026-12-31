@@ -4,9 +4,7 @@
  * HYPERLINK("주소", 글) 수식 칸도 같은 꼴로: 주소는 <hyperlinks> 가 아니라 수식에만 있어 종전엔 글만 남고 주소가 빠졌다
  */
 import type JSZip from "jszip"
-import { getAttr } from "../docx/xml.js"
-import { childrenByLocalName } from "../shared/xml.js"
-import { DOMParser } from "../xml/dom.js"
+import { NS_REL, NS_REL_STRICT, sheetChildren } from "./markup.js"
 import { readRels } from "./sheet-charts.js"
 import { escapeLinkLabel, sanitizeHref } from "../utils.js"
 
@@ -50,33 +48,28 @@ export function hyperlinkFormula(formula: string): { target: string; label?: str
   return { target: link.text, ...(name?.end === arg.length ? { label: name.text } : {}) }
 }
 
-/** 시트 XML 의 <hyperlinks> 안 <hyperlink> 요소. 칸 자료(sheetData)까지 DOM 으로 만들지 않게 그 구간만 잘라 읽는다 */
-function hyperlinkElements(sheetXml: string): Element[] {
-  const tail = sheetXml.slice(Math.max(0, sheetXml.lastIndexOf("sheetData>")))
-  const open = /<(?:[\w.-]+:)?hyperlinks(?:\s[^<>]*)?>/.exec(tail)
-  if (!open) return []
-  const rest = tail.slice(open.index + open[0].length)
-  // 닫는 태그가 없는 깨진 시트는 남은 끝까지 본다
-  const end = rest.search(/<\/(?:[\w.-]+:)?(?:hyperlinks|worksheet)\s*>/)
-  const doc = new DOMParser().parseFromString(`<x>${end < 0 ? rest : rest.slice(0, end)}</x>`, "text/xml")
-  return childrenByLocalName(doc.documentElement as unknown as Element, "hyperlink")
+function hyperlinkId(el: Element): string | null {
+  const id = el.getAttributeNS(NS_REL, "id") ?? el.getAttributeNS(NS_REL_STRICT, "id")
+  if (id !== null) return id
+  const legacy = el.attributes.getNamedItem("r:id")
+  return legacy?.namespaceURI === null ? legacy.value : el.getAttribute("id")
 }
 
 /** 시트 XML 의 하이퍼링크를 rows(행 → 열별 글)에 입힌다. formulaLinks 는 HYPERLINK 수식 칸의 링크. 입힌 칸 수 */
 export async function applySheetLinks(
-  zip: JSZip, sheetPath: string, sheetXml: string, rows: Map<number, string[]>, formulaLinks: SheetLink[] = [],
+  zip: JSZip, sheetPath: string, root: Element | undefined, rows: Map<number, string[]>, formulaLinks: SheetLink[] = [],
 ): Promise<number> {
-  const links = hyperlinkElements(sheetXml)
+  const links = root ? sheetChildren(root, "hyperlinks").flatMap(group => sheetChildren(group, "hyperlink")) : []
   if (!links.length) return linkSheetCells(rows, formulaLinks)
   const rels = new Map((await readRels(zip, sheetPath)).map(r => [r.id, r]))
   const found: SheetLink[] = []
   for (const el of links) {
-    const rid = getAttr(el, "id")
+    const rid = hyperlinkId(el)
     const target = rid ? rels.get(rid)?.target : undefined
-    const [first, last] = (getAttr(el, "ref") ?? "").split(":")
+    const [first, last] = (el.getAttribute("ref") ?? "").split(":")
     const at = cellAt(first), end = last ? cellAt(last) : null
     // r:id 와 함께 든 location 은 그 대상 문서 안 위치다(ECMA-376 §18.3.1.47). location 만 있는 링크는 이 문서 안이라 그대로 둔다
-    const location = getAttr(el, "location")
+    const location = el.getAttribute("location")
     if (target && at) found.push({ row: at[0], col: at[1], ...(end ? { endRow: end[0], endCol: end[1] } : {}), target, ...(location ? { location } : {}) })
   }
   // 한 칸에 둘 다 있으면 칸에 건 <hyperlink> 를 쓴다(linkSheetCells 는 같은 칸의 첫 링크만 입힌다)
@@ -91,7 +84,7 @@ export interface SheetLink { row: number; col: number; endRow?: number; endCol?:
  *  수십만 칸에 되풀이되는 것을 막는다. 칸 글도 센다: 같은 공유 문자열을 가리키는 칸들은 링크를 입히면 저마다 사본이 된다.
  *  넘으면 그 뒤 범위 링크는 왼쪽 위 칸에만 입힌다 */
 const MAX_RANGE_VISITS = 2_000_000
-const MAX_RANGE_CHARS = 4_000_000
+export const MAX_RANGE_CHARS = 4_000_000
 
 /**
  * 칸 링크를 rows(행 → 열별 글)에 "[글](주소)" 로 입힌다. XLSX·XLS 가 같이 쓴다. 주소는 sanitizeHref 로 거르고(허용 스킴이 아니면 평문),
