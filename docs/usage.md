@@ -123,6 +123,7 @@ if (result.success) {
 | `xlsxPercent` | `--xlsx-percent` | XLSX·XLS 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 `25%`·`12.34%` 로. 기본 끔(칸의 원래 값 `0.25` 그대로) |
 | `xlsxFormat` | `--xlsx-format` | 날짜·금액·백분율과 일부 사용자 숫자 서식을 표시값에 적용합니다. MCP `parse_document`와 `parse_pages`에서는 `xlsx_format`을 사용합니다. |
 | `sheetCells` | `--sheet-cells` | 시트별 원본 값과 좌표를 함께 받습니다. CLI에서는 `--format json`과 함께 사용합니다. 숨긴 값이나 수식이 들어갈 수 있습니다. |
+| `xlsMacroFormulas` | 라이브러리 전용 | `sheetCells: true`와 함께 켜면 BIFF8 매크로 시트에서 지원하는 수식을 텍스트로 읽습니다. 기본값은 `false`입니다. |
 | `xlsxImages` | `--xlsx-images` | XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트 MsoDrawing 의 그림 도형)을 시트 표 뒤 그림 블록과 `images` 로. 패키지 밖 링크 그림은 읽지 않고 `SKIPPED_IMAGE`. 기본 끔(끄면 출력 불변, 그림 파트를 읽지 않음) |
 | `pptxOrder` | `--pptx-order position` | PPTX·PPT 슬라이드 안 도형을 읽는 순서. 기본 `"xml"`: 슬라이드 XML 에 저장된 순서(만든 순서). `"position"`: 화면 위 자리로 위→아래·왼→오른쪽, 제목 개체 틀 먼저(그룹·mc:AlternateContent 는 한 덩어리, 위치 없는 개체 틀은 레이아웃·마스터 자리를 물려받음). 겹쳐서 자를 수 없거나 위치를 모르는 도형이 있는 슬라이드·그룹 안은 저장 순서, `layoutTables: "keep"` 에서는 저장 순서 (#316). PPT 는 도형의 OfficeArtClientAnchor(슬라이드)·OfficeArtChildAnchor(그룹 안) 자리로 같은 규칙(제목 글 먼저, 그룹은 한 덩어리, 표 그룹 안은 그리는 순서) |
 | `charts` | `--charts` | 차트 값을 표로(캡션 "차트: 제목 (종류)", 첫 열 항목·분산형은 x 값, 그 뒤 계열 열. 계열들의 x 가 달라 한 표에 맞추면 빈칸이 대부분인 분산형·거품형은 x 가 같은 계열끼리 표를 나눔), SmartArt 를 중첩 목록으로. HWP·HWPX·DOCX·PPTX·XLSX·ODT(차트 개체 `Object N/content.xml` 의 자체 표를 계열·항목 칸 범위대로, 끄면 미리보기 그림). HWP·HWPX·PPT·PPTX·DOCX 안 엑셀 개체(OLE)도 시트 표로(캡션 "엑셀 개체: 시트 이름", PPT 는 바깥 개체 저장소 ExOleObjStg 의 Workbook, PPTX·DOCX 는 `embeddings` 폴더의 .xlsx·.xls 통합 문서, 엑셀 개체가 아니거나 못 읽으면 미리보기 그림). 기본 끔(끄면 출력 불변), `layoutTables: "keep"` 에서는 내지 않음 |
@@ -814,7 +815,7 @@ CLI·MCP·`kordoc watch`에 `.nxl`과 `.cell` 파일을 그대로 넣을 수 있
 |---|---|---|
 | ZIP 안에 XLSX 통합 문서가 있는 한셀 파일 | `xlsx` | XLSX와 같은 방식으로 읽습니다. |
 | [XML Spreadsheet 2003](https://m8y.org/Microsoft_Office_2003_XML_Reference_Schemas/Help/html/spreadsheetml_HV01151864.htm)의 `Workbook`으로 시작하는 XML 파일 | `xls` | 시트 이름, 칸 값, 수식의 저장값과 병합 범위를 읽고 `PARTIAL_PARSE` 경고를 냅니다. |
-| OLE2 안에 BIFF8(`0x0600`) 통합 문서가 있는 파일 | `xls` | 매크로 시트에서는 저장된 값과 수식 결과만 읽고 매크로는 실행하지 않습니다. 차트 시트는 기본으로 이름을 남기고 경고합니다. `charts`로 저장된 제목과 값을 읽을 수 있습니다. |
+| OLE2 안에 BIFF8(`0x0600`) 통합 문서가 있는 파일 | `xls` | 매크로 시트는 기본으로 저장된 값과 수식 결과만 읽습니다. 매크로는 실행하지 않습니다. 차트 시트는 기본으로 이름을 남기고 경고합니다. `charts`로 저장된 제목과 값을 읽을 수 있습니다. |
 | OLE2 안에 `0x1001` 통합 문서가 있는 파일 | `xls` | 지원하지 않습니다. `parse()`와 `parseXls()`는 `success: false`와 `UNSUPPORTED_FORMAT`을 반환합니다. XLSX로 저장한 뒤 다시 시도하세요. |
 
 확장자를 바꿔도 내부 형식은 그대로입니다. 수식은 다시 계산하지 않고 저장된 결과를 읽습니다. BIFF8의 마지막 칸은 `IV65536`입니다.
@@ -851,8 +852,9 @@ if (result.success) {
 `sheetCells`는 선택한 시트의 칸 배열입니다. 시트 번호는 1부터, `row`와 `col`은 0부터 셉니다. 빈 좌표를 모두 채우지 않으므로 배열 순서 대신 세 번호로 칸을 찾으세요. 큰 격자를 문단으로 나눠 읽을 때도 문단 블록의 `sourceCell`에 원본 행과 열을 기록합니다.
 
 - `raw`는 서식을 적용하기 전의 값입니다. XML 숫자의 표기가 변환 후 달라지면 `literal`도 남깁니다. `numberFormat`에는 확인한 서식 번호나 코드를 담습니다.
-- `formula`에는 앞의 등호를 뺀 수식이 들어갑니다. XML에 저장된 식과 BIFF8에서 해석할 수 있는 식을 제공합니다. 식의 존재만 확인하면 `true`를 담습니다. 매크로 시트의 수식도 `true`로 표시합니다. XLSX와 BIFF8에서는 공유 수식의 상대 참조를 각 칸의 주소에 맞게 옮깁니다. 배열 수식은 범위 안에 실제로 저장된 결과 칸에 같은 식을 남깁니다. 확인한 범위와 공유 번호는 `formulaInfo`에 포함합니다. 원본 수식이나 참조 범위가 모호하면 식을 추측하지 않습니다.
-- BIFF8 일반 시트에 저장된 구형 함수와 명령도 해석할 수 있으면 문자열로 돌려줍니다. 수식과 명령은 실행하지 않습니다. Markdown에는 문서에 저장된 결과가 들어갑니다.
+- `formula`에는 앞의 등호를 뺀 수식이 들어갑니다. XML에 저장된 식과 BIFF8에서 해석할 수 있는 식을 제공합니다. 식의 존재만 확인하면 `true`를 담습니다. XLSX와 BIFF8에서는 공유 수식의 상대 참조를 각 칸의 주소에 맞게 옮깁니다. 배열 수식은 범위 안에 실제로 저장된 결과 칸에 같은 식을 남깁니다. 확인한 범위와 공유 번호는 `formulaInfo`에 포함합니다. 원본 수식이나 참조 범위가 모호하면 식을 추측하지 않습니다.
+- BIFF8 일반 시트는 구형 함수와 명령도 해석할 수 있으면 문자열로 돌려줍니다. 외부 문서는 파일 경로 대신 `[1]`처럼 번호로 표시합니다. 외부 문서를 열거나 수식을 계산하지 않습니다.
+- BIFF8 매크로 시트의 수식은 기본으로 `true`입니다. `parse(input, { sheetCells: true, xlsMacroFormulas: true })`로 읽으면 지원하는 식을 텍스트로 받습니다. 외부 참조나 지원하지 않는 명령이 있으면 `true`가 남습니다. 매크로는 실행하지 않으며 Markdown에는 문서에 저장된 결과가 들어갑니다.
 - `formulaNameIndices`는 BIFF8 수식이 이름과 정의가 모두 비어 있는 항목을 참조할 때만 제공합니다. 그 자리는 식에서 `#NAME?`로 표시하고 원래 이름 번호를 식에 나온 순서대로 담습니다. 번호는 1부터 셉니다. 예를 들어 `formula: "#NAME?+2"`와 `formulaNameIndices: [3]`은 이름 목록의 세 번째 항목을 가리킵니다. `raw`에는 문서에 저장된 값이 그대로 남습니다.
 - XLSX에서 공유 문자열을 읽지 못하면 `warnings[].sharedStringErrors`에 시트별로 처음 8칸까지 기록합니다. 이 경고의 `row`와 `col`은 1부터 셉니다. `reason`은 번호가 비었으면 `empty`, 형식이 잘못됐으면 `invalid`, 가리키는 항목이 없으면 `unresolved`입니다. 마지막 경우에만 `index`를 제공합니다.
 - 저장된 결과가 없으면 `type`은 `uncached`, `raw`는 `null`입니다. 결과가 빈 문자열인 칸에는 `""`가 들어갑니다. BIFF8의 유한하지 않은 64비트 숫자는 `type`이 `nonfinite`이고 `raw`가 `null`입니다. `bits`에 원본 비트를 16진수로 남기고 읽기 경고를 냅니다.

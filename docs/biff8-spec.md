@@ -2,7 +2,7 @@
 
 > **출처**: [MS-XLS] Excel Binary File Format Specification, SheetJS BIFF 디코더, OpenOffice XLS Documentation
 > **대상 버전**: BIFF8 (Excel 97/2000/XP/2003) — `.xls`
-> **목적**: kordoc `src/xls/` 구현용 핵심 레코드/포맷 요약. 매크로 시트는 저장된 칸 값과 수식 결과만 읽고 매크로를 실행하지 않는다. 차트 시트는 이름만 내고 경고한다.
+> **목적**: kordoc `src/xls/` 구현용 핵심 레코드/포맷 요약. 매크로 시트는 기본으로 저장된 칸 값과 수식 결과만 읽는다. 매크로는 실행하지 않는다. 차트 시트는 이름만 내고 경고한다.
 
 ---
 
@@ -164,7 +164,9 @@ if fDiv100: num /= 100
 - `val[6..8] == 0xFFFF` 이고 `val[0] == 0x03`: empty
 - 그 외: `val`을 double로 해석
 
-Markdown에는 저장된 결과를 표시한다. `sheetCells: true`로 읽으면 해석할 수 있는 식을 `formula`로 받는다. 매크로 시트이거나 식을 해석할 수 없으면 `true`만 남긴다. 수식을 실행하지 않는다.
+Markdown에는 저장된 결과를 표시한다. `sheetCells: true`로 읽으면 해석할 수 있는 식을 `formula`로 받는다. 식을 해석할 수 없으면 `true`만 남긴다. 수식을 실행하지 않는다.
+
+매크로 시트의 수식은 기본으로 `true`다. `sheetCells: true`와 `xlsMacroFormulas: true`를 함께 지정하면 시트 유형과 BOF가 모두 매크로 시트를 가리킬 때만 허용된 함수와 명령을 텍스트로 읽는다. 외부 참조와 링크는 처리하지 않는다.
 
 일반 시트에서는 [Ftab](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/00b5dd7d-51ca-4938-b7b7-483fe0e5933b) 함수와 [Cetab](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/0b8acba5-86d2-4854-836e-0afaee743d44) 명령을 구분하고 인수 수를 확인한다. 인수가 하나인 블록 IF는 같은 열 아래에 대응하는 END.IF가 있어야 한다. 명령은 식의 마지막에 있는 가변 인수 토큰만 받는다.
 
@@ -175,7 +177,9 @@ Markdown에는 저장된 결과를 표시한다. `sheetCells: true`로 읽으면
 
 [PtgName](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/5f05c166-dfe3-4bbf-85aa-31c09c0258c0)의 번호는 통합 문서의 [Lbl](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/d148e898-4504-4841-a793-ee85f3ea9eef) 순서로 확인한다. 이름과 정의가 모두 비어 있는 항목은 `#NAME?`로 표시하고 `formulaNameIndices`에 원래 번호를 보존한다. 항목 자체가 없거나 실제 오류 리터럴과 빈 이름 참조가 섞여 출처를 구별할 수 없으면 `formula: true`를 유지한다.
 
-같은 시트의 [PtgExp](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/f9aa266f-f1e9-4341-a232-e9f7ec94b8f1)가 가리키는 기준 칸에서 범위를 확인한다. [ShrFmla](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/984826cc-8bb7-412b-9907-7bbb9b08b4ad)는 각 칸의 상대 주소를 적용하고 [Array](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/c6ee7512-d6ec-4d81-8dfb-a01a744a1f39)는 같은 식을 쓴다. 범위에 좌표만 있는 빈 칸은 만들지 않는다.
+같은 시트의 [PtgExp](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/f9aa266f-f1e9-4341-a232-e9f7ec94b8f1)가 가리키는 기준 칸에서 범위를 확인한다. [ShrFmla](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/984826cc-8bb7-412b-9907-7bbb9b08b4ad)는 각 칸의 상대 주소를 적용하고 [Array](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/c6ee7512-d6ec-4d81-8dfb-a01a744a1f39)는 같은 식을 쓴다. 범위에 좌표만 있는 빈 칸은 만들지 않는다. 공유 수식의 사용 횟수가 실제 참조 수와 다르면 시트를 끝까지 읽고 중복과 충돌을 검사한 뒤 기준 칸을 직접 가리키는 수식만 복원한다.
+
+외부 문서는 원본 경로 대신 문서 번호를 사용한다. 시트 범위는 XTI에 저장된 두 끝의 순서를 유지한다. 삭제된 시트는 `#REF!`로 나타내고 남은 셀 주소는 보존한다. 외부 파일과 데이터 원본에 접속하지 않는다.
 
 ---
 
