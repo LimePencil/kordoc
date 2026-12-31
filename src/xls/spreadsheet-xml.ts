@@ -2,12 +2,14 @@
 import type { InternalParseResult, IRBlock, ParseOptions, ParseWarning } from "../types.js"
 import { MAX_XML_SPREADSHEET_BYTES, SPREADSHEET_NS as NS } from "../detect.js"
 import { createXmlParser, xmlText } from "../hwpx/parser-shared.js"
+import { invisibleLog, reportInvisible } from "../invisible-text.js"
 import { decodeCp949 } from "../shared/cp949.js"
 import { childrenByLocalName } from "../shared/xml.js"
 import { escapeLiteralTags } from "../script-tags.js"
 import { blocksToMarkdown, escapeLiteralDollar, MAX_TABLE_CELLS } from "../table/builder.js"
 import { KordocError } from "../utils.js"
 import { MAX_SHEET_COLS, MAX_SHEET_ROWS, MAX_SHEET_TEXT, selectSheets, sheetToBlocks, type SheetMerge, type SheetTextBudget } from "../xlsx/sheet-blocks.js"
+import { invisibleCells, noteSheetInvisible, sheetHides, type SheetHides } from "../xlsx/invisible.js"
 import { SheetCells } from "../xlsx/sheet-cells.js"
 import { addXmlCell, type SourceCell } from "../xlsx/xml-cell.js"
 import { formattedXmlValue, xmlFormats, type XmlFormats } from "./xml-formats.js"
@@ -68,13 +70,18 @@ function cellValue(style: string, text: string, type: string, formats?: XmlForma
   return escapeLiteralTags(escapeLiteralDollar(text))
 }
 
-function* tableCells(table: Element) {
+const hidden = (el: Element): boolean => /^(?:1|true)$/.test(el.getAttributeNS(NS, "Hidden")?.trim() ?? "")
+
+type HiddenRun = { end: number }
+
+function* tableCells(table: Element, hiddenRows?: Map<number, HiddenRun>) {
   // Index는 표 시작점 기준 1부터 센다. 세로 병합이 차지한 열은 다음 암시적 칸을 놓을 때 건너뛴다.
   const top = integer(table, "TopCell", 1) - 1
   const left = integer(table, "LeftCell", 1) - 1
   if (top < 0 || top >= MAX_SHEET_ROWS || left < 0 || left >= MAX_SHEET_COLS) throw new KordocError("XML 시트: 표 시작점이 시트 범위를 벗어납니다")
   const occupiedUntil = new Uint32Array(MAX_SHEET_COLS)
   let nextRow = top, remaining = MAX_TABLE_CELLS
+  let run: HiddenRun | undefined
   for (const row of children(table, "Row")) {
     const r = top + integer(row, "Index", nextRow - top + 1) - 1
     // Span은 같은 서식의 뒤 행 수다. 값은 현재 행에만 둔다.
@@ -83,8 +90,15 @@ function* tableCells(table: Element) {
       throw new KordocError("XML 시트: 행 위치를 확인할 수 없습니다")
     }
     nextRow = r + span + 1
+    const cells = children(row, "Cell")
+    // 빈 행까지 이어지는 숨김 범위의 끝을 공유한다. 큰 Span을 행 수만큼 펼치지 않는다.
+    if (hiddenRows && hidden(row)) {
+      if (run?.end === r - 1) run.end = nextRow - 1
+      else run = { end: nextRow - 1 }
+      if (cells.length) hiddenRows.set(r, run)
+    }
     let nextCol = left
-    for (const cell of children(row, "Cell")) {
+    for (const cell of cells) {
       while (occupiedUntil[nextCol] > r) {
         if (--remaining < 0) throw new KordocError("XML 시트: 병합 칸 상한을 넘었습니다")
         nextCol++
@@ -104,28 +118,39 @@ function* tableCells(table: Element) {
   }
 }
 
-function columnStyles(table: Element): string[] {
-  const columns: string[] = []
+function readColumns(table: Element, hides: SheetHides, styles: boolean): string[] | undefined {
+  const columns: string[] | undefined = styles ? [] : undefined
   const left = integer(table, "LeftCell", 1) - 1
   let next = left
   for (const column of children(table, "Column")) {
-    const start = left + integer(column, "Index", next - left + 1) - 1
-    const end = start + integer(column, "Span", 0) + 1
+    let start, end
+    try {
+      start = left + integer(column, "Index", next - left + 1) - 1
+      end = start + integer(column, "Span", 0) + 1
+    } catch (err) {
+      // 기본 읽기에서는 열 서식의 잘못된 주소 때문에 칸 값을 버리지 않는다.
+      if (styles || !(err instanceof KordocError)) throw err
+      break
+    }
     if (start < next || end > MAX_SHEET_COLS) break
-    const style = column.getAttributeNS(NS, "StyleID")
-    if (style !== null) for (let i = start; i < end; i++) columns[i] = style
+    if (hidden(column)) hides.cols.push([start, end - 1])
+    if (columns) {
+      const style = column.getAttributeNS(NS, "StyleID")
+      if (style !== null) for (let i = start; i < end; i++) columns[i] = style
+    }
     next = end
   }
   return columns
 }
 
-function readTable(table: Element | undefined, pageNumber: number, formats?: XmlFormats, source?: { collector: SheetCells; formats: XmlFormats }) {
+function readTable(table: Element | undefined, pageNumber: number, hides: SheetHides, formats?: XmlFormats, source?: { collector: SheetCells; formats: XmlFormats }) {
   const rows = new Map<number, string[]>()
   const merges: SheetMerge[] = []
   let maxCol = -1
-  const columns = table && (formats || source) ? columnStyles(table) : undefined
+  const hiddenRows = new Map<number, HiddenRun>()
+  const columns = table ? readColumns(table, hides, !!(formats || source)) : undefined
   const fallback = table?.getAttributeNS(NS, "StyleID") ?? "Default"
-  if (table) for (const { cell, r, c, r2, c2 } of tableCells(table)) {
+  if (table) for (const { cell, r, c, r2, c2 } of tableCells(table, hiddenRows)) {
     const style = columns ? cell.getAttributeNS(NS, "StyleID") ?? (cell.parentNode as Element).getAttributeNS(NS, "StyleID") ?? columns[c] ?? fallback : fallback
     let values = rows.get(r)
     if (!values) rows.set(r, values = [])
@@ -144,7 +169,10 @@ function readTable(table: Element | undefined, pageNumber: number, formats?: Xml
     if (c !== c2 || r !== r2) merges.push({ r1: r, c1: c, r2, c2 })
     maxCol = Math.max(maxCol, c2)
   }
-  return { rows, merges, maxCol }
+  for (const r of hiddenRows.keys()) hides.rows.add(r)
+  // 전부 숨긴 행 안에서 끝나는 병합은 머리 칸만으로 판정한다. 원본 병합 범위는 그대로 둔다.
+  const visibleMerges = hiddenRows.size ? merges.filter(m => (hiddenRows.get(m.r1)?.end ?? -1) < m.r2) : merges
+  return { rows, merges, maxCol, unseen: invisibleCells(rows, visibleMerges, hides) }
 }
 
 /** 빈 시트만 고른 경우에 한해 다른 시트에서 읽을 수 있는 첫 칸까지만 본다. 표나 경고는 만들지 않는다. */
@@ -234,10 +262,10 @@ export function parseXmlSpreadsheet(buffer: ArrayBuffer, options?: ParseOptions,
     code: "PARTIAL_PARSE",
     sheetIssue: "format",
     message: options?.sheetCells
-      ? "XML 시트의 원본 값과 수식을 읽었습니다. 수식을 계산하지 않으며 행과 열의 숨김·그림은 반영하지 않았습니다."
+      ? "XML 시트의 원본 값과 수식을 읽었습니다. 수식을 계산하거나 조건부 서식을 적용하지 않았습니다."
       : options?.xlsxFormat
-        ? "XML 시트의 칸 값과 병합, 일부 숫자 서식을 읽었습니다. 수식은 저장된 결과만 읽고 행과 열의 숨김·그림은 반영하지 않았습니다."
-        : "XML 시트의 칸 값과 병합을 읽었습니다. 수식은 저장된 결과만 읽고 서식·행과 열의 숨김·그림은 반영하지 않았습니다.",
+        ? "XML 시트의 칸 값과 병합, 일부 숫자 서식을 읽었습니다. 수식은 저장된 결과만 읽고 조건부 서식은 적용하지 않았습니다."
+        : "XML 시트의 칸 값과 병합을 읽었습니다. 수식은 저장된 결과만 읽고 서식은 적용하지 않았습니다.",
   }]
   // DOM 파서가 DOCTYPE 선언만 건너뛴다. 원문에서 지우면 CDATA 안의 같은 글도 사라진다.
   const xml = spreadsheetText(new Uint8Array(buffer)).replace(/^\uFEFF/, "")
@@ -249,6 +277,7 @@ export function parseXmlSpreadsheet(buffer: ArrayBuffer, options?: ParseOptions,
   if (!sheets.length) throw new KordocError("XML 시트 목록을 찾을 수 없습니다")
   const { pageCount, pages } = selectSheets(sheets.length, options?.pages, warnings)
   const blocks: IRBlock[] = []
+  const invisible = invisibleLog()
   for (const page of pages) {
     const i = page - 1
     options?.onProgress?.(page, pageCount)
@@ -256,18 +285,19 @@ export function parseXmlSpreadsheet(buffer: ArrayBuffer, options?: ParseOptions,
     const name = sheet.getAttributeNS(NS, "Name") ?? ""
     const tables = children(sheet, "Table")
     if (tables.length > 1) warnings.push({ page: i + 1, code: "PARTIAL_PARSE", message: "XML 시트에 표가 여러 개 있어 첫 표만 읽었습니다." })
-    const { rows, merges, maxCol } = readTable(tables[0], i + 1, options?.xlsxFormat ? formats : undefined, source)
+    const hides = sheetHides(sheetHidden(sheet))
+    const { rows, merges, maxCol, unseen } = readTable(tables[0], i + 1, hides, options?.xlsxFormat ? formats : undefined, source)
     const parts = sheetToBlocks(name, rows, maxCol, merges, i, warnings, options?.keepTrailingEmptyCols, budget)
-    const hidden = sheetHidden(sheet)
-    for (const block of parts) {
-      if (hidden && block.table) block.table.sourceSheetHidden = true
-      blocks.push(block)
-    }
+    const tableBlock = parts.find(b => b.type === "table")
+    if (hides.sheet && tableBlock?.table) tableBlock.table.sourceSheetHidden = true
+    noteSheetInvisible(invisible, unseen, page, tableBlock)
+    for (const block of parts) blocks.push(block)
   }
   if (pages.size && !source?.collector.cells.length && !blocks.some(b => b.type !== "heading" || b.sourceMerges?.length)
       && !(pages.size < pageCount && canSelectBlank(sheets, pages, !!source))) {
     throw new KordocError("XML 시트에서 지원하는 칸 값이나 병합 범위를 찾을 수 없습니다")
   }
+  reportInvisible(invisible, blocks, warnings)
   return {
     markdown: blocksToMarkdown(blocks, { tableFormat: options?.tableFormat }), blocks, metadata: { pageCount }, warnings,
     ...(source ? { sheetCells: source.collector.cells } : {}),
