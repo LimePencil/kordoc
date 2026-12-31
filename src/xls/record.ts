@@ -154,6 +154,9 @@ export function decodeBof(data: Buffer): BofInfo | null {
 
 // ─── RK / MulRk 디코더 ─────────────────────────────
 
+// 매번 상위 32비트를 덮어쓰고 바로 읽는다. 하위 32비트는 처음부터 0이다.
+const rkDouble = new DataView(new ArrayBuffer(8))
+
 /**
  * RK 32bit 압축 숫자 디코딩.
  *
@@ -167,21 +170,12 @@ export function decodeBof(data: Buffer): BofInfo | null {
 export function decodeRk(rk: number): number {
   const fDiv100 = (rk & 0x01) !== 0
   const fInt = (rk & 0x02) !== 0
-  const val30 = rk >> 2 // signed 31-bit shift, 그러나 30bit 부호확장 별도 처리
-
   let num: number
   if (fInt) {
-    // 30bit signed → 부호확장
-    num = val30 // JS의 >> 2는 산술시프트라 부호 유지됨
+    num = rk >> 2
   } else {
-    // double 복원: 30bit가 double의 상위 30bit (63..34)
-    // 하위 34bit는 0. JS bitwise는 32bit이므로 BigInt 사용.
-    const high32 = (rk & 0xfffffffc) >>> 0 // 상위 30bit + 하위 2bit(0)
-    // double 비트 패턴: high32 << 32 | 0
-    const buf = Buffer.alloc(8)
-    buf.writeUInt32LE(0, 0)
-    buf.writeUInt32LE(high32, 4)
-    num = buf.readDoubleLE(0)
+    rkDouble.setInt32(0, rk & ~3)
+    num = rkDouble.getFloat64(0)
   }
 
   return fDiv100 ? num / 100 : num

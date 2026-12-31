@@ -135,3 +135,21 @@ test("BIFF8의 마지막 열은 계속 IV다", async () => {
   assert.deepEqual(r.blocks[1].table?.sourceCols, [255])
   assert.deepEqual(r.blocks[1].table?.cells.map(row => row.map(c => c.text)), [["1"]])
 })
+
+test("BIFF8 RK·MULRK는 음의 0과 100으로 나눈 값을 그대로 담고 유한하지 않은 칸만 뺀다", async () => {
+  const values = [0x7ff80000, 0xc0040001, 0x7ff00001, 0x80000001, 0xfff00000, 0x3ff80000]
+  const file = makeXls([{ name: "수", records: [
+    rec(0x027e, Buffer.concat([u16(2, 0, 0), u32(0x80000000)])),
+    rec(0x00bd, Buffer.concat([u16(2, 1), ...values.flatMap(v => [u16(0), u32(v)]), u16(values.length)])),
+  ] }])
+  const r = await parse(file, { allSheets: true, sheetCells: true })
+  assert.ok(r.success, r.error)
+  assert.deepEqual(r.sheetCells, [
+    { pageNumber: 1, row: 2, col: 0, type: "number", raw: -0 },
+    { pageNumber: 1, row: 2, col: 2, type: "number", raw: -0.025 },
+    { pageNumber: 1, row: 2, col: 4, type: "number", raw: -0 },
+    { pageNumber: 1, row: 2, col: 6, type: "number", raw: 1.5 },
+  ])
+  assert.deepEqual(r.blocks[1].table?.cells[0].map(c => c.text), ["0", "-0.025", "0", "1.5"])
+  assert.ok(r.warnings?.some(w => w.sheetIssue === "cell" && w.row === 3))
+})
