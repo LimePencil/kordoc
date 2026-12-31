@@ -204,7 +204,10 @@ export function extractSheetCells(
   convertNum?: (n: number, ixfe: number) => CellValue,
   sstRuns?: Map<number, SstRun[]>,
   look?: { styles: HidingStyles; hides: SheetHides },
-  capture?: { collector: SheetCells; pageNumber: number; formats: SheetCell["numberFormat"][]; sheetNames?: ReadonlyMap<number, string> },
+  capture?: {
+    collector: SheetCells; pageNumber: number; formats: SheetCell["numberFormat"][]
+    sheetNames?: ReadonlyMap<number, string>; ifError?: boolean
+  },
 ): { sheet: RawSheet; endIndex: number } {
   const cells: RawCell[] = []
   const merges: MergeRange[] = []
@@ -246,7 +249,9 @@ export function extractSheetCells(
         // 공유 표시가 남아 있어도 PtgExp 대신 식을 직접 저장한 칸이 있다.
         const tokens = rec.data.subarray(22, end)
         cell.formula = formulaText(tokens) ?? true
-        if (cell.formula === true && capture.sheetNames) expanded = formulaText(tokens, undefined, capture.sheetNames)
+        if (cell.formula === true && (capture.sheetNames || capture.ifError)) {
+          expanded = formulaText(tokens, undefined, capture.sheetNames, capture)
+        }
       }
     }
     collector.add(cell)

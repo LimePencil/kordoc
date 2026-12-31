@@ -93,7 +93,9 @@ function call(stack: Expression[], name: string, count: number, end: number): Ex
 /**
  * [MS-XLS] 2.5.198.104 Rgce의 크기·스택·함수 중첩 한도를 적용한다.
  */
-export function formulaText(tokens: Buffer, sharedCell?: Position, sheetNames?: ReadonlyMap<number, string>): string | undefined {
+export function formulaText(
+  tokens: Buffer, sharedCell?: Position, sheetNames?: ReadonlyMap<number, string>, context?: { ifError?: boolean },
+): string | undefined {
   let size = tokens.length
   if (size > 1800) return
   const stack: Expression[] = []
@@ -166,7 +168,9 @@ export function formulaText(tokens: Buffer, sharedCell?: Position, sheetNames?: 
       const variable = kind === 0x22
       if (at + (variable ? 3 : 2) > tokens.length) return
       const count = variable ? tokens[at++] : undefined
-      const fn = FUNCTIONS[tokens.readUInt16LE(at)]
+      const id = tokens.readUInt16LE(at)
+      // 일부 NXL은 BIFF8에 없는 [MS-XLSB] Ftab 번호를 쓴다. 같은 문서의 선언이 있어야 한다.
+      const fn = id === 0x01e0 && context?.ifError ? ["IFERROR", 2] as const : FUNCTIONS[id]
       at += 2
       if (!fn) return
       const [name, min, max] = fn

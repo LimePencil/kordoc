@@ -31,6 +31,7 @@ import {
   MAX_RECORDS,
   OP_BOF,
   OP_EOF,
+  OP_CONTINUE,
   OP_BOUNDSHEET8,
   OP_FILEPASS,
   OP_CODEPAGE,
@@ -119,6 +120,7 @@ interface GlobalsResult {
   encrypted: boolean
   formats: Map<number, NumberFormat>
   cellFormats: SheetCell["numberFormat"][]
+  ifError: boolean
   /** 글을 안 보이게 하는 서식 (invisible.ts) */
   hiding: XlsHiding
   /** Globals 서브스트림이 끝난 records 인덱스 */
@@ -148,10 +150,21 @@ function decodeFormatRecord(data: Buffer): { ifmt: number; code: string; complet
   return { ifmt, code, complete: flags <= 1 && data.length === start + cch * (highByte ? 2 : 1) }
 }
 
+// [MS-XLS] 2.4.150 Lbl. 숨긴 함수 선언 중 수식(cce)과 시트 범위(itab)가 없는 이름만 본다.
+function declaresIfError(data: Buffer): boolean {
+  const name = "_xlfn.IFERROR"
+  if (data.length < 15 || data.readUInt16LE(0) !== 0x000b || data[2] !== 0 || data[3] !== name.length) return false
+  if (data.readUInt16LE(4) !== 0 || data.readUInt16LE(8) !== 0) return false
+  const wide = data[14]
+  return wide <= 1 && data.length === 15 + name.length * (wide + 1)
+    && data.toString(wide ? "utf16le" : "latin1", 15) === name
+}
+
 function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsResult {
   const sheets: GlobalsResult["sheets"] = []
   let codePage = 1200
   let encrypted = false
+  let ifError = false
   let date1904 = false
   const customFormats = new Map<number, string>()
   const cellFormats: SheetCell["numberFormat"][] = []
@@ -169,6 +182,8 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
     }
     if (r.opcode === OP_BOUNDSHEET8) {
       sheets.push(decodeBoundSheet(r.data))
+    } else if (r.opcode === 0x0018 && options?.sheetCells && records[i + 1]?.opcode !== OP_CONTINUE) {
+      ifError ||= declaresIfError(r.data)
     } else if (r.opcode === OP_CODEPAGE && r.data.length >= 2) {
       codePage = r.data.readUInt16LE(0)
     } else if (r.opcode === OP_FILEPASS) {
@@ -217,7 +232,7 @@ function processGlobals(records: BiffRecord[], options?: ParseOptions): GlobalsR
   const hiding = xlsHiding(fonts, xfs, palette, customFormats)
   const { strings: sst, runs: sstRuns } = decodeSSTRuns(globalsRecords, scriptOf, hiding)
 
-  return { sheets, sst, sstRuns, codePage, encrypted, formats, cellFormats, hiding, endIndex: i }
+  return { sheets, sst, sstRuns, codePage, encrypted, formats, cellFormats, ifError, hiding, endIndex: i }
 }
 
 // ─── 시트 BOF 인덱스 찾기 ─────────────────────────
@@ -496,7 +511,7 @@ export function parseXlsDocumentSync(
         continue
       }
       const hides = sheetHides(meta.hidden)
-      const capture = collector && { collector, pageNumber: i + 1, formats: globals.cellFormats, sheetNames }
+      const capture = collector && { collector, pageNumber: i + 1, formats: globals.cellFormats, sheetNames, ifError: globals.ifError }
       const { sheet } = extractSheetCells(records, bofIdx, globals.sst, convertNum, globals.sstRuns, { styles: globals.hiding.styles, hides }, capture)
       if (sheet.firstErrorRowByKind) {
         const reasons = {
