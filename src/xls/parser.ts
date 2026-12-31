@@ -332,9 +332,9 @@ function rawSheetToBlocks(
 
 export class UnsupportedXlsVersionError extends KordocError {}
 
-export async function parseXlsDocument(buffer: ArrayBuffer, options?: ParseOptions): Promise<InternalParseResult> {
+export async function parseXlsDocument(buffer: ArrayBuffer, options?: ParseOptions, render = blocksToMarkdown): Promise<InternalParseResult> {
   // 시트 그림은 xlsxImages 를 켰을 때만(본문 칸 밖 자료, 끄면 출력 불변)
-  return parseXlsDocumentSync(buffer, options, undefined, undefined, options?.xlsxImages === true)
+  return parseXlsDocumentSync(buffer, options, undefined, undefined, options?.xlsxImages === true, render)
 }
 
 /**
@@ -349,6 +349,7 @@ export function parseXlsDocumentSync(
   tableCells?: TableCellBudget,
   sheetText?: SheetTextBudget,
   pictures = false,
+  render = blocksToMarkdown,
 ): InternalParseResult {
   const buf = buffer instanceof Uint8Array ? Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength) : Buffer.from(buffer)
 
@@ -569,7 +570,7 @@ export function parseXlsDocumentSync(
   if (drawingBudget.exhausted) warnings.push({ message: "XLS 그리기 레코드가 상한을 넘어 뒤 그림은 읽지 않았습니다", code: "PARTIAL_PARSE" })
 
   return {
-    markdown: blocksToMarkdown(allBlocks, { tableFormat: options?.tableFormat }),
+    markdown: render(allBlocks, { tableFormat: options?.tableFormat }),
     blocks: allBlocks,
     metadata,
     warnings: warnings.length > 0 ? warnings : undefined,

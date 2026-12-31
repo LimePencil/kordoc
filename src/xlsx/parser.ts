@@ -1062,6 +1062,7 @@ export async function parseXlsxDocument(
   buffer: ArrayBuffer,
   options?: ParseOptions,
   sheetText?: SheetTextBudget,
+  render = blocksToMarkdown,
 ): Promise<InternalParseResult> {
   // 비압축 크기는 관계 파일까지 모두 센다. 모든 파트에 짝이 있어도 엔트리는 상한의 두 배까지다.
   const { entryCount } = precheckZipSize(buffer, MAX_DECOMPRESS_SIZE, MAX_XLSX_ENTRIES * 2)
@@ -1253,7 +1254,7 @@ export async function parseXlsxDocument(
   }
 
   reportInvisible(invisible, blocks, warnings)
-  const markdown = blocksToMarkdown(blocks, { tableFormat: options?.tableFormat })
+  const markdown = render(blocks, { tableFormat: options?.tableFormat })
   const located = memos.length ? locateMemoBlocks(blocks, memos, warnings) : []
 
   return {

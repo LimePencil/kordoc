@@ -148,6 +148,13 @@ export function assignTableIds(blocks: IRBlock[]): void {
 }
 
 export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): string {
+  return renderBlocks(blocks, options)
+}
+
+/** 한 통합 문서의 본문과 쪽이 같은 표를 쓴다. 표 밖의 제목·빈 줄은 각각 조립한다. */
+export type SheetTableMarkdown = Map<IRTable, { gfm: boolean; markdown: string }>
+
+export function renderBlocks(blocks: IRBlock[], options?: MarkdownOptions, tables?: SheetTableMarkdown): string {
   const gfm = options?.tableFormat === "gfm"
   if (gfm) assignTableIds(blocks)
   const lines: string[] = []
@@ -286,7 +293,10 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
       // 표 캡션 — 표 위에 강조 문단으로 출력 (v3.0). 원문에서 표 아래에 있던 캡션(captionBelow)은 표 뒤에
       const caption = captionToMarkdown(block.table, gfm)
       if (!block.table.captionBelow) for (const l of caption) lines.push(l)
-      const tableMd = tableToMarkdown(block.table, gfm)
+      const saved = tables?.get(block.table)
+      const tableMd = saved && saved.gfm === gfm ? saved.markdown : tableToMarkdown(block.table, gfm)
+      if (saved) tables?.delete(block.table)
+      else tables?.set(block.table, { gfm, markdown: tableMd })
       if (tableMd) {
         lines.push(tableMd)
         lines.push("")

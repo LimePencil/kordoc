@@ -6,7 +6,7 @@ import { parse } from "../src/index.js"
 import { convertFiles } from "../src/cli/convert.js"
 import { withRoot } from "./review46-mcp.js"
 import { makeXlsx } from "./review46-ooxml.js"
-import { makeXls, number } from "./review51-xls.js"
+import { makeXls, mergeCells, number } from "./review51-xls.js"
 import { xlsx } from "./review56-amp-build.js"
 
 const numbers = Array.from({ length: 144 }, (_, i) => i + 1)
@@ -110,4 +110,41 @@ test("선택한 숫자 시트가 참조하지 않는 공유 문자열은 열지 
   assert.deepEqual(r.sheetCells?.map(c => c.raw), [15])
   const first = await parse(input, { pages: 1 })
   assert.ok(!first.success || first.warnings?.length)
+})
+
+test("BIFF8 병합 표와 빈 시트는 본문과 쪽에서 같은 표 형식과 원본 순서를 지킨다", async () => {
+  const file = makeXls([
+    { name: "숨김", state: 1, records: [number(0, 0, 12), number(1, 0, 34), number(1, 1, 56), ...mergeCells([[0, 0, 0, 1]])] },
+    { name: "제외", records: [number(0, 0, 99)] },
+    { name: "빈칸", records: [] },
+  ])
+  for (const tableFormat of [undefined, "gfm"] as const) {
+    const r = await parse(file, { pages: [3, 1], tableFormat })
+    assert.ok(r.success, r.error)
+    assert.equal(r.pages?.length, 2)
+    const [first, blank] = r.pages!
+    assert.equal(first.pageNumber, 1)
+    assert.match(first.markdown, /^## 숨김\n\n/)
+    assert.match(first.markdown, tableFormat ? /\| 34 \| 56 \|/ : /colspan="2"/)
+    assert.deepEqual(blank, { pageNumber: 3, markdown: "## 빈칸" })
+    assert.equal(r.markdown, first.markdown + "\n\n\n## 빈칸")
+  }
+})
+
+test("XLSX 쪽에도 첨자 옵션을 적용하고 메모 절은 문서 끝에만 낸다", async () => {
+  const file = await makeXlsx([{
+    name: "단위",
+    rows: '<row r="1"><c r="A1" t="inlineStr"><is><r><t>m</t></r><r><rPr><vertAlign val="superscript"/></rPr><t>2</t></r></is></c></row>',
+  }], { files: {
+    "xl/worksheets/_rels/sheet1.xml.rels": '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/></Relationships>',
+    "xl/comments1.xml": '<comments><authors><author>담당</author></authors><commentList><comment ref="A1" authorId="0"><text><t>면적 확인</t></text></comment></commentList></comments>',
+  } })
+  for (const scriptTags of [true, false]) {
+    const r = await parse(file, { scriptTags, memos: true })
+    assert.ok(r.success, r.error)
+    const sheet = "## 단위\n\n" + (scriptTags ? "m<sup>2</sup>" : "m2")
+    assert.deepEqual(r.pages, [{ pageNumber: 1, markdown: sheet }])
+    assert.ok(r.markdown.startsWith(sheet + "\n\n---\n\n**메모**"))
+    assert.match(r.markdown, /면적 확인/)
+  }
 })

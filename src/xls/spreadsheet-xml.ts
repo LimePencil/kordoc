@@ -254,7 +254,7 @@ function canSelectBlank(sheets: Element[], filter: Set<number>, originals: boole
   })
 }
 
-export function parseXmlSpreadsheet(buffer: ArrayBuffer, options?: ParseOptions, budget: SheetTextBudget = { left: MAX_SHEET_TEXT }): InternalParseResult {
+export function parseXmlSpreadsheet(buffer: ArrayBuffer, options?: ParseOptions, budget: SheetTextBudget = { left: MAX_SHEET_TEXT }, render = blocksToMarkdown): InternalParseResult {
   if (buffer.byteLength > MAX_XML_SPREADSHEET_BYTES) throw new KordocError("XML 시트 파일 크기 초과 (50MB)")
   const warnings: ParseWarning[] = [{
     code: "PARTIAL_PARSE",
@@ -297,7 +297,7 @@ export function parseXmlSpreadsheet(buffer: ArrayBuffer, options?: ParseOptions,
   }
   reportInvisible(invisible, blocks, warnings)
   return {
-    markdown: blocksToMarkdown(blocks, { tableFormat: options?.tableFormat }), blocks, metadata: { pageCount }, warnings,
+    markdown: render(blocks, { tableFormat: options?.tableFormat }), blocks, metadata: { pageCount }, warnings,
     ...(source ? { sheetCells: source.collector.cells } : {}),
   }
 }
