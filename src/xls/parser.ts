@@ -414,7 +414,7 @@ export function parseXlsDocumentSync(
 
   const { pages, pageCount } = selectSheets(globals.sheets.length, options, warnings)
   const localSheets = (collector || charts) ? formulaSheetNames(records, globals, pages) : undefined
-  const sheetNames = (collector || charts) ? formulaSheets(records, globals.endIndex, localSheets) : undefined
+  const sheetNames = (collector || charts) ? formulaSheets(records, globals.endIndex, localSheets, globals.sheets.length) : undefined
   const chartVisits = { left: MAX_TABLE_CELLS }
 
   const allBlocks: IRBlock[] = []

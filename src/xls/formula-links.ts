@@ -80,7 +80,12 @@ function linkedName(data: Buffer, source: Source): LinkedName | undefined {
 }
 
 // [MS-XLS] ExternSheet의 XTI는 SupBook을 0부터 센다. 외부 문서 번호는 외부 문서와 데이터 원본끼리만 1부터 센다.
-export function formulaSheets(records: BiffRecord[], end: number, localSheets?: ReadonlyMap<number, string>): FormulaSheets | undefined {
+export function formulaSheets(
+  records: BiffRecord[],
+  end: number,
+  localSheets: ReadonlyMap<number, string> | undefined,
+  sheetCount: number,
+): FormulaSheets | undefined {
   let table: Buffer | undefined
   let book = -1, external = 0
   const books = new Map<number, LocalBook | ExternalBook>()
@@ -122,6 +127,7 @@ export function formulaSheets(records: BiffRecord[], end: number, localSheets?: 
   const sheets = new Map<number, string>()
   const linkedNames = new Map<number, Names>()
   const selfNames = new Set<number>()
+  const completeDirectory = localSheets?.size === sheetCount
   // 연속한 선택 구간의 시작을 미리 구해 긴 구간이 여러 번 나와도 한 번만 훑는다.
   const starts = new Map<number, number>()
   if (localSheets) for (const page of localSheets.keys()) starts.set(page, starts.get(page - 1) ?? page)
@@ -135,7 +141,11 @@ export function formulaSheets(records: BiffRecord[], end: number, localSheets?: 
       else if (source?.kind === "self" && !source.hasExternNames) selfNames.add(ixti)
     }
     // XTI의 -1은 찾을 수 없는 시트다. 양 끝이 같으면 남아 있는 셀 좌표를 보존한다.
-    if (source?.kind === "self" && first === -1 && last === -1) sheets.set(ixti, "#REF!")
+    const missingLocalSheet = first === -1 || (completeDirectory && first >= sheetCount)
+    if (source?.kind === "self" && first === last && missingLocalSheet) {
+      sheets.set(ixti, "#REF!")
+      continue
+    }
     if (!source || first < 0 || last < 0) continue
     if (source.kind === "self") {
       const a = localSheets?.get(first + 1), b = localSheets?.get(last + 1)
