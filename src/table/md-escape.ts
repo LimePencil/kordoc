@@ -24,6 +24,7 @@ const CELL_URL = new RegExp(String.raw`(?:(?<![A-Za-z])https?:\/\/|(?<![^\s(])ww
  * URL 속 | 는 %7C — 링크 안의 \| 를 remark(micromark)는 풀지 않아 주소에 \ 가 남는다. 라운드트립 GFM 표 재현과 공용
  */
 export function gfmCellMarkdown(text: string): string {
+  if (!/[\r\n|]/.test(text)) return text
   return text.replace(/\r\n|\r|\n/g, "<br>").replace(CELL_URL, u => u.replace(/\|/g, "%7C")).replace(/(?<!\\)\|/g, "\\|")
 }
 
@@ -32,8 +33,11 @@ export function gfmCellMarkdown(text: string): string {
  * 목록을 자리마다 따로 적어 두면 빠진 글자의 \ 가 패치한 문서에 글자로 들어갔다("\[이름]: 주소"). 줄머리 "\+"·"1\." 는 unescapeItemHead 몫
  */
 export const GFM_ESCAPED = "\\~*_`|#<>$=&[]-"
+const charClass = (chars: string): string => "[" + chars.replace(/[\\\]-]/g, "\\$&") + "]"
+// 줄 첫 블록 표지(>·=·-)만 있는 글은 escapeGfm 에서 바뀌지 않는다.
+const INLINE_MARK = new RegExp(charClass(GFM_ESCAPED.replace(/[>=-]/g, "")))
 /** GFM_ESCAPED 글자 앞의 \ 를 푼다: replace(GFM_UNESCAPE, "$1") */
-export const GFM_UNESCAPE = new RegExp("\\\\([" + GFM_ESCAPED.replace(/[\\\]-]/g, "\\$&") + "])", "g")
+export const GFM_UNESCAPE = new RegExp("\\\\(" + charClass(GFM_ESCAPED) + ")", "g")
 
 /**
  * 표 칸 안 줄바꿈 <br>. 앞에 선 역슬래시가 짝수 개면 글자 역슬래시로 끝난 줄 뒤의 줄바꿈("C:\\<br>D:\\"), 홀수 개면 글자 "<br>"(\<br>) 다.
@@ -60,6 +64,7 @@ export function hasNonTextMarkup(md: string): boolean {
  * label: 글 전체가 링크 글이다(문단 전체 링크의 조각 글). 그 안의 &#91;·&#93; 는 모두 대괄호 표기라 그대로 둔다
  */
 export function escapeGfm(text: string, inCell = false, label = false): string {
+  if (!INLINE_MARK.test(text)) return text
   // ~ → \~ (GFM strikethrough 방지), * → \* (emphasis/HR·마스킹 별표 "******" 방지),
   // _ → \_ (emphasis 방지, 단어 안 _ 는 그대로), ` → \` (inline code 방지).
   // | → \| — 문단 글의 리터럴 파이프는 GFM 표 구분자와 구별이 안 된다(줄 안 "| 이형식 |").
