@@ -509,6 +509,8 @@ export function parseXlsDocumentSync(
         collector, pageNumber: i + 1, formats: globals.cellFormats, sheetNames,
         ifError: globals.ifError, blankNames: globals.blankNames,
         definedName: globals.definedNames.forSheet(i + 1, localSheets),
+        macroLabel: macro && options?.sheetCells === true && options.xlsMacroFormulas === true
+          ? (name: string) => globals.definedNames.hasLabel(i + 1, name) : undefined,
       }
       const { sheet } = extractSheetCells(records, bofIdx, globals.sst, convertNum, globals.sstRuns, { styles: globals.hiding.styles, hides }, capture)
       if (sheet.firstErrorRowByKind) {

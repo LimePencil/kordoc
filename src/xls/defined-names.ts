@@ -61,6 +61,13 @@ export class DefinedNames {
 
   get size() { return this.entries.size }
 
+  hasLabel(page: number, name: string): boolean {
+    const key = ":" + name.toUpperCase()
+    const index = this.scopes.get(page + key) ?? this.scopes.get("0" + key)
+    const entry = index && this.entries.get(index)
+    return !!entry && !entry.callable && entry.name === name
+  }
+
   forSheet(page: number, sheets?: ReadonlyMap<number, string>): DefinedName | undefined {
     if (!this.size) return
     return index => {

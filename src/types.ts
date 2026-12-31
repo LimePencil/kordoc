@@ -509,6 +509,8 @@ export interface ParseOptions {
   xlsxFormat?: boolean
   /** 숨긴 값과 수식을 포함할 수 있는 시트 원본을 결과의 sheetCells로 받는다. 기본은 생략한다. */
   sheetCells?: boolean
+  /** sheetCells: true일 때 BIFF8 매크로 시트의 지원 수식을 글로만 읽는다. 기본은 끔. 실행하거나 링크를 열지 않는다. */
+  xlsMacroFormulas?: boolean
   /** XLSX·XLS 칸 링크와 HYPERLINK 수식을 "[글](주소)" 로 낸다. 기본 true. false 면 표 칸에 보이는 글만 남긴다 */
   xlsxLinks?: boolean
   /** XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트 MsoDrawing 의 그림 도형)을 시트 표 뒤 그림 블록과 결과 `images` 로 낸다.

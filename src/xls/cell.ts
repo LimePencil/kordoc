@@ -208,6 +208,7 @@ export function extractSheetCells(
   look?: { styles: HidingStyles; hides: SheetHides },
   capture?: {
     collector: SheetCells; pageNumber: number; formats: SheetCell["numberFormat"][]
+    macroLabel?: (name: string) => boolean
     sheetNames?: FormulaSheets; ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName
   },
 ): { sheet: RawSheet; endIndex: number } {
@@ -250,7 +251,10 @@ export function extractSheetCells(
       const end = rec.data.length >= 22 ? 22 + rec.data.readUInt16LE(20) : 0
       cell.formula = true
       if (rec.data[22] === 1 || rec.data[22] === 2) groups?.add(cell, rec.data, records[i + 1])
-      else if (!macro && end > 22 && end <= rec.data.length) {
+      else if (macro && capture.macroLabel && end > 22 && end === rec.data.length && !(rec.data[14] & 8)) {
+        const { macroLabel, definedName } = capture
+        expanded = formulaText(rec.data.subarray(22), undefined, undefined, { macroLabel, definedName })
+      } else if (!macro && end > 22 && end <= rec.data.length) {
         // 공유 표시가 남아 있어도 PtgExp 대신 식을 직접 저장한 칸이 있다.
         const tokens = rec.data.subarray(22, end)
         const extra = end < rec.data.length ? rec.data.subarray(end) : undefined

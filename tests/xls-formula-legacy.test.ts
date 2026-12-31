@@ -62,3 +62,41 @@ test("BIFF8 미지원 명령·잘못된 인자 수와 함수 종류·불완전�
   assert.ok(result.success)
   assert.deepEqual(result.sheetCells?.map(c => c.formula), records.map(() => true))
 })
+
+test("BIFF8 매크로 시트 원문은 두 옵션을 모두 켜야 읽고 표시 결과와 일반 시트는 바꾸지 않는다", async () => {
+  const records = [
+    formula(0, "42003700"), formula(1, "1e0100 1e0200 1e0300 1e0400 4204df80"),
+    formula(2, "16 16 16 1e0100 42047f80"), formula(3, "1702005231 42016d80"),
+  ]
+  const file = makeXls([
+    { name: "일반", records }, { name: "매크로", dt: 1, bofType: 0x40, records },
+    { name: "불일치", dt: 0, bofType: 0x40, records },
+  ])
+  const normal = await parse(file)
+  const partial = await parse(file, { xlsMacroFormulas: true })
+  const cached = await parse(file, { sheetCells: true })
+  const r = await parse(file, { sheetCells: true, xlsMacroFormulas: true })
+  assert.ok(normal.success && partial.success && cached.success && r.success)
+  assert.deepEqual(partial, normal)
+  const { sheetCells, ...display } = r
+  assert.deepEqual(display, normal)
+  assert.deepEqual(cached.sheetCells?.map(c => c.formula), ["RETURN()", ...Array(7).fill(true)])
+  assert.deepEqual(sheetCells?.slice(0, 4), cached.sheetCells?.slice(0, 4))
+  assert.deepEqual(sheetCells?.slice(4).map(c => [c.pageNumber, c.raw, c.formula]), [
+    [2, 42, "RETURN()"], [2, 42, "EDIT.COLOR(1,2,3,4)"], [2, 42, "ROW.HEIGHT(,,,1)"], [2, 42, 'SELECT("R1")'],
+  ])
+})
+
+test("BIFF8 매크로 원문도 링크·외부 참조·미확인 이름·손상된 명령은 저장 값만 남긴다", async () => {
+  const records = [
+    "17010058 42016701", "3a000000000000", "39000001000000", "17010058 42011180",
+    "170300612f62 42016d80", "4200ffff", "41df80", "42003700 4201df80 13", "1e0100 4202df80",
+  ].map((tokens, row) => formula(row, tokens))
+  const file = makeXls([{ name: "매크로", dt: 1, bofType: 0x40, records }])
+  const r = await parse(file, { sheetCells: true, xlsMacroFormulas: true })
+  assert.ok(r.success)
+  assert.deepEqual(r.sheetCells?.map(c => [c.raw, c.formula]), records.map(() => [42, true]))
+  const normal = await parse(file)
+  assert.ok(normal.success)
+  assert.equal(r.markdown, normal.markdown)
+})

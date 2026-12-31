@@ -91,6 +91,16 @@ const COMMANDS: typeof FUNCTIONS = {
   0x019e: ["WORKBOOK.PREV", 0, 0], 0x01d7: ["ON.SHEET", 0, 3],
 }
 
+// 매크로 시트의 표시 전용 목록. Cetab은 PtgFuncVar의 fCeFunc 비트를 포함한 번호로 구별한다.
+const MACRO_TEXT: typeof FUNCTIONS = {
+  53: ["GOTO", 1], 55: LEGACY_FUNCTIONS[55], 79: ["ABSREF", 2], 84: LEGACY_FUNCTIONS[84], 238: ["LAST.ERROR", 0],
+  0x800d: ["WINDOW.SIZE", 0, 3], 0x8011: ["RUN", 1, 1], 0x802b: ["ALIGNMENT", 0, 10], 0x802d: ["BORDER", 0, 27],
+  0x802f: ["COLUMN.WIDTH", 0, 5], 0x8054: ["PATTERNS", 0, 13], 0x806d: ["SELECT", 0, 2],
+  0x806e: ["DELETE.NAME", 0, 1], 0x807f: ["ROW.HEIGHT", 0, 4], 0x8096: ["FORMAT.FONT", 0, 15],
+  0x80a3: ["WINDOW.RESTORE", 0, 1], 0x80a4: ["WINDOW.MAXIMIZE", 0, 1], 0x80df: ["EDIT.COLOR", 0, 4],
+  0x8123: ["WORKBOOK.SELECT", 0, 3], 0x817f: COMMANDS[0x017f],
+}
+
 const ERRORS: Record<number, string> = {
   0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23: "#REF!", 29: "#NAME?", 36: "#NUM!", 42: "#N/A",
 }
@@ -190,10 +200,12 @@ export function formulaText(
   tokens: Buffer, sharedCell?: Position, sheetNames?: FormulaSheets,
   context?: {
     ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName; nameIndices?: number[]
+    macroLabel?: (name: string) => boolean
     legacy?: boolean; onBlock?: (name: "IF" | "END.IF") => void
   },
   extra?: Buffer,
 ): string | undefined {
+  const macroLabel = context?.macroLabel
   let size = tokens.length
   if (size > 1800) return
   const stack: Expression[] = []
@@ -210,6 +222,8 @@ export function formulaText(
     const ptg = tokens[at++]
     if (ptg >= 0x80) return
     const kind = ptg >= 0x40 ? (ptg & 0x1f) | 0x20 : ptg
+    // 매크로 시트는 상수와 이름, 허용한 함수만 읽는다. 외부 참조·간접 호출은 받지 않는다.
+    if (macroLabel && kind !== 0x16 && kind !== 0x17 && (kind < 0x1d || kind > 0x23 || kind === 0x20)) return
     const frame: MemoryFrame | undefined = memory
     if (frame && !frame.functions && ((kind >= 0x21 && kind <= 0x23) || (kind >= 0x26 && kind <= 0x29) || kind >= 0x39)) return
     if (kind >= 0x03 && kind <= 0x11) {
@@ -238,6 +252,7 @@ export function formulaText(
       if (wide > 1 || end > tokens.length) return
       const s = tokens.toString(wide ? "utf16le" : "latin1", at, end)
       if (/[\0\ud800-\udfff]/u.test(s)) return
+      if (macroLabel && !/^[\p{L}\p{M}\p{Nd}_. ]+$/u.test(s) && !/^[RC0-9:\[\]+-]+$/i.test(s)) return
       literal('"' + s.replaceAll('"', '""') + '"', false, "string")
       if (!wide) size += count
       at = end
@@ -320,8 +335,13 @@ export function formulaText(
       }
       const command = (id & 0x8000) !== 0
       if (command && (!variable || at !== tokens.length)) return
+      if (macroLabel && id === 0x8011) {
+        // RUN은 통합 문서의 이름과 정확히 일치하는 단일 문자열만 표시한다.
+        if (stack.length !== 1 || stack[0].source !== "string" || !macroLabel(stack[0].text.slice(1, -1))) return
+      }
       // 일부 NXL은 BIFF8에 없는 [MS-XLSB] Ftab 번호를 쓴다.
-      const fn = id === 255 ? [undefined, 1, 30] as const
+      const fn = macroLabel ? MACRO_TEXT[id]
+        : id === 255 ? [undefined, 1, 30] as const
         : id === 0x01e0 && context?.ifError ? ["IFERROR", 2] as const
         : FUNCTIONS[id] ?? (context?.legacy && (command ? COMMANDS[id & 0x7fff] : LEGACY_FUNCTIONS[id]))
       if (!fn) return
@@ -346,7 +366,7 @@ export function formulaText(
         literal("#NAME?")
       } else {
         const entry = context.definedName?.(index)
-        if (!entry || (entry.callable && ptg !== 0x23)) return
+        if (!entry || (entry.callable && (macroLabel || ptg !== 0x23))) return
         const text = entry.callable === "IFERROR" ? "IFERROR" : entry.name
         const unbound = entry.unbound && ptg === 0x23
         stack.push({ text: space + text, precedence: 11, depth: 0, ref: !entry.callable, callable: entry.callable, unbound })
