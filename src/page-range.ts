@@ -69,22 +69,20 @@ export function parsePageRange(spec: number | number[] | string, maxPages: numbe
 }
 
 /**
- * 쪽 지정(parsePageRange 와 같은 문법)에서 작은 번호부터 n 쪽. 문서 쪽 수를 모를 때 쓴다(문서보다 큰 번호는 부르는 쪽이 거른다).
+ * 쪽 지정(parsePageRange 와 같은 문법)에서 작은 번호부터 n 쪽. 문서 쪽 수를 알면 maxPages로 제한한다.
  * 큰 범위("1-100000")를 다 펼치지 않는다
  */
-export function firstPages(spec: number | number[] | string, n: number): number[] {
-  const got = new Set<number>()
-  const add = (start: number, end: number): void => {
-    const from = Math.max(1, start)
-    for (let p = from; p <= end && p < from + n; p++) got.add(p)
+export function firstPages(spec: number | number[] | string, n: number, maxPages = Number.MAX_SAFE_INTEGER): number[] {
+  const limit = Math.min(maxPages, Number.MAX_SAFE_INTEGER)
+  if (typeof spec !== "string") return [...parsePageRange(spec, limit)].sort((a, b) => a - b).slice(0, n)
+  const pages: number[] = []
+  for (const [from, to] of stringParts(spec).sort((a, b) => a[0] - b[0])) {
+    const start = Math.max(from, (pages.at(-1) ?? 0) + 1)
+    const end = Math.min(to, limit)
+    for (let p = start; p <= end && pages.length < n; p++) pages.push(p)
+    if (pages.length >= n || from > limit) break
   }
-  if (typeof spec === "number") spec = [spec]
-  if (Array.isArray(spec)) {
-    for (const x of spec) add(Math.round(x), Math.round(x))
-  } else if (typeof spec === "string") {
-    for (const [from, to] of stringParts(spec)) add(from, to)
-  }
-  return [...got].sort((a, b) => a - b).slice(0, n)
+  return pages
 }
 
 /**

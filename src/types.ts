@@ -40,6 +40,10 @@ export interface IRBlock {
   table?: IRTable
   /** 헤딩 레벨 (1-6), type="heading"일 때 사용 */
   level?: number
+  /** 표가 없는 시트의 원본 병합 범위. 시트 제목 또는 삽입 개체의 시트 캡션 문단에 싣는다. 표가 있으면 IRTable.sourceMerges 에 싣는다 */
+  sourceMerges?: SheetMerge[]
+  /** 시트 표가 너무 성기거나 칸 예산을 넘어 칸 글을 문단으로 낸 경우, 그 칸의 원본 행·열 번호(0부터, A1 = (0, 0)) */
+  sourceCell?: { row: number; col: number }
   /** 원본 페이지 번호 (1-based) */
   pageNumber?: number
   /** 바운딩 박스 — PDF에서만 제공 */
@@ -174,6 +178,14 @@ export interface TableClassificationSummary {
   reasons: TableClassificationReason[]
 }
 
+/** 시트의 병합 범위. 행·열은 0부터 세고 두 끝 칸을 모두 포함한다 */
+export interface SheetMerge {
+  r1: number
+  c1: number
+  r2: number
+  c2: number
+}
+
 export interface IRTable {
   rows: number
   cols: number
@@ -186,6 +198,8 @@ export interface IRTable {
   classification?: TableClassificationSummary
   /** 원본 표 식별자(HWPX `hp:tbl id`) — 렌더 region(`RenderRegion.sourceId`)과의 조인 키 */
   sourceId?: string
+  /** 원본 시트 전체가 숨김 상태인 표에만 표시한다. 개별 행·열의 숨김은 포함하지 않는다. */
+  sourceSheetHidden?: true
   /**
    * XLSX·XLS 시트 표에서만: 표 행 i 가 원본 시트의 몇 번째 행인가(0부터, 길이 = rows). 글 없는 행·열은 표에서 빠지므로
    * 표 서수와 시트 주소가 다르다 — 표 칸 (i, j) 의 원본 칸은 (sourceRows[i], sourceCols[j]) 다(시트 A1 = (0, 0))
@@ -193,6 +207,10 @@ export interface IRTable {
   sourceRows?: number[]
   /** XLSX·XLS 시트 표에서만: 표 열 j 가 원본 시트의 몇 번째 열인가(0부터, 길이 = cols). `sourceRows` 참고 */
   sourceCols?: number[]
+  /** XLSX·XLS 원본 시트의 병합 범위. 표의 rowSpan·colSpan 과 달리 빈 행·열을 빼기 전 좌표이며 글 없는 병합도 포함한다 */
+  sourceMerges?: SheetMerge[]
+  /** XLSX·XLS 병합에 가려진 칸의 글과 원본 시트 좌표(0부터). 공백뿐이거나 병합 머리와 같은 글은 뺀다. 표와 마크다운에는 표시하지 않는다 */
+  coveredCells?: { row: number; col: number; text: string }[]
   /**
    * `ParseOptions.rowPages` 를 켰을 때만: 표 행 i(`cells[i]`)가 놓인 원본 쪽 범위 (#373, 길이 = rows). 문서 `blocks` 의 표 블록에 달고,
    * 칸 안 중첩 표에는 달지 않는다. 블록 `pageNumber` 는 그대로 표가 시작하는 쪽이다. PDF 와 조판 쪽(`metadata.pageMode: "layout"`)으로 읽은 HWP·HWPX
@@ -305,6 +323,9 @@ export interface ParseOptions {
    * DOCX: Word 가 저장한 조판 쪽 — 쪽을 매기지 않은 문서(표지 없음·app.xml Pages 와 쪽 수 다름)는 거르지 않는다.
    */
   pages?: number | number[] | string
+  /** XLS·XLSX 시트를 한 번에 최대 1,000개까지 읽는다(기본 100개). true면 pages와 함께 쓸 수 없다.
+   *  pageCount는 원본 시트 수다. 상한을 넘으면 sheet-limit 경고의 nextPage부터 pages로 이어 읽는다. */
+  allSheets?: boolean
   /** 이미지 기반 PDF OCR (선택).
    *  - 지정 안 함(기본): 내장 모델이 이미 캐시에 있으면(`kordoc models` 로 받았거나 앞서 `ocr: true` 로 받은 경우) 텍스트층이
    *    없는 쪽(스캔·글자를 곡선으로 그린 쪽)과 글 없는 큰 그림(쪽 면적 5% 넘는) 속 글을 자동 인식한다. 모델이 없으면 다운로드하지
@@ -484,7 +505,15 @@ export interface ParseOptions {
   imageAlt?: boolean
   /** XLSX·XLS 백분율 서식(내장 9·10, % 든 사용자 서식) 칸을 엑셀 화면처럼 "25%"·"12.34%" 로 낸다. 기본 false: 끄면 원래 값(0.25) 그대로 */
   xlsxPercent?: boolean
-  /** XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트 MsoDrawing 의 그림 도형)을 시트 표 뒤 그림 블록과 결과 `images` 로 낸다.
+  /** 지원하는 날짜·금액·백분율·과학 표기·공학 표기·사용자 숫자 서식을 표시값에 적용한다. */
+  xlsxFormat?: boolean
+  /** 숨긴 값과 수식을 포함할 수 있는 시트 원본을 결과의 sheetCells로 받는다. 기본은 생략한다. */
+  sheetCells?: boolean
+  /** sheetCells: true일 때 BIFF8 매크로 시트의 지원 수식을 글로만 읽는다. 기본은 끔. 실행하거나 링크를 열지 않는다. */
+  xlsMacroFormulas?: boolean
+  /** XLSX·XLS 칸 링크와 HYPERLINK 수식을 "[글](주소)" 로 낸다. 기본 true. false 면 표 칸에 보이는 글만 남긴다 */
+  xlsxLinks?: boolean
+  /** XLSX·XLS 시트 그림(XLSX 그리기 파트의 xdr:pic, XLS 시트의 그림 도형과 그림·질감 채우기)을 시트 표 뒤 그림 블록과 결과 `images` 로 낸다.
    *  기본 false: 끄면 출력 불변(그림 파트를 읽지 않는다). 시트 그림은 본문 칸 밖 자료라 켤 때만 낸다 */
   xlsxImages?: boolean
   /** PPTX·PPT 슬라이드 안 도형을 읽는 순서 (#316). PPT 는 OfficeArtClientAnchor·OfficeArtChildAnchor 자리로 같은 규칙. 기본 `"xml"`: 슬라이드 XML 에 저장된 순서(만든 순서) 그대로.
@@ -492,6 +521,7 @@ export interface ParseOptions {
    *  레이아웃·마스터 자리를 물려받는다. 겹쳐서 자를 수 없거나 위치를 모르는 도형이 있는 슬라이드·그룹 안은 저장 순서. `layoutTables: "keep"` 에서는 저장 순서 */
   pptxOrder?: "xml" | "position"
   /** 차트 값을 표로("차트: 제목 (종류)" 캡션, 항목 열 + 계열 열), SmartArt 를 중첩 목록으로 낸다. HWP·HWPX·DOCX·PPTX·XLSX·ODT(차트 개체의 자체 표).
+   *  BIFF8 차트는 제목·계열·항목을 글로 낸다. 저장된 값이 없으면 같은 시트에서 직접 가리킨 보이는 칸을 읽는다.
    *  HWP·HWPX·PPT·PPTX·DOCX 안 엑셀 개체(OLE, BIFF8 통합 문서)도 시트 표로("엑셀 개체: 시트 이름" 캡션).
    *  기본 false — 끄면 출력 불변(차트는 본문 글이 아니라 별도 파트의 그림 자료다). `layoutTables: "keep"` 에서는 내지 않는다 */
   charts?: boolean
@@ -553,6 +583,18 @@ export interface ParseOptions {
 export interface ParseWarning {
   /** 관련 페이지 번호 (알 수 있는 경우) */
   page?: number
+  /** 시트에서 이 경고로 읽지 못한 칸이 있는 첫 행 번호(1부터, 알 수 있는 경우) */
+  row?: number
+  /** 시트 경고의 세부 사유. format은 형식 전체의 지원 범위, cell은 실제 읽지 못한 칸, grid는 칸 문단 대체를 뜻한다. */
+  sheetIssue?: "format" | "cell" | "sheet-limit" | "metadata-limit" | "grid"
+  /** XLSX 공유 문자열 참조 오류 중 시트마다 읽은 순서로 최대 8칸. 행·열은 1부터 센다.
+   * 번호가 비었거나(empty) 잘못됐으면(invalid) 원문을 싣지 않는다. 항목을 찾지 못한 경우(unresolved)에만 번호를 남긴다. */
+  sharedStringErrors?: Array<
+    | { row: number; col: number; reason: "empty" | "invalid" }
+    | { row: number; col: number; reason: "unresolved"; index: number }
+  >
+  /** 시트 수 상한으로 건너뛴 첫 원본 시트 번호(1부터) */
+  nextPage?: number
   /** 경고 메시지 */
   message: string
   /** 구조화된 경고 코드 */
@@ -630,7 +672,29 @@ interface ParseResultBase {
   isImageBased?: boolean
 }
 
+/** 시트에 저장한 값. pageNumber는 1부터, 행·열은 0부터 센다. */
+export type SheetCell = {
+  pageNumber: number
+  row: number
+  col: number
+  /** 맨 앞 등호를 뺀 식. 식의 존재만 확인할 수 있으면 true다. 계산하지 않는다. */
+  formula?: string | true
+  /** BIFF8 식에서 빈 이름을 가리켜 #NAME?로 표시한 참조의 Lbl 번호. 식에 나온 순서대로 1부터 센 번호를 담는다. */
+  formulaNameIndices?: number[]
+  formulaInfo?: { kind: "shared" | "array"; index?: number; ref?: string }
+  numberFormat?: { id?: number; code?: string }
+} & (
+  | { type: "number"; raw: number; literal?: string }
+  | { type: "boolean"; raw: boolean }
+  | { type: "string" | "error" | "date"; raw: string }
+  | { type: "uncached"; raw: null; formula: string | true }
+  /** BIFF8의 유한하지 않은 64비트 숫자. bits에는 원래 비트를 0x로 시작하는 16진수로 남긴다. */
+  | { type: "nonfinite"; raw: null; bits: string }
+)
+
 export interface ParseSuccess extends ParseResultBase {
+  /** sheetCells 옵션으로 요청한 시트 원본. 표시용 표에서 생략된 칸도 포함할 수 있다. */
+  sheetCells?: SheetCell[]
   success: true
   /** 추출된 마크다운 텍스트 */
   markdown: string
@@ -1085,6 +1149,7 @@ export interface NativeChartImage {
 
 /** 내부 파서가 index.ts에 반환하는 공통 타입 (HWP5/HWPX/PDF/XLSX/DOCX) */
 export interface InternalParseResult {
+  sheetCells?: SheetCell[]
   markdown: string
   blocks: IRBlock[]
   metadata?: DocumentMetadata

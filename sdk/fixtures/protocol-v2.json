@@ -9,7 +9,7 @@
   "options": [
     "tableFormat", "htmlTables", "htmlCellLinks", "layoutTables", "classifyTables", "rowPages", "tables", "plain", "scriptTags",
     "removeHeaderFooter", "dedupeRunningHeaders", "keepTrailingEmptyCols", "keepEmptyParagraphs", "includeFieldPlaceholders", "memos",
-    "pages", "reflowPages", "images", "inlineImages", "qrCodes", "imageAlt", "xlsxPercent", "xlsxImages", "pptxOrder", "charts", "chartImages", "imageFormat", "imagePlacement",
+    "pages", "allSheets", "reflowPages", "images", "inlineImages", "qrCodes", "imageAlt", "xlsxPercent", "xlsxFormat", "sheetCells", "xlsxImages", "pptxOrder", "charts", "chartImages", "imageFormat", "imagePlacement",
     "dropBlankImages", "maxImages", "maxImageBytes", "ocr", "ocrWatermark", "ocrLines", "ocrLineCandidates", "ocrChars", "pageImages", "ocrDet",
     "ocrDetLongSide", "ocrRec", "ocrRecDict", "formulaOcr", "password"
   ],
@@ -25,6 +25,7 @@
     { "id": 8, "cmd": "parse", "file": "/abs/scan.pdf", "options": { "ocr": true, "ocrLines": "all", "ocrLineCandidates": 3 } },
     { "id": 9, "cmd": "parse", "file": "/abs/scan.pdf", "options": { "ocr": true, "ocrLines": "all", "ocrChars": 2 } },
     { "id": 10, "cmd": "parse", "file": "/abs/scan.pdf", "options": { "ocr": false, "pageImages": "watermark-reduced" } },
+    { "id": 11, "cmd": "parse", "file": "/abs/시트.cell", "options": { "xlsxFormat": false, "sheetCells": true, "allSheets": true } },
     { "cmd": "quit" }
   ],
   "responses": [
@@ -87,6 +88,7 @@
     { "name": "검출 긴 변 범위 밖", "request": { "id": 21, "cmd": "parse", "file": "/abs/a.pdf", "options": { "ocrDetLongSide": 8192 } }, "error": "INVALID_OPTIONS", "id": 21 },
     { "name": "모델 상대 경로", "request": { "id": 22, "cmd": "parse", "file": "/abs/a.pdf", "options": { "ocrRec": { "path": "rec.onnx", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } } }, "error": "INVALID_OPTIONS", "id": 22 },
     { "name": "모델 SHA-256 없음", "request": { "id": 23, "cmd": "parse", "file": "/abs/a.pdf", "options": { "ocrDet": { "path": "/abs/det.onnx" } } }, "error": "INVALID_OPTIONS", "id": 23 },
-    { "name": "모델 URL", "request": { "id": 24, "cmd": "parse", "file": "/abs/a.pdf", "options": { "ocrRecDict": { "path": "/abs/d.yml", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "https://example.com/d.yml" } } }, "error": "INVALID_OPTIONS", "id": 24 }
+    { "name": "모델 URL", "request": { "id": 24, "cmd": "parse", "file": "/abs/a.pdf", "options": { "ocrRecDict": { "path": "/abs/d.yml", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "https://example.com/d.yml" } } }, "error": "INVALID_OPTIONS", "id": 24 },
+    { "name": "시트 원본·축약 응답 충돌", "request": { "id": 25, "cmd": "parse", "file": "/abs/a.cell", "options": { "sheetCells": true }, "transport": { "result": "markdown" } }, "error": "INVALID_REQUEST", "id": 25 }
   ]
 }

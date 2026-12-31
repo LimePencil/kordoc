@@ -24,6 +24,7 @@ const CELL_URL = new RegExp(String.raw`(?:(?<![A-Za-z])https?:\/\/|(?<![^\s(])ww
  * URL 속 | 는 %7C — 링크 안의 \| 를 remark(micromark)는 풀지 않아 주소에 \ 가 남는다. 라운드트립 GFM 표 재현과 공용
  */
 export function gfmCellMarkdown(text: string): string {
+  if (!/[\r\n|]/.test(text)) return text
   return text.replace(/\r\n|\r|\n/g, "<br>").replace(CELL_URL, u => u.replace(/\|/g, "%7C")).replace(/(?<!\\)\|/g, "\\|")
 }
 
@@ -32,8 +33,11 @@ export function gfmCellMarkdown(text: string): string {
  * 목록을 자리마다 따로 적어 두면 빠진 글자의 \ 가 패치한 문서에 글자로 들어갔다("\[이름]: 주소"). 줄머리 "\+"·"1\." 는 unescapeItemHead 몫
  */
 export const GFM_ESCAPED = "\\~*_`|#<>$=&[]-"
+const charClass = (chars: string): string => "[" + chars.replace(/[\\\]-]/g, "\\$&") + "]"
+// 줄 첫 블록 표지(>·=·-)만 있는 글은 escapeGfm 에서 바뀌지 않는다.
+const INLINE_MARK = new RegExp(charClass(GFM_ESCAPED.replace(/[>=-]/g, "")))
 /** GFM_ESCAPED 글자 앞의 \ 를 푼다: replace(GFM_UNESCAPE, "$1") */
-export const GFM_UNESCAPE = new RegExp("\\\\([" + GFM_ESCAPED.replace(/[\\\]-]/g, "\\$&") + "])", "g")
+export const GFM_UNESCAPE = new RegExp("\\\\(" + charClass(GFM_ESCAPED) + ")", "g")
 
 /**
  * 표 칸 안 줄바꿈 <br>. 앞에 선 역슬래시가 짝수 개면 글자 역슬래시로 끝난 줄 뒤의 줄바꿈("C:\\<br>D:\\"), 홀수 개면 글자 "<br>"(\<br>) 다.
@@ -60,6 +64,12 @@ export function hasNonTextMarkup(md: string): boolean {
  * label: 글 전체가 링크 글이다(문단 전체 링크의 조각 글). 그 안의 &#91;·&#93; 는 모두 대괄호 표기라 그대로 둔다
  */
 export function escapeGfm(text: string, inCell = false, label = false): string {
+  if (!INLINE_MARK.test(text)) return text
+  return escapeMarkedGfm(text, inCell, label)
+}
+
+// 숫자·날짜 같은 평문 칸에는 아래 치환 콜백이 공유하는 상태가 필요 없다.
+function escapeMarkedGfm(text: string, inCell: boolean, label: boolean): string {
   // ~ → \~ (GFM strikethrough 방지), * → \* (emphasis/HR·마스킹 별표 "******" 방지),
   // _ → \_ (emphasis 방지, 단어 안 _ 는 그대로), ` → \` (inline code 방지).
   // | → \| — 문단 글의 리터럴 파이프는 GFM 표 구분자와 구별이 안 된다(줄 안 "| 이형식 |").
@@ -181,6 +191,7 @@ const HWP_SHAPE_ALT_TEXT_RE = /^(?:모서리가 둥근 |둥근 )?(?:사각형|�
  *  span 처럼 문단 일부만 다루는 곳은 sanitizeText 의 trim·공백 접합을 쓰면 접합이
  *  깨지므로 이 축만 공유한다 (PPTX 발표자 노트도 — 목록 들여쓰기를 지켜야 해서). */
 export function sanitizePua(text: string): string {
+  if (!/[\u00AD\uF020-\uF0FF\u{F0000}-\u{FFFFD}]/u.test(text)) return text
   // 한컴 PUA → 표준 유니코드 매핑 (rhwp 검증 테이블) — 제거 regex보다 먼저 적용
   return mapPuaText(text)
     // Supplementary Private Use Area (U+F0000-U+FFFFD) — HWP 전용 기호 (매핑 안 된 잔여분)
@@ -190,7 +201,8 @@ export function sanitizePua(text: string): string {
     .replace(/(?<!\p{L})\u00ad|\u00ad(?!\p{L})/gu, "-")
 }
 
-const isHangulSyllable = (t: string): boolean => t.length === 1 && /[\uAC00-\uD7AF\u3131-\u318E]/.test(t)
+const SINGLE_HANGUL_TOKEN = /(?:^|[ \n])[\uAC00-\uD7AF\u3131-\u318E](?:[ \n]|$)/
+const isHangulSyllable = (t: string): boolean => t.length === 1 && SINGLE_HANGUL_TOKEN.test(t)
 
 /**
  * 빈칸을 한 칸으로 줄인 글이 균등배분("현 장 대 응 단 장")인가: 30자 이하이고, 띄운 줄마다 토큰의 70% 이상이 한글 한 글자이며, 토큰이 모두 셋 이상.
@@ -199,6 +211,9 @@ const isHangulSyllable = (t: string): boolean => t.length === 1 && /[\uAC00-\uD7
  */
 export function isEvenlySpaced(text: string): boolean {
   if (text.length > 30 || !text.includes(" ")) return false
+  // 한 줄에 빈칸 하나면 토큰은 많아야 둘이다. 한글 한 글자 토큰이 없어도 나눌 필요가 없다.
+  if (!text.includes("\n") && text.indexOf(" ") === text.lastIndexOf(" ")) return false
+  if (!SINGLE_HANGUL_TOKEN.test(text)) return false
   const lines = text.split("\n").map(line => line.split(" ").filter(Boolean))
   const tokens = lines.flat()
   // 한글 1글자 토큰만 카운트 — ASCII 특수문자(< > & 등)는 균등배분이 아님.
@@ -239,11 +254,10 @@ const squeezeSpaces = (line: string): string => line.replace(/ /g, (_: string, i
 /** HWP PUA 특수문자 및 도형 대체텍스트 제거 — 모든 포맷 공통 (roundtrip 재현도 이 함수를 쓴다) */
 export function sanitizeText(text: string): string {
   // NUL 은 글이 아니다 — 일부 PDF 글꼴이 글리프를 U+0000 에 매겨 마크다운·JSON 소비자가 끊기고 escapeGfm 의 NUL 필러와 겹친다
-  let result = sanitizePua(text.replace(/\u0000/g, ""))
-    // HWP 도형/개체 자동생성 대체텍스트 제거
-    .replace(HWP_SHAPE_ALT_TEXT_RE, "")
-    .replace(/  +/g, " ")
-    .trim()
+  let result = sanitizePua(text.includes("\u0000") ? text.replace(/\u0000/g, "") : text)
+  if (result.includes("입니다")) result = result.replace(HWP_SHAPE_ALT_TEXT_RE, "")
+  if (!result.includes(" ")) return result.trim()
+  result = result.replace(/  +/g, " ").trim()
   // 균등배분 스페이스 정리 ("현 장 대 응 단 장" → "현장대응단장")
   if (isEvenlySpaced(result)) result = result.split("\n").map(line => isBlankUnitLine(line) ? line : squeezeSpaces(line)).join("\n")
   return result

@@ -136,6 +136,25 @@ describe("tableFormat gfm — 세로 병합 채우기", () => {
     ].join("\n"))
   })
 
+  it("겹친 세로 병합은 각 시작 칸의 끝까지만 채우고, 병합 밖 빈 행은 남긴다", () => {
+    const md = blocksToMarkdown([tableBlock(tbl([
+      [c("", { colSpan: 3 }), c(""), c("")],
+      [c(""), c("나", { rowSpan: 2 }), c("1")],
+      [c("가", { rowSpan: 3, colSpan: 2 }), c(""), c("2")],
+      [c(""), c(""), c("3")],
+      [],
+      [],
+    ]))], GFM)
+    assert.equal(md, [
+      "|  | 나 | 1 |",
+      "| --- | --- | --- |",
+      "| 가 | 나 | 2 |",
+      "| 가 |  | 3 |",
+      "| 가 |  |  |",
+      "|  |  |  |",
+    ].join("\n"))
+  })
+
   it("rowSpan 이 표 끝을 넘으면 표 끝에서 자른다", () => {
     const md = blocksToMarkdown([tableBlock(tbl([[c("머리"), c("값")], [c("넘침", { rowSpan: 5 }), c("1")], [c(""), c("2")]]))], GFM)
     assert.equal(md, "| 머리 | 값 |\n| --- | --- |\n| 넘침 | 1 |\n| 넘침 | 2 |")

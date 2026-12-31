@@ -4,13 +4,19 @@
  * XLSX 칸 메모와 같은 꼴(붙은 글 = 칸 글, 빈 칸은 칸 주소)
  */
 import type { MemoNote } from "../types.js"
-import type { BiffRecord } from "./record.js"
+import { OP_BOF, OP_CONTINUE, OP_EOF, type BiffRecord } from "./record.js"
 import type { RawCell } from "./cell.js"
+import type { SheetTextBudget } from "../xlsx/sheet-blocks.js"
 import { escapeLiteralDollar } from "../table/builder.js"
 import { escapeLiteralTags } from "../script-tags.js"
 
-const OP_NOTE = 0x001c, OP_OBJ = 0x005d, OP_TXO = 0x01b6, OP_CONTINUE = 0x003c, OP_BOF = 0x0809, OP_EOF = 0x000a
+const OP_NOTE = 0x001c, OP_OBJ = 0x005d, OP_TXO = 0x01b6
 const OT_NOTE = 0x19
+
+function objectType(d: Buffer): number {
+  if (d.length < 8 || d.readUInt16LE(0) !== 0x15) return -1
+  return d.readUInt16LE(4)
+}
 
 /** CONTINUE 조각마다 첫 바이트가 글자 폭(0 = 1바이트, 1 = UTF-16LE) — cch 글자를 모은다 */
 function readContinuedText(records: BiffRecord[], from: number, cch: number): string {
@@ -26,6 +32,17 @@ function readContinuedText(records: BiffRecord[], from: number, cch: number): st
   return out
 }
 
+export function keepDrawingText(text: string, budget?: SheetTextBudget): boolean {
+  if (!budget) return true
+  if (text.length > budget.left) {
+    budget.left = 0
+    budget.shapeCut = (budget.shapeCut ?? 0) + 1
+    return false
+  }
+  budget.left -= text.length
+  return true
+}
+
 /** XLUnicodeString: cch u16 · fHighByte u8 · 글자 */
 function xlString(d: Buffer, at: number): string {
   if (at + 3 > d.length) return ""
@@ -36,25 +53,36 @@ function xlString(d: Buffer, at: number): string {
 
 const colName = (c: number): string => { let s = ""; for (c++; c > 0; c = Math.floor((c - 1) / 26)) s = String.fromCharCode(65 + ((c - 1) % 26)) + s; return s }
 
+export interface DrawingText {
+  record: number
+  text: string
+}
+
+export function sheetTextObjects(records: BiffRecord[], bofIndex: number, budget?: SheetTextBudget): string[] {
+  return drawingTexts(records, bofIndex, budget).map(item => item.text)
+}
+
 /**
  * 시트의 글 있는 그리기 개체(글상자·도형·체크 상자·라디오 단추) 글 — 레코드 차례대로. 메모(0x19)는 sheetNotes, 매크로 단추(7)는
- * 화면 조작용이라 뺀다. MS-XLS ftCmo ot: 2 사각형 · 3 타원 · 6 글상자 · 0xB 체크 상자 · 0xC 라디오 단추 · 0x1E 그리기(오피스 도형)
+ * 화면 조작용이라 뺀다. MS-XLS ftCmo ot: 2 사각형 · 3 타원 · 6 글상자 · 0xB 체크 상자 · 0xC 라디오 단추 · 0xE 레이블 · 0x13 그룹 상자 · 0x1E 그리기(오피스 도형)
  */
-export function sheetTextObjects(records: BiffRecord[], bofIndex: number): string[] {
-  const TEXT_OT = new Set([2, 3, 6, 0x0b, 0x0c, 0x1e])
-  const out: string[] = []
+export function drawingTexts(records: BiffRecord[], bofIndex: number, budget?: SheetTextBudget): DrawingText[] {
+  const TEXT_OT = new Set([2, 3, 6, 0x0b, 0x0c, 0x0e, 0x13, 0x1e])
+  const out: DrawingText[] = []
   let textObj = false, depth = 0
   for (let i = bofIndex + 1; i < records.length; i++) {
     const r = records[i]
-    if (r.opcode === OP_BOF) { depth++; continue }
+    if (r.opcode === OP_BOF) { depth++; textObj = false; continue }
     if (r.opcode === OP_EOF) { if (depth-- === 0) break; continue }
     if (depth > 0) continue
-    if (r.opcode === OP_OBJ && r.data.length >= 8 && r.data.readUInt16LE(0) === 0x15) textObj = TEXT_OT.has(r.data.readUInt16LE(4))
-    else if (r.opcode === OP_TXO && textObj && r.data.length >= 12) {
-      const cch = r.data.readUInt16LE(10)
-      const t = cch > 0 ? readContinuedText(records, i + 1, cch).replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim() : ""
-      if (t) out.push(escapeLiteralTags(escapeLiteralDollar(t))) // IR 규약: 칸 글과 같게 리터럴 $ 는 \$, 글자 "<sub>" 는 \<sub>
+    if (r.opcode === OP_OBJ) textObj = TEXT_OT.has(objectType(r.data))
+    else if (r.opcode === OP_TXO && textObj) {
       textObj = false
+      if (r.data.length < 12 || (r.data.readUInt16LE(0) & 0x8000)) continue // TxO.fSecretEdit
+      const cch = r.data.readUInt16LE(10)
+      const t = readContinuedText(records, i + 1, cch).replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim()
+      const text = escapeLiteralTags(escapeLiteralDollar(t))
+      if (text && keepDrawingText(text, budget)) out.push({ record: i, text })
     }
   }
   return out
@@ -66,13 +94,13 @@ export function sheetNotes(records: BiffRecord[], bofIndex: number, cells: RawCe
   let noteObj = -1, depth = 0
   for (let i = bofIndex + 1; i < records.length; i++) {
     const r = records[i]
-    if (r.opcode === OP_BOF) { depth++; continue }  // 시트 안 차트 등 하위 흐름은 건너뛴다
+    if (r.opcode === OP_BOF) { depth++; noteObj = -1; continue }  // 시트 안 차트 등 하위 흐름은 건너뛴다
     if (r.opcode === OP_EOF) { if (depth-- === 0) break; continue }
     if (depth > 0) continue
-    if (r.opcode === OP_OBJ && r.data.length >= 8 && r.data.readUInt16LE(0) === 0x15) {
-      noteObj = r.data.readUInt16LE(4) === OT_NOTE ? r.data.readUInt16LE(6) : -1
-    } else if (r.opcode === OP_TXO && noteObj >= 0 && r.data.length >= 12) {
-      const cch = r.data.readUInt16LE(10)
+    if (r.opcode === OP_OBJ) {
+      noteObj = objectType(r.data) === OT_NOTE ? r.data.readUInt16LE(6) : -1
+    } else if (r.opcode === OP_TXO && noteObj >= 0) {
+      const cch = r.data.length >= 12 ? r.data.readUInt16LE(10) : 0
       if (cch > 0) text.set(noteObj, readContinuedText(records, i + 1, cch).replace(/\r\n?/g, "\n").trim())
       noteObj = -1
     } else if (r.opcode === OP_NOTE && r.data.length >= 8) {

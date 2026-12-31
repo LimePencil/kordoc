@@ -37,6 +37,44 @@ test("XLSX 백분율 옵션: 엑셀처럼 십진 값으로 반올림하고 0.##%
   assert.deepEqual((await cells(rows, codes, { xlsxPercent: true })).map(r => r[1]), values.map(v => v[2]))
 })
 
+test("XLSX 백분율의 0 구역이 비어도 수식에 저장된 0은 남는다", async () => {
+  const codes = ["0%;-0%;", "0%;-0%;#", "0%;-0%;?", "0%;-0%;0"]
+  const rows = '<row r="1">' + codes.map((_, i) => `<c s="${i + 1}"><f>1-1</f><v>0</v></c>`).join("") + '</row>'
+  for (const xlsxPercent of [false, true]) {
+    assert.deepEqual((await cells(rows, codes, { xlsxPercent }))[0], ["0", "0", "0", "0"])
+  }
+})
+
+for (const type of ["XLSX", "XLS"]) for (const xlsxPercent of [false, true]) {
+  test(`${type} 조건별 백분율·전화번호·분수 서식 (xlsxPercent=${xlsxPercent})`, async () => {
+    const phone = "[>=40000]000-0000-0000;[>=1]00000;0.0%"
+    const pct = xlsxPercent ? "25.0%" : "0.25"
+    const cases: [string, number, string][] = [
+      ["[>=1]yyyy-mm-dd;0.0%", 0.25, pct], ["[>=1]00000;0.0%", 0.25, pct],
+      ["[>=1]00000;0.0%;@", 0.25, pct], ["[>=1]00000;0.0%", 725, "00725"],
+      ["[>=1]0;0.0%", 1.25, "1.25"], ['[>=1]0;0.0"%"', 0.25, "0.25"],
+      ["0%;-0%;#", 0, "0"], ["0%;-0%;0", 0, "0"],
+      [phone, 1023456789, "010-2345-6789"], [phone + ";@", 1023456789, "010-2345-6789"],
+      [phone + ";@", 725, "00725"], [phone + ";@", 0.25, pct],
+      ["[>=40000]000-0000-0000;[Red]-0000;00000;@", 725, "00725"],
+      ["[>=40000]yyyy-mm-dd;[Red]-0000;00000;@", 725, "00725"],
+      ["[>=40000]000-0000-0000;00000;@", 725, "00725"],
+      ["0 00/00", 100, "100"], ["0 00/00", 123, "123"], ["00/00", 12, "12"],
+      ["00\\/00", 12, "00/12"], ['00"/"00', 12, "00/12"],
+    ]
+    const codes = cases.map(([code]) => code), want = cases.map(([, , text]) => text)
+    if (type === "XLSX") {
+      const rows = '<row r="1">' + cases.map(([, v], i) => `<c s="${i + 1}"><v>${v}</v></c>`).join("") + '</row>'
+      assert.deepEqual((await cells(rows, codes, { xlsxPercent }))[0], want)
+    } else {
+      const records = cases.map(([, v], i) => number(0, i, v, i + 1))
+      const r = await parse(makeXls([{ name: "S", records }], formats(codes)), { xlsxPercent })
+      assert.ok(r.success)
+      assert.deepEqual(r.blocks.find(b => b.type === "table")?.table?.cells[0].map(c => c.text), want)
+    }
+  })
+}
+
 test("percentText: 끝자리 5 는 늘 올린다(0.5%~99.5%, 0.005%~99.995% 전부)", () => {
   const bad: string[] = []
   for (let k = 5; k < 1000; k += 10) if (percentText(String(k / 1000), { min: 0, max: 0 }) !== `${(k + 5) / 10}%`) bad.push(String(k / 1000))
@@ -45,6 +83,25 @@ test("percentText: 끝자리 5 는 늘 올린다(0.5%~99.5%, 0.005%~99.995% 전�
     if (percentText(String(k / 100000), { min: 2, max: 2 }) !== `${up.slice(0, -2)}.${up.slice(-2)}%`) bad.push(String(k / 100000))
   }
   assert.deepEqual(bad, [])
+})
+
+for (const type of ["XLSX", "XLS"]) test(`${type} 날짜·시각과 숫자가 섞인 서식은 값에 맞는 구역만 읽는다`, async () => {
+  const codes = ["[>=40000]yyyy-mm-dd;00000", "[<1]h:mm;yyyy-mm-dd", "ss.00", "00000;-0;hh:mm;@",
+    "[Red][>=1]yyyy-mm-dd;0.0%", '[<1]h";"mm;[>=40000]yyyy-mm-dd;00000;@']
+  const values = [[1, 725], [1, 45306], [2, 0.5], [2, 45306], [3, 0.000123], [4, 725], [4, 0],
+    [5, 0.25], [5, 45306], [6, 0.5], [6, 45306], [6, 725]]
+  const rows = `<row r="1">${values.map(([s, v]) => `<c s="${s}"><v>${v}</v></c>`).join("")}</row>`
+  const records = values.map(([s, v], i) => number(0, i, v, s))
+  for (const xlsxPercent of [false, true]) {
+    const want = ["00725", "2024-01-15", "12:00", "2024-01-15", "10.63", "00725", "00:00",
+      xlsxPercent ? "25.0%" : "0.25", "2024-01-15", "12;00", "2024-01-15", "00725"]
+    if (type === "XLSX") assert.deepEqual((await cells(rows, codes, { xlsxPercent }))[0], want)
+    else {
+      const r = await parse(makeXls([{ name: "S", records }], formats(codes)), { xlsxPercent })
+      assert.ok(r.success)
+      assert.deepEqual(r.blocks.find(b => b.type === "table")?.table?.cells[0].map(c => c.text), want)
+    }
+  }
 })
 
 test("요일 서식(aaa·aaaa) 칸은 일련번호가 아니라 요일로 읽는다 (XLSX·XLS)", async () => {

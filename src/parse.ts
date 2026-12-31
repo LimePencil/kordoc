@@ -6,14 +6,16 @@ import { toHtmlTables } from "./html-tables.js"
 import { htmlCellLinks } from "./html-cell-links.js"
 import { memosMarkdown } from "./memo-notes.js"
 import { readInputFile } from "./shared/input-file.js"
-import { detectFormat, detectZipFormat, inspectOle2Format, inspectZipFormat, isZipFile, pdfHeaderOffset, unsupportedImageName } from "./detect.js"
+import { detectFormat, detectZipFormat, inspectOle2Format, inspectZipFormat, isXmlSpreadsheet, isZipFile, pdfHeaderOffset, unsupportedImageName } from "./detect.js"
 import { parseHwpxDocument } from "./hwpx/parser.js"
 import { parseHwp5Document } from "./hwp5/parser.js"
 import { parseHwp3Document } from "./hwp3/parser.js"
 import { isComFallbackAvailable, extractTextViaCom, comResultToParseResult } from "./hwpx/com-fallback.js"
 import { isDistributionSentinel } from "./hwp5/sentinel.js"
 import { parseXlsxDocument } from "./xlsx/parser.js"
-import { parseXlsDocument } from "./xls/parser.js"
+import { selectSheets } from "./xlsx/sheet-blocks.js"
+import { parseXmlSpreadsheet } from "./xls/spreadsheet-xml.js"
+import { parseXlsDocument, UnsupportedXlsVersionError } from "./xls/parser.js"
 import { parsePptDocument } from "./ppt/parser.js"
 import { parseDocxDocument } from "./docx/parser.js"
 import { splitPagedBlocks } from "./docx/page-breaks.js"
@@ -22,7 +24,7 @@ import { parsePptxDocument } from "./pptx/parser.js"
 import { parseHwpmlDocument } from "./hwpml/parser.js"
 import type { ParseResult, ParseSuccess, ParseOptions, IRBlock, OcrPageLines, ParseWarning, ExtractedImage, InternalParseResult, DocumentMetadata } from "./types.js"
 import { classifyError, KordocError, sanitizeError, toArrayBuffer } from "./utils.js"
-import { blocksToMarkdown } from "./table/builder.js"
+import { blocksToMarkdown, renderBlocks, type SheetTableMarkdown } from "./table/markdown.js"
 import { readImageQrCodes } from "./qr.js"
 import { ocrEmbeddedImages } from "./ocr/embedded-image-ocr.js"
 import { validateOcrOptions } from "./ocr/options.js"
@@ -62,11 +64,12 @@ export async function parseWithoutPages(input: string | ArrayBuffer | Buffer, op
 }
 
 function requestOptions(options: ParseOptions, inputPath?: string): ParseOptions {
-  const { pages, onProgress, filePath, ...rest } = options
+  const { pages, allSheets, onProgress, filePath, ...rest } = options
   const opts: ParseOptions = {
     ...rest,
     filePath: filePath || inputPath,
     pages: Array.isArray(pages) ? [...pages] : pages,
+    allSheets,
     onProgress: onProgress?.bind(options),
   }
   // 클래스 getter는 비공개 필드를 읽을 수 있도록 원래 객체에서 호출한다.
@@ -108,7 +111,8 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
   }
   const format = detectFormat(buffer)
 
-  const result = await dispatch(format, buffer, abortable(opts))
+  const sheetTables: SheetTableMarkdown | undefined = withPages ? new Map() : undefined
+  const result = await dispatch(format, buffer, abortable(opts), sheetTables)
   opts?.signal?.throwIfAborted()
   // images:false: 포맷별 파서가 풀어 둔 이미지 바이트를 결과에서 뗀다 (PDF 는 파서가 PNG 인코딩부터 건너뜀)
   if (result.success && opts?.images === false) {
@@ -123,9 +127,11 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
     else if ((result.fileType === "hwp" || result.fileType === "hwpx") && (result.metadata?.pageMode === "layout" || result.metadata?.pageMode === "reflow")) attachRowPages(result.blocks, "layout", result.warnings)
   }
   let out = result
-  const selectedPages = result.success && opts.pages && result.pageCount
-    ? parsePageRange(opts.pages, result.pageCount)
-    : undefined
+  let selectedPages: Set<number> | undefined
+  if (result.success && result.pageCount && opts.pages !== undefined) {
+    if (result.fileType === "xls" || result.fileType === "xlsx") selectedPages = selectSheets(result.pageCount, opts).pages
+    else if (opts.pages) selectedPages = parsePageRange(opts.pages, result.pageCount)
+  }
   if (result.success && selectedPages?.size === 0) {
     out = { ...result, warnings: [...(result.warnings ?? []), { code: "PARTIAL_PARSE", message: `요청한 쪽 범위(${opts.pages})가 문서 쪽(1~${result.pageCount})과 겹치지 않습니다` }] }
   }
@@ -135,7 +141,7 @@ async function parseWith(input: string | ArrayBuffer | Buffer, options: ParseOpt
     let pages: ParseSuccess["pages"]
     try {
       const split = out.fileType === "docx" ? splitPagedBlocks(out.blocks, out.warnings ?? [], bs => finishMarkdown(blocksToMarkdown(bs, { tableFormat: opts.tableFormat }), opts)) : undefined
-      pages = projectPages(split?.blocks ?? out.blocks, opts, hwpPageMode, selectedPages)
+      pages = projectPages(split?.blocks ?? out.blocks, opts, hwpPageMode, selectedPages, sheetTables?.size ? sheetTables : undefined)
       if (split && pages) out = { ...out, warnings: split.warnings.length ? split.warnings : undefined }
     } catch (err) {
       if (out.fileType !== "docx") throw err
@@ -175,6 +181,8 @@ function rejectedOptions(opts: ParseOptions | undefined): string | null {
   if (opts?.htmlTables && opts.tableFormat) return "htmlTables 와 tableFormat 은 함께 쓸 수 없습니다"
   // CLI 처럼 모르는 표 형식은 거절한다. 종전엔 "bogus" 를 받고 기본 표로 냈다
   if (opts?.tableFormat != null && opts.tableFormat !== "gfm") return `지원하지 않는 표 형식: ${String(opts.tableFormat)} (gfm)`
+  if (opts?.allSheets !== undefined && typeof opts.allSheets !== "boolean") return "allSheets는 true 또는 false여야 합니다"
+  if (opts?.allSheets && opts.pages !== undefined) return "allSheets와 pages는 함께 쓸 수 없습니다"
   // 읽지 못한 쪽 범위 조각("1-3abc"·"첫쪽")은 거절한다. 종전엔 앞 숫자만 읽어 "1-3쪽" 이 1쪽만이었다
   return pageRangeError(opts?.pages) ?? validateOcrOptions(opts)
 }
@@ -219,11 +227,12 @@ async function dispatch(
   format: ReturnType<typeof detectFormat>,
   buffer: ArrayBuffer,
   opts: ParseOptions | undefined,
+  sheetTables?: SheetTableMarkdown,
 ): Promise<ParseResult> {
   switch (format) {
     case "hwpx": {
       const zipFormat = await inspectZipFormat(buffer)
-      if (zipFormat === "xlsx") return parseXlsx(buffer, opts)
+      if (zipFormat === "xlsx") return parseSpreadsheet("xlsx", buffer, opts, sheetTables)
       if (zipFormat === "docx") return parseDocx(buffer, opts)
       if (zipFormat === "pptx") return parsePptx(buffer, opts)
       if (zipFormat === "odt") return parseOdt(buffer, opts)
@@ -240,12 +249,14 @@ async function dispatch(
       // OLE2 기반 포맷 세분화: HWP 5.x vs XLS (Excel 97-2003) vs PPT (PowerPoint 97-2003). 그 밖 OLE2(Word 97-2003 등)는
       // HWP 파서로 보내면 "FileHeader 스트림 없음" 이 되므로 무엇인지와 할 일을 알린다
       const ole2Format = inspectOle2Format(buffer)
-      if (ole2Format === "xls") return parseXls(buffer, opts)
+      if (ole2Format === "xls") return parseSpreadsheet("xls", buffer, opts, sheetTables)
       if (ole2Format === "ppt") return parsePpt(buffer, opts)
       const other = OTHER_OLE2[ole2Format]
       if (other) return { success: false, fileType: "unknown", error: other, code: ole2Format === "encrypted-ooxml" ? "ENCRYPTED" : "UNSUPPORTED_FORMAT" }
       return parseHwp(buffer, opts)
     }
+    case "xls":
+      return parseSpreadsheet("xls", buffer, opts, sheetTables)
     case "hwp3":
       return parseHwp3(buffer, opts)
     case "hwpml":
@@ -323,9 +334,10 @@ function projectPages(
   options: ParseOptions | undefined,
   hwpPageMode: DocumentMetadata["pageMode"],
   selectedPages?: ReadonlySet<number>,
+  sheetTables?: SheetTableMarkdown,
 ) {
   const paged = hwpPageMode === "layout" || hwpPageMode === "reflow" ? splitRowPagedTables(blocks) : blocks
-  return blocksToPages(paged, bs => blocksToMarkdown(bs, { tableFormat: options?.tableFormat }), selectedPages)
+  return blocksToPages(paged, bs => renderBlocks(bs, { tableFormat: options?.tableFormat }, sheetTables), selectedPages)
 }
 
 async function withHwpImages(
@@ -612,20 +624,7 @@ export async function parsePdf(buffer: ArrayBuffer, options?: ParseOptions): Pro
 /** XLSX 파일을 Markdown으로 변환.
  *  파서 옵션만 적용(parse() 의 후처리 옵션은 보지 않음, docs/usage.md 형식별 함수) */
 export async function parseXlsx(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
-  const optionError = rejectedOptions(options)
-  if (optionError) return { success: false, fileType: "xlsx", error: optionError }
-  try {
-    const { markdown, blocks, metadata, warnings, memos, images } = await parseXlsxDocument(buffer, options)
-    // 그림 QR·빈 그림 빼기·형식 바꾸기는 DOCX·PPTX 와 같다
-    const budget = newPixelBudget()
-    const qr = await withImageQr(blocks, markdown, warnings, images, options, budget)
-    const blank = await withoutBlankImages(blocks, qr.markdown, qr.warnings, images, options, budget)
-    const webp = await withImageFormat(blocks, blank.markdown, blank.warnings, images, options, budget)
-    const md = options?.memos && memos?.length ? webp.markdown + memosMarkdown(memos) : webp.markdown
-    return scriptsOff({ success: true, fileType: "xlsx", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }, options?.scriptTags === false)
-  } catch (err) {
-    return { success: false, fileType: "xlsx", error: sanitizeError(err), code: classifyError(err) }
-  }
+  return parseSpreadsheet("xlsx", buffer, options)
 }
 
 /** PPT (PowerPoint 97-2003) 파일을 Markdown으로 변환: 슬라이드 구조·글·그림·발표자 노트.
@@ -651,19 +650,31 @@ export async function parsePpt(buffer: ArrayBuffer, options?: ParseOptions): Pro
 /** XLS (Excel 97-2003) 파일을 Markdown으로 변환.
  *  파서 옵션만 적용(parse() 의 후처리 옵션은 보지 않음, docs/usage.md 형식별 함수) */
 export async function parseXls(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
+  return parseSpreadsheet("xls", buffer, options)
+}
+
+async function parseSpreadsheet(fileType: "xls" | "xlsx", buffer: ArrayBuffer, options?: ParseOptions, sheetTables?: SheetTableMarkdown): Promise<ParseResult> {
   const optionError = rejectedOptions(options)
-  if (optionError) return { success: false, fileType: "xls", error: optionError }
+  if (optionError) return { success: false, fileType, error: optionError }
   try {
-    const { markdown, blocks, metadata, warnings, memos, images } = await parseXlsDocument(buffer, options)
+    const render: typeof blocksToMarkdown = (blocks, opts) => renderBlocks(blocks, opts, sheetTables)
+    const { markdown, blocks, metadata, warnings, memos, images, sheetCells } = fileType === "xlsx"
+      ? await parseXlsxDocument(buffer, options, undefined, render)
+      : isXmlSpreadsheet(buffer)
+        ? parseXmlSpreadsheet(buffer, options, undefined, render)
+        : await parseXlsDocument(buffer, options, render)
     // 그림 QR·빈 그림 빼기·형식 바꾸기는 PPT·PPTX 와 같다
     const budget = newPixelBudget()
     const qr = await withImageQr(blocks, markdown, warnings, images, options, budget)
     const blank = await withoutBlankImages(blocks, qr.markdown, qr.warnings, images, options, budget)
     const webp = await withImageFormat(blocks, blank.markdown, blank.warnings, images, options, budget)
     const md = options?.memos && memos?.length ? webp.markdown + memosMarkdown(memos) : webp.markdown
-    return scriptsOff({ success: true, fileType: "xls", markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(memos?.length ? { memos } : {}) }, options?.scriptTags === false)
+    // 그림 후처리·첨자 제거로 블록이 달라질 수 있으면 쪽마다 다시 그린다.
+    const strip = options?.scriptTags === false
+    if (strip || images) sheetTables?.clear()
+    return scriptsOff({ success: true, fileType, markdown: md, blocks, metadata, warnings: webp.warnings, images: images?.length ? images : undefined, pageCount: metadata?.pageCount, ...(sheetCells ? { sheetCells } : {}), ...(memos?.length ? { memos } : {}) }, strip)
   } catch (err) {
-    return { success: false, fileType: "xls", error: sanitizeError(err), code: classifyError(err) }
+    return { success: false, fileType, error: sanitizeError(err), code: fileType === "xls" && err instanceof UnsupportedXlsVersionError ? "UNSUPPORTED_FORMAT" : classifyError(err) }
   }
 }
 

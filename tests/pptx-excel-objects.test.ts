@@ -5,10 +5,10 @@ import { readFileSync } from "node:fs"
 import JSZip from "jszip"
 import { parsePptx } from "../src/index.js"
 import { excelObjectBlocks, excelObjects } from "../src/shared/excel-object.js"
-import { newTableCellBudget } from "../src/table/builder.js"
+import { MAX_TABLE_CELLS, newTableCellBudget } from "../src/table/builder.js"
 import type { IRBlock, ParseOptions, ParseWarning } from "../src/types.js"
 import { budget } from "./time-budget.js"
-import { workbook } from "./helpers/embedded-workbook.js"
+import { workbook, XML_WORKBOOK } from "./helpers/embedded-workbook.js"
 
 const NS = `xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" `
   + `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"`
@@ -67,6 +67,29 @@ describe("PPTX 엑셀 개체", () => {
     const r = await read([object("Excel.Sheet.8")], "oleObject1.bin", XLS)
     assert.equal(r.blocks[0].type, "table")
     assert.match(r.blocks[0].table!.caption!, /^엑셀 개체: ./)
+  })
+
+  it("Package로 끼운 ZIP 형식의 CELL도 시트 표로 읽는다", async () => {
+    const r = await read([object("Package")], "book.Cell", await BOOK)
+    assert.deepEqual(r.blocks.map(b => b.table?.caption), ["엑셀 개체: 예산", "엑셀 개체: 비고"])
+  })
+
+  it("두 슬라이드가 같은 XML 형식의 CELL을 쓰면 값과 병합을 쪽마다 내고 한 번만 알린다", async () => {
+    const r = await read([object("Package"), object("Package")], "book.cell", XML_WORKBOOK)
+    assert.deepEqual(r.blocks.map(b => [b.pageNumber, b.table?.cells[0][0].text]), [[1, "42"], [2, "42"]])
+    assert.deepEqual(r.blocks[1].table?.sourceMerges, [{ r1: 0, c1: 0, r2: 0, c2: 1 }])
+    assert.deepEqual(r.warnings?.map(w => w.code), ["PARTIAL_PARSE"])
+  })
+
+  it("XML 형식의 개체도 문서의 칸 예산을 다 썼으면 표 대신 칸 글을 낸다", async () => {
+    const zip = await JSZip.loadAsync(await deck([object("Package")], "book.nxl", XML_WORKBOOK))
+    const cells = newTableCellBudget()
+    cells.used = MAX_TABLE_CELLS
+    const objects = excelObjects(zip, cells)
+    objects.sheetText.left = 2
+    const blocks = await excelObjectBlocks(objects, "ppt/embeddings/book.nxl", [], "PPTX 1쪽", 1)
+    assert.deepEqual(blocks.map(b => b.text), ["엑셀 개체: 자료\n42"])
+    assert.equal(objects.sheetText.left, 0)
   })
 
   it("두 슬라이드가 같은 개체를 쓰면 쪽마다 그 쪽 번호로", async () => {

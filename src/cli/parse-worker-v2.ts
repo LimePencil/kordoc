@@ -62,12 +62,15 @@ const optionsSchema = z.object({
   includeFieldPlaceholders: z.boolean(),
   memos: z.boolean(),
   pages: z.union([z.string(), z.array(z.number().int().positive())]),
+  allSheets: z.boolean(),
   reflowPages: z.boolean(),
   images: z.boolean(),
   inlineImages: z.boolean(),
   qrCodes: z.boolean(),
   imageAlt: z.boolean(),
   xlsxPercent: z.boolean(),
+  xlsxFormat: z.boolean(),
+  sheetCells: z.boolean(),
   xlsxImages: z.boolean(),
   pptxOrder: z.enum(["xml", "position"]),
   charts: z.boolean(),
@@ -129,6 +132,7 @@ export function toParseOptions(wire: unknown, absPath: string): ParseOptions {
   const o = parsed.data
   // parse() 는 실패 결과로 막지만, 요청 자체의 잘못이라 프로토콜 오류로 돌려준다
   if (o.htmlTables && o.tableFormat) throw new WorkerProtocolError("INVALID_OPTIONS", "options: htmlTables 와 tableFormat 은 함께 쓸 수 없습니다")
+  if (o.allSheets && o.pages !== undefined) throw new WorkerProtocolError("INVALID_OPTIONS", "options: allSheets와 pages는 함께 쓸 수 없습니다")
   const ocrError = validateOcrOptions(o)
   if (ocrError) throw new WorkerProtocolError("INVALID_OPTIONS", `options: ${ocrError}`)
   const out: ParseOptions = { filePath: absPath }
@@ -327,6 +331,10 @@ export async function runParseWorkerV2(opts: ParseWorkerV2Options = {}): Promise
     let options: ParseOptions
     try { options = toParseOptions(req.data.options, file) } catch (err) {
       await fail(id, (err as WorkerProtocolError).code, (err as Error).message)
+      continue
+    }
+    if (options.sheetCells && resultMode !== undefined) {
+      await fail(id, "INVALID_REQUEST", "options.sheetCells 가 true 이면 transport.result 를 생략하세요")
       continue
     }
     const result = await parseWorkerFile(file, options)

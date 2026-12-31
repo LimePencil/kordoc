@@ -60,8 +60,9 @@ const readPart = async (file: JSZip.JSZipObject, path: string, warnings: ParseWa
 async function readPersons(zip: JSZip, warnings: ParseWarning[] | undefined): Promise<Map<string, string>> {
   const out = new Map<string, string>()
   try {
+    const workbook = zip.file("xl/workbook.xml")?.name ?? "xl/workbook.xml"
     for (const rel of (await readRels(zip, "xl/workbook.xml")).filter(r => !r.external && /\/person$/.test(r.type))) {
-      const path = resolvePart("xl/workbook.xml", rel.target)
+      const path = resolvePart(workbook, rel.target)
       const file = zip.file(path)
       if (!file) continue
       for (const p of elements(await readPart(file, path, warnings), "person")) {

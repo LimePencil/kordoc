@@ -32,6 +32,7 @@ export const OP_RK = 0x027e
 export const OP_MULRK = 0x00bd
 export const OP_LABELSST = 0x00fd
 export const OP_LABEL = 0x0204
+export const OP_RSTRING = 0x00d6
 export const OP_FORMULA = 0x0006
 export const OP_STRING = 0x0207
 export const OP_BOOLERR = 0x0205
@@ -45,6 +46,7 @@ export const OP_CONDFMT12 = 0x0879
 export const OP_BKHIM = 0x00e9
 export const OP_SHRFMLA = 0x04bc
 export const OP_ARRAY = 0x0221
+export const OP_TABLE = 0x0236
 export const OP_HLINK = 0x01b8
 
 // BOF dt 필드 값
@@ -152,6 +154,9 @@ export function decodeBof(data: Buffer): BofInfo | null {
 
 // ─── RK / MulRk 디코더 ─────────────────────────────
 
+// 매번 상위 32비트를 덮어쓰고 바로 읽는다. 하위 32비트는 처음부터 0이다.
+const rkDouble = new DataView(new ArrayBuffer(8))
+
 /**
  * RK 32bit 압축 숫자 디코딩.
  *
@@ -165,21 +170,12 @@ export function decodeBof(data: Buffer): BofInfo | null {
 export function decodeRk(rk: number): number {
   const fDiv100 = (rk & 0x01) !== 0
   const fInt = (rk & 0x02) !== 0
-  const val30 = rk >> 2 // signed 31-bit shift, 그러나 30bit 부호확장 별도 처리
-
   let num: number
   if (fInt) {
-    // 30bit signed → 부호확장
-    num = val30 // JS의 >> 2는 산술시프트라 부호 유지됨
+    num = rk >> 2
   } else {
-    // double 복원: 30bit가 double의 상위 30bit (63..34)
-    // 하위 34bit는 0. JS bitwise는 32bit이므로 BigInt 사용.
-    const high32 = (rk & 0xfffffffc) >>> 0 // 상위 30bit + 하위 2bit(0)
-    // double 비트 패턴: high32 << 32 | 0
-    const buf = Buffer.alloc(8)
-    buf.writeUInt32LE(0, 0)
-    buf.writeUInt32LE(high32, 4)
-    num = buf.readDoubleLE(0)
+    rkDouble.setInt32(0, rk & ~3)
+    num = rkDouble.getFloat64(0)
   }
 
   return fDiv100 ? num / 100 : num
@@ -196,27 +192,26 @@ export interface MulRkCell {
  * data 구조: [row u16][colFirst u16][rkrec_0]...[rkrec_n][colLast u16]
  *   rkrec = [ixfe u16][rk u32] = 6바이트
  *
- * 반환: { row, cells: [{col, ixfe, value}, ...] }
  * colEnd 를 주면 그 열부터는 만들지 않는다(레코드 하나가 칸 10,920개를 담을 수 있다)
  */
-export function decodeMulRk(data: Buffer, colEnd = Infinity): { row: number; cells: MulRkCell[] } | null {
-  if (data.length < 6) return null
+export function decodeMulRk(data: Buffer, colEnd = Infinity): { row: number; cells: MulRkCell[]; malformed: boolean } | null {
+  if (data.length < 12) return null
   const row = data.readUInt16LE(0)
   const colFirst = data.readUInt16LE(2)
   const colLast = data.readUInt16LE(data.length - 2)
-  const count = colLast - colFirst + 1
-  if (count <= 0) return { row, cells: [] }
+  const count = Math.floor((data.length - 6) / 6)
+  const malformed = data.length !== 6 + 6 * (colLast - colFirst + 1)
 
   const cells: MulRkCell[] = []
   let off = 4
-  for (let i = 0; i < count && colFirst + i < colEnd && off + 6 <= data.length - 2; i++) {
+  for (let i = 0; i < count && colFirst + i < colEnd; i++) {
     const ixfe = data.readUInt16LE(off)
     const rk = data.readUInt32LE(off + 2)
     cells.push({ col: colFirst + i, ixfe, value: decodeRk(rk) })
     off += 6
   }
 
-  return { row, cells }
+  return { row, cells, malformed }
 }
 
 // ─── 일반 셀 헤더 (row, col, ixfe) ────────────────
@@ -227,7 +222,7 @@ export interface CellHeader {
   ixfe: number
 }
 
-export function readCellHeader(data: Buffer): CellHeader | null {
+export function readCellHeader({ data }: BiffRecord): CellHeader | null {
   if (data.length < 6) return null
   return {
     row: data.readUInt16LE(0),

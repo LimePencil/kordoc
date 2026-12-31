@@ -3,7 +3,9 @@
 import JSZip from "jszip"
 import type { FileType } from "./types.js"
 import { parseLenientCfb } from "./hwp5/cfb-lenient.js"
-import { readZipEntry } from "./hwpx/parser-shared.js"
+import { workbookStreamNames } from "./xls/workbook-stream.js"
+import { readZipEntry, xmlText } from "./hwpx/parser-shared.js"
+import { DOMParser } from "./xml/dom.js"
 import { ooxmlKind, readsInnerZip } from "./shared/ooxml-package.js"
 
 /** 매직 바이트 뷰 생성 (복사 없이 view) */
@@ -123,6 +125,43 @@ export function isHwpmlFile(buffer: ArrayBuffer): boolean {
   return head.trimStart().startsWith("<?xml") && head.includes("<HWPML")
 }
 
+export const SPREADSHEET_NS = "urn:schemas-microsoft-com:office:spreadsheet"
+export const MAX_XML_SPREADSHEET_BYTES = 50 * 1024 * 1024
+
+function spreadsheetRootTag(bytes: Uint8Array): string {
+  const prolog = /\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE\s[^[>]*(?:\[[\s\S]*?\]\s*)?>/iy
+  const tagPart = /[^<>"']+|"[^"]*"|'[^']*'/y
+  for (let size = 4096; ; size *= 2) {
+    const head = xmlText(bytes.subarray(0, size))
+    let start = 0
+    while (prolog.test(head)) start = prolog.lastIndex
+    if (start < head.length && head[start] !== "<") return ""
+    if (head[start + 1] !== "!" && head[start + 1] !== "?") {
+      let end = start + 1
+      tagPart.lastIndex = end
+      while (tagPart.test(head)) end = tagPart.lastIndex
+      if (head[end] === ">") return head.slice(start, end + 1)
+      if (head[end] === "<") return ""
+    }
+    if (size >= bytes.length) return ""
+  }
+}
+
+/** XML Spreadsheet 2003. 주석이나 다른 XML 속 Workbook 이 아니라 루트 요소의 이름공간을 확인한다. */
+export function isXmlSpreadsheet(buffer: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(buffer, 0, Math.min(MAX_XML_SPREADSHEET_BYTES, buffer.byteLength))
+  // XML 시작 문자·공백·BOM·UTF-16BE 이외에는 본문을 디코딩하지 않는다.
+  if (![0x3c, 9, 10, 13, 32, 0xef, 0xff, 0xfe, 0].includes(bytes[0])) return false
+  const head = spreadsheetRootTag(bytes)
+  if (!head.includes("Workbook") || !head.includes("xmlns")) return false
+  try {
+    const root = new DOMParser().parseFromString(head).documentElement
+    return root.localName === "Workbook" && root.namespaceURI === SPREADSHEET_NS
+  } catch {
+    return false
+  }
+}
+
 /** 동기 포맷 감지 — ZIP은 모두 "hwpx"로 반환 (하위 호환) */
 export function detectFormat(buffer: ArrayBuffer): FileType {
   if (buffer.byteLength < 4) return "unknown"
@@ -130,6 +169,7 @@ export function detectFormat(buffer: ArrayBuffer): FileType {
   if (isZipFile(buffer)) return "hwpx"
   if (isOldHwpFile(buffer)) return "hwp"
   // PDF 는 HWPML·그림 뒤에 본다: 앞부분 안의 "%PDF-" 도 받으므로 그 글이 든 XML·그림 머리를 PDF 로 보지 않게. 0번 자리 "%PDF" 는 둘과 겹치지 않는다
+  if (isXmlSpreadsheet(buffer)) return "xls"
   if (isHwpmlFile(buffer)) return "hwpml"
   if (isImageFile(buffer)) return "image"
   if (isPdfFile(buffer)) return "pdf"
@@ -155,8 +195,8 @@ export function detectOle2Format(buffer: ArrayBuffer): "hwp" | "xls" | "unknown"
 export function inspectOle2Format(buffer: ArrayBuffer): "hwp" | "xls" | "doc" | "ppt" | "encrypted-ooxml" | "other-ole2" | "unknown" {
   try {
     const cfb = parseLenientCfb(Buffer.from(buffer))
+    if (workbookStreamNames(cfb).length) return "xls"
     const names = cfb.entries().map(e => e.name)
-    if (names.includes("Workbook") || names.includes("Book")) return "xls"
     if (names.includes("FileHeader")) return "hwp"
     // FileHeader 없어도 BodyText/DocInfo 있으면 hwp
     if (names.some(n => n === "DocInfo" || n.startsWith("Section"))) return "hwp"

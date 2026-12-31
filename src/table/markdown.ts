@@ -172,6 +172,13 @@ export function assignTableIds(blocks: IRBlock[]): void {
 }
 
 export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): string {
+  return renderBlocks(blocks, options)
+}
+
+/** 한 통합 문서의 본문과 쪽이 같은 표를 쓴다. 표 밖의 제목·빈 줄은 각각 조립한다. */
+export type SheetTableMarkdown = Map<IRTable, { gfm: boolean; markdown: string }>
+
+export function renderBlocks(blocks: IRBlock[], options?: MarkdownOptions, tables?: SheetTableMarkdown): string {
   const gfm = options?.tableFormat === "gfm"
   if (gfm) assignTableIds(blocks)
   const lines: string[] = []
@@ -312,7 +319,10 @@ export function blocksToMarkdown(blocks: IRBlock[], options?: MarkdownOptions): 
       // 표 캡션 — 표 위에 강조 문단으로 출력 (v3.0). 원문에서 표 아래에 있던 캡션(captionBelow)은 표 뒤에
       const caption = captionToMarkdown(block.table, gfm)
       if (!block.table.captionBelow) for (const l of caption) lines.push(l)
-      const tableMd = tableToMarkdown(block.table, gfm)
+      const saved = tables?.get(block.table)
+      const tableMd = saved && saved.gfm === gfm ? saved.markdown : tableToMarkdown(block.table, gfm)
+      if (saved) tables?.delete(block.table)
+      else tables?.set(block.table, { gfm, markdown: tableMd })
       if (tableMd) {
         lines.push(tableMd)
         lines.push("")
@@ -717,56 +727,44 @@ function pipeTable(table: IRTable, cellText: (cell: IRCell) => string, rowSpanFi
   const { cells, rows: numRows, cols: numCols } = table
   const headerRows = shown ? leadingHeaderRows(table) : 0
 
-  // 병합 셀: 행/열 병합된 셀은 빈 칸으로
-  const display: string[][] = Array.from({ length: numRows }, () => Array(numCols).fill(""))
-  const skip = new Set<string>()
-
+  // 표 전체를 복사하지 않고 한 행씩 낸다. 병합은 열마다 덮이는 끝 행(미포함)만 남긴다.
+  const md: string[] = []
+  const row = new Array<string>(numCols)
+  let until: number[] | undefined
+  const fills: { until: number; text: string }[] = []
   for (let r = 0; r < numRows; r++) {
+    let covered = false
     for (let c = 0; c < numCols; c++) {
-      if (skip.has(`${r},${c}`)) continue
+      if (until && r < until[c]) {
+        covered = true
+        const fill = fills[c]
+        row[c] = fill && r < fill.until ? fill.text : ""
+        continue
+      }
       const cell = cells[r]?.[c]
-      if (!cell) continue
+      if (!cell) {
+        row[c] = ""
+        continue
+      }
       // 왕복 채널 셀 spans (v4.0.4) — 강조 마커 재방출 (문단별, 개행은 <br> 규약).
       // 이미지 블록이 있는 셀도 blocks 순서대로 직렬화 — text 평탄화에 참조가 없어도 `![image](src)` 가 남는다 (#76)
       // 문단 안 줄바꿈(span 글의 \n)도 <br> — 종전엔 blocks 경로만 빠져 GFM 행이 칸 중간에서 끊겼다(issue6143 5×2 → 3×2)
       const text = cellText(cell)
-      display[r][c] = gfmCellMarkdown(text)
-      const fill = rowSpanFill ? gfmCellMarkdown(rowSpanFill(cell, text)) : ""
-
-      // colSpan/rowSpan: 병합된 열은 빈 칸으로 유지 (텍스트 중복 방지)
-      for (let dr = 0; dr < cell.rowSpan; dr++) {
-        for (let dc = 0; dc < cell.colSpan; dc++) {
-          if (dr === 0 && dc === 0) continue
-          if (r + dr < numRows && c + dc < numCols) {
-            skip.add(`${r + dr},${c + dc}`)
-            if (dc === 0) display[r + dr][c] = fill
-          }
-        }
+      row[c] = gfmCellMarkdown(text)
+      if (cell.rowSpan > 1 || cell.colSpan > 1) {
+        until ??= new Array<number>(numCols).fill(0)
+        const end = r + cell.rowSpan
+        // 겹친 병합은 덮이는 범위만 늘린다. 세로 채움은 원래 시작 칸의 행 수까지만.
+        for (let i = c; i < numCols && i < c + cell.colSpan; i++) until[i] = Math.max(until[i], end)
+        if (cell.rowSpan > 1 && rowSpanFill) fills[c] = { until: end, text: gfmCellMarkdown(rowSpanFill(cell, text)) }
       }
-      // colSpan > 1이면 display 열 인덱스를 건너뜀
-      c += cell.colSpan - 1
     }
-  }
 
-  // rowSpan 잔류 처리: 병합에 덮인 칸만 있는 빈 행(병합+수식 GFM 경로)만 뺀다.
-  // "첫 열만 값인 행을 다음 행 첫 칸에 합치기"(v0.1)는 뺐다 — 서로 다른 행을 한 행으로 섞었다(희소 시트 "보고서" 행과
-  // "금액 | 비고" 행이 한 행이 됨 #91, 개조식 과제 표 "① 규제영역" 행). 병합은 IR 이 rowSpan 으로 이미 나타낸다
-  const uniqueRows: string[][] = []
-  for (let r = 0; r < display.length; r++) {
-    const row = display[r]
-    // 앵커 셀이 전부 빈 텍스트인 진짜 빈 행은 문서 구조 — 보존해야 왕복이 성립한다
-    if (row.every(cell => cell === "") && row.some((_, c) => skip.has(`${r},${c}`))) continue
+    // 병합에 덮인 칸이 있는 빈 행만 뺀다. 실제 빈 행과 첫 열만 값이 있는 행은 따로 남긴다(#91).
+    if (covered && row.every(cell => cell === "")) continue
     if (r < headerRows) shown!.headerRows++
-    uniqueRows.push(row)
-  }
-
-  if (uniqueRows.length === 0) return ""
-
-  const md: string[] = []
-  md.push("| " + uniqueRows[0].join(" | ") + " |")
-  md.push("| " + uniqueRows[0].map(() => "---").join(" | ") + " |")
-  for (let i = 1; i < uniqueRows.length; i++) {
-    md.push("| " + uniqueRows[i].join(" | ") + " |")
+    md.push("| " + row.join(" | ") + " |")
+    if (md.length === 1) md.push("|" + " --- |".repeat(numCols))
   }
   return md.join("\n")
 }

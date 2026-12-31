@@ -116,7 +116,7 @@ describe("XLS 시트 수 상한", () => {
     if (!xls.success || !xlsx.success) return
     assert.ok(xls.markdown.includes("값100끝") && !xls.markdown.includes("값101끝"))
     const cap = (ws: typeof xls.warnings) => (ws ?? []).filter(w => w.message.includes("뒤 시트")).map(w => `${w.code} ${w.message}`)
-    assert.deepEqual(cap(xls.warnings), ["PARTIAL_PARSE 시트 120개 가운데 앞 100개만 읽었습니다. 뒤 시트 20개는 빠졌으니 파일을 나눠 다시 넣으세요."])
+    assert.deepEqual(cap(xls.warnings), ["PARTIAL_PARSE 시트 120개 가운데 앞 100개만 읽었습니다. 뒤 시트 20개는 101번째 시트부터 범위를 나눠 요청하세요."])
     assert.deepEqual(cap(xls.warnings), cap(xlsx.warnings))
   })
 })

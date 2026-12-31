@@ -79,6 +79,7 @@ public final class ParseOptions {
             pages.forEach(arr::add);
             return this;
         }
+        public Builder allSheets(boolean v) { return put("allSheets", v); }
         /** 조판 캐시가 없어 쪽을 세지 못한 HWP·HWPX 구역을 줄을 다시 짜서 센다 (metadata.pageMode "reflow", 기본 켬. false 면 섹션 근사) */
         public Builder reflowPages(boolean v) { return put("reflowPages", v); }
         /** false 면 이미지 바이트 추출을 생략한다 (전송 방식과 별개) */
@@ -89,6 +90,10 @@ public final class ParseOptions {
         public Builder imageAlt(boolean v) { return put("imageAlt", v); }
         /** XLSX·XLS 백분율 서식 칸을 "25%" 꼴로 낸다 (기본 false: 원래 값 0.25) */
         public Builder xlsxPercent(boolean v) { return put("xlsxPercent", v); }
+        /** 시트의 날짜·금액·백분율 등 지원하는 숫자 서식을 표시값에 적용한다. */
+        public Builder xlsxFormat(boolean v) { return put("xlsxFormat", v); }
+        /** raw().get("sheetCells")에 칸별 원래 값과 수식을 담는다. 숨긴 값도 포함할 수 있다. */
+        public Builder sheetCells(boolean v) { return put("sheetCells", v); }
         /** XLSX·XLS 시트 그림을 그림 블록과 images 로 낸다 (기본 false: 내지 않음) */
         public Builder xlsxImages(boolean v) { return put("xlsxImages", v); }
         /** "xml"(기본, 저장 순서) | "position"(PPTX 도형을 슬라이드 위 자리로 위→아래·왼→오른쪽) */

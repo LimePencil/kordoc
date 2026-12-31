@@ -325,12 +325,13 @@ export async function parseDocxDocument(
     const first = blocks.length
     const start = page
     const breaks = rendered ? pageBreaks[k] : undefined
-    const pageOf = breaks && ((blip: Element) => start + (breaks.imageBreaks.get(blip) ?? breaks.leading))
+    const hostPageOf = breaks && ((node: Element) => start + (breaks.graphicBreaks.get(node) ?? breaks.leading))
     if (breaks) {
       page += breaks.leading
-      for (const blip of breaks.imageBreaks.keys()) {
+      for (const blip of breaks.graphicBreaks.keys()) {
+        if (matchesLocal(blip, "OLEObject")) continue
         const embedId = blipEmbedId(blip) ?? getAttr(blip, "id")
-        if (embedId && !imagePages.has(embedId)) imagePages.set(embedId, pageOf!(blip))
+        if (embedId && !imagePages.has(embedId)) imagePages.set(embedId, hostPageOf!(blip))
       }
     }
 
@@ -356,14 +357,14 @@ export async function parseDocxDocument(
         }
         if (block?.text) blocks.push(block)
         // 문단 내 이미지를 문서 순서대로 본문에 삽입 (저장만 되고 링크 누락되던 버그 수정)
-        if (imageMap.size > 0) emitParagraphImages(p, imageMap, linkedImages, blocks, pageOf, withAlt)
+        if (imageMap.size > 0) emitParagraphImages(p, imageMap, linkedImages, blocks, hostPageOf, withAlt)
         if (block && !block.text) blocks.push(block) // 그림에 단 각주는 그림 뒤에
-        if (graphicParts.size > 0) emitParagraphGraphics(p, graphicParts, blocks)
+        if (graphicParts.size > 0) emitParagraphGraphics(p, graphicParts, blocks, hostPageOf)
       }
     } else if (localName === "tbl") {
       for (const b of parseTable(el, styles, numbering, footnotes, rels, options?.keepTrailingEmptyCols, tableBudget, cellImages, paged)) blocks.push(b)
       // 표 칸 안(칸 안 글상자까지) 차트·SmartArt·엑셀 개체 — 칸 글은 평문이라 표 바로 뒤에 낸다
-      if (graphicParts.size > 0) emitParagraphGraphics(el, graphicParts, blocks, true)
+      if (graphicParts.size > 0) emitParagraphGraphics(el, graphicParts, blocks, hostPageOf, true)
     } else if (localName === "altChunk") {
       // 다른 형식 덩이(HTML·RTF·다른 문서를 그대로 넣은 것)는 읽지 않는다: 그 글이 경고 없이 빠졌다 → 알린다
       const target = rels.get(getAttr(el, "id") ?? "")

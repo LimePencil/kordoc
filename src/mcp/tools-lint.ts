@@ -1,15 +1,16 @@
-/** kordoc MCP 도구 — 공문서 검수 (lint_document). 판정은 CLI `kordoc lint` 와 같은 runLintSuite */
+/** kordoc MCP 도구 — 공문서 검수 (lint_document). 판정은 CLI `kordoc lint` 와 같은 lintDocument */
 
 import { z } from "zod"
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { PRESET_ALIAS } from "../hwpx/gongmun.js"
-import { runLintSuite } from "../hwpx/lint-suite.js"
+import { lintDocument } from "../hwpx/lint-suite.js"
 import { lintBlocks } from "../hwpx/lint-blocks.js"
 import { lintBlockListSchema } from "../hwpx/lint-blocks-schema.js"
 import { loadAgencyPack, packWriting } from "../hwpx/agency-pack.js"
 import { builtinWriting, builtinWritingNames } from "../hwpx/writing-builtin.js"
 import { DOC_TYPES, type WritingProfile } from "../hwpx/writing-profile.js"
 import { KordocError } from "../utils.js"
+import type { ParseSuccess } from "../types.js"
 import { MAX_FILE_SIZE, READ_DOCUMENT_EXTENSIONS, readValidatedFile, describeError, capResponseText, withPasswordHints } from "./shared.js"
 import { heavyTool } from "./limits.js"
 
@@ -35,7 +36,7 @@ export function registerLintTools(mcp: McpServer): void {
       logic: z.boolean().optional().describe("구성 검수(보고서·계획서 논리 구조)"),
       numbers: z.boolean().optional().describe("본문 수치 ↔ 표 수치 대조(확인 목록)"),
       budget: z.boolean().optional().describe("예산 문서 검수 — 산출근거 곱셈 검산, 표 합계 재계산·합계 행 위치(머리행 바로 아래), 외화(원화 먼저·환율 기준), 증감 기준(본예산/최종예산)"),
-      gate: z.boolean().optional().describe("결재 전 게이트 — 표기법·문체 error 와 윤문·구성 지적이 있으면 summary.ok=false"),
+      gate: z.boolean().optional().describe("결재 전 게이트 — 표기법·문체 error 나 윤문·구성 지적이 있거나 스프레드시트를 일부만 읽으면 summary.ok=false"),
       preset: z.string().optional().describe("게이트 범위를 맞출 프리셋(보고서·계획서·개조식 등, 한글 별칭 가능)"),
       pack_path: z.string().min(1).optional().describe("기관팩(.kpack) 절대 경로: 그 팩 견본의 글쓰기 프로필과 견준다(구성 순서·빠진 절·□·ㅇ 개수·끝맺음·(소제목) 비율·표기·견본에 없는 AI 투 낱말). 결과 writing 목록, 조언용(게이트 밖)"),
       pack_kind: z.string().optional().describe("pack_path 의 문서 종류(종류가 하나면 생략)"),
@@ -63,28 +64,24 @@ export function registerLintTools(mcp: McpServer): void {
           const truncated = r.findings.length > MAX_LIST
           return { content: [{ type: "text", text: capResponseText(JSON.stringify({ summary: r.summary, ...(truncated ? { truncated } : {}), findings: r.findings.slice(0, MAX_LIST), ...(r.numbers ? { numbers: { ...r.numbers, review: r.numbers.review.slice(0, MAX_LIST) } } : {}) })) }] }
         }
-        let body = text ?? ""
-        let irBlocks
-        let pages: number | undefined
+        let input: string | ParseSuccess = text ?? ""
         if (file_path !== undefined) {
           const { buffer, resolved } = await readValidatedFile(file_path, MAX_FILE_SIZE, READ_DOCUMENT_EXTENSIONS)
           const { parse } = await import("../index.js")
           const parsed = await parse(buffer, { filePath: resolved, signal })
           if (!parsed.success) throw new KordocError(`문서를 읽지 못했습니다 — ${parsed.error}`)
-          body = parsed.markdown
-          irBlocks = parsed.blocks
-          if (parsed.metadata?.pageMode !== "section") pages = parsed.metadata?.pageCount
+          input = parsed
           // 파일은 500MB 까지 받지만 검수할 글은 붙여 넣기와 같은 상한 — 정규식 검수 시간·응답 크기를 묶는다
-          if (body.length > MAX_TEXT_CHARS) throw new KordocError(`문서 글이 ${MAX_TEXT_CHARS.toLocaleString()}자를 넘습니다 — 나눠서 검수하세요`)
+          if (parsed.markdown.length > MAX_TEXT_CHARS) throw new KordocError(`문서 글이 ${MAX_TEXT_CHARS.toLocaleString()}자를 넘습니다 — 나눠서 검수하세요`)
         }
-        const result = runLintSuite(body, {
-          parsed: file_path !== undefined, irBlocks, preset: resolvedPreset,
-          munche, slop, logic, numbers, budget, gate, writing: profile, writingDocType: doc_type, pages,
+        const { suite: result, warnings } = lintDocument(input, {
+          preset: resolvedPreset, munche, slop, logic, numbers, budget, gate, writing: profile, writingDocType: doc_type,
         })
         // 요약을 맨 앞에, 들여쓰기 없이 — 응답 상한에 걸려 잘려도 summary 는 남는다. 목록마다 상한 — JSON 을 다 만든 뒤 자르면 메모리가 먼저 부푼다. 잘랐으면 truncated 로 알린다
         let truncated = false
         const cap = <T,>(l: T[] | undefined) => (l && l.length > MAX_LIST ? ((truncated = true), l.slice(0, MAX_LIST)) : l)
         const shown = {
+          warnings,
           ...result, findings: cap(result.findings)!, munche: cap(result.munche), slop: cap(result.slop), logic: cap(result.logic), budget: cap(result.budget), writing: cap(result.writing),
           ...(result.numbers ? { numbers: { ...result.numbers, review: cap(result.numbers.review)! } } : {}),
         }

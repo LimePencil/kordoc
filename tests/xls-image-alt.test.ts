@@ -106,3 +106,48 @@ describe("XLS imageAlt", () => {
     assert.deepEqual(alts(r), ["로고"])
   })
 })
+
+describe("XLS 도형의 그림 채우기", () => {
+  const shape = (id: number, props: Array<[number, number | string]>, flags = 0xa00) => {
+    const fsp = Buffer.alloc(8)
+    fsp.writeUInt32LE(id)
+    fsp.writeUInt32LE(flags, 4)
+    return oa(0xf, 0, 0xf004, oa(2, 1, 0xf00a, fsp), fopt(0xf00b, props), oa(0, 0, 0xf011))
+  }
+
+  it("질감·그림 채우기와 일반 그림의 순서·설명은 각각 살리고 같은 원본 바이트는 한 번만 낸다", async () => {
+    const buf = xls(
+      shape(1025, [[0x180, 2], [0x4186, 1], [0x1bf, 0x150014], [0x381, "바탕 질감"]]),
+      picture(1026, "원본 그림"),
+      shape(1027, [[0x180, 3], [0x4186, 1], [0x381, "표지 채우기"]]),
+    )
+    const r = await parse(buf, { imageAlt: true })
+    assert.ok(r.success)
+    assert.deepEqual(alts(r), ["바탕 질감", "원본 그림", "표지 채우기"])
+    assert.deepEqual(r.images?.map(i => Buffer.from(i.data)), [PNG])
+    assert.deepEqual(alts(await parse(buf, { images: false })), [null, null, null])
+    assert.deepEqual(alts(await parseAny(buf)), [])
+  })
+
+  it("무늬·꺼진 채우기·숨긴 도형과 그룹·잘못된 참조를 그림으로 세지 않고 pib를 우선한다", async () => {
+    const fill = (id: number) => shape(id, [[0x180, 3], [0x4186, 1]])
+    const buf = xls(
+      shape(1025, [[0x180, 1], [0x4186, 1]]),
+      shape(1026, [[0x180, 3], [0x4186, 1], [0x1bf, 0x100000]]),
+      shape(1027, [[0x180, 3], [0x182, 0], [0x4186, 1]]),
+      shape(1028, [[0x180, 3], [0x4186, 1], [0x3bf, 0x20002]]),
+      shape(1029, [[0x180, 3], [0x4186, 1]], 0xa08),
+      oa(0xf, 0, 0xf003, shape(1030, [[0x3bf, 0x20002]], 0x201), fill(1031)),
+      shape(1032, [[0x180, 3], [0x186, 1]]),
+      shape(1033, [[0x180, 3], [0x4186, 0]]),
+      shape(1034, [[0x4104, 1], [0x180, 3], [0x4186, 9], [0x381, "원본"]]),
+      oa(0xf, 0, 0xf003, shape(1035, [[0x3bf, 2]], 0x201), fill(1036)),
+      shape(1037, [[0x180, 3], [0x186, "저장소 번호 아님"]]),
+      shape(1038, [[0x4186, 1]]),
+    )
+    const r = await parse(buf, { imageAlt: true })
+    assert.ok(r.success)
+    assert.deepEqual(alts(r), ["원본", null])
+    assert.ok(!r.warnings?.some(w => w.code === "SKIPPED_IMAGE"))
+  })
+})

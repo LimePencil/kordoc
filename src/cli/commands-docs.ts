@@ -6,6 +6,7 @@ import { Command } from "commander"
 import type { FillInput } from "../index.js"
 import { toArrayBuffer, KordocError } from "../utils.js"
 import { decodeText, readInputFile } from "../shared/input-file.js"
+import { partialWarnings, writeWarningLines } from "../shared/parse-warnings.js"
 import { stringifyWithBase64 } from "../shared/bytes-json.js"
 import { outputFormat } from "./convert.js"
 import { assertOutputExt, createOutputGuard } from "./output-path.js"
@@ -72,7 +73,7 @@ export function registerDocCommands(program: Command): void {
     .option("--require-unique", "한 키가 서식의 2곳 이상에 매칭되면 채우지 않고 거부 (반복 라벨 양식 오염 방지)")
     .option("--mask", "채운 값 미노출 — 출력 파일 없이 markdown을 stdout으로 낼 때 본문 대신 안내만 표시")
     .option("--dry-run", "채우지 않고 서식 필드 목록만 출력 — -j/-f 를 함께 주면 키·배열 번호별로 값을 쓸 칸(표·행·열)을 JSON 으로")
-    .option("--rows <path>", "명단 파일(.xlsx·.xls·.csv): 첫 행은 열 이름(서식 칸 이름), 한 줄마다 서식을 채워 --out-dir 에 사람마다 HWPX 하나씩")
+    .option("--rows <path>", "명단 파일(.xlsx·.xls·.cell·.nxl·.csv, 0x1001 제외): 첫 행은 열 이름(서식 칸 이름), 한 줄마다 서식을 채워 --out-dir 에 사람마다 HWPX 하나씩")
     .option("--out-dir <dir>", "--rows 결과를 저장할 폴더")
     .option("--name <template>", "--rows 결과 파일 이름 틀: {열 이름} 을 그 줄 값으로 (기본: 성명·이름 열, 없으면 첫 열)")
     .option("--silent", "진행 메시지 숨기기")
@@ -138,12 +139,14 @@ export function registerDocCommands(program: Command): void {
 
         // --rows: 명단 한 줄마다 채워 --out-dir 에 사람마다 HWPX 하나씩 (편지 병합)
         if (opts.rows) {
+          if (opts.dryRun) throw new KordocError("--rows 와 --dry-run 은 함께 쓸 수 없습니다")
           opts.outDir ??= rootOpts.outDir
           if (!opts.outDir) throw new KordocError("--rows 를 쓰면 --out-dir(결과를 저장할 폴더)을 지정해주세요")
           if (opts.fields || opts.json || opts.output || opts.format !== "hwpx-preserve") throw new KordocError("--rows 는 -f·-j·-o 와 같이 쓸 수 없고 hwpx-preserve 만 지원합니다")
           const { readRoster, fillRoster } = await import("../form/batch.js")
           const rowsPath = resolve(String(opts.rows))
           const roster = await readRoster(toArrayBuffer(await readInputFile(rowsPath)), extname(rowsPath))
+          if (!opts.silent && roster.warning) process.stderr.write(`[kordoc] ⚠️ ${roster.warning}\n`)
           let form = arrayBuffer
           if (detectFormat(form) === "hwp") {
             const { hwpToHwpxWithWarnings } = await import("../hwp5/to-hwpx/index.js")
@@ -155,13 +158,18 @@ export function registerDocCommands(program: Command): void {
           const guard = createOutputGuard([...(templateName ? [] : [file!]), rowsPath])
           const formats = opts.formats ? jsonObject(String(opts.formats), "--formats", '{"날짜":"yy.mm.dd"} 꼴로 적으세요') : undefined
           let empty = 0
-          await fillRoster(form, roster, { formats, fileName: opts.name }, async ({ name, result }) => {
+          const { rejected } = await fillRoster(form, roster, {
+            formats, fileName: opts.name, requireUnique: opts.requireUnique,
+          }, async ({ name, result }) => {
             const out = resolve(dir, `${name}.hwpx`)
             guard([out])
             writeResult(out, Buffer.from(result.buffer))
             if (result.filled.length === 0) empty++
           })
-          if (!opts.silent) process.stderr.write(`[kordoc] 명단 ${roster.rows.length}줄 → ${dir} 에 HWPX ${roster.rows.length}개${empty ? ` (한 칸도 못 채운 줄 ${empty}개)` : ""}\n`)
+          if (!opts.silent) {
+            process.stderr.write(`[kordoc] 명단 ${roster.rows.length}줄 → ${dir} 에 HWPX ${roster.rows.length}개${empty ? ` (한 칸도 못 채운 줄 ${empty}개)` : ""}\n`)
+            if (rejected.length) process.stderr.write(`[kordoc] ⚠️ 모호 라벨 거부(2곳+ 매칭): ${rejected.join(", ")}\n`)
+          }
           return
         }
 
@@ -202,11 +210,13 @@ export function registerDocCommands(program: Command): void {
           }
           // 누름틀(CLICK_HERE) 필드도 함께 나열 — 표준 서식은 라벨 표 없이 누름틀만 있을 수 있다
           const form = await listFormFields(arrayBuffer, result.blocks)
+          const warnings = partialWarnings(result.warnings, "summary", result.fileType)
           if (form.fields.length === 0 && !form.clickHereFields) {
+            writeWarningLines(inputName, warnings, line => process.stderr.write(`[kordoc] ${line}\n`))
             process.stderr.write(`[kordoc] 서식 필드를 찾을 수 없습니다.\n`)
             process.exit(1)
           }
-          process.stdout.write(JSON.stringify(form, null, 2) + "\n")
+          process.stdout.write(JSON.stringify({ ...form, warnings }, null, 2) + "\n")
           return
         }
 
@@ -330,7 +340,8 @@ export function registerDocCommands(program: Command): void {
         }
 
         if (opts.dryRun) {
-          process.stdout.write(JSON.stringify(fillPlan(inputs, fillResult.filled, fillResult.unmatched, fillResult.rejected), null, 2) + "\n")
+          const plan = fillPlan(inputs, fillResult.filled, fillResult.unmatched, fillResult.rejected)
+          process.stdout.write(JSON.stringify({ ...plan, warnings: partialWarnings(result.warnings, "summary", result.fileType) }, null, 2) + "\n")
           return
         }
         if (!opts.silent) {

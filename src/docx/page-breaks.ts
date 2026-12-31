@@ -19,8 +19,7 @@ export interface RenderedPageBreaks {
   leading: number
   /** 첫 글자 뒤 표지 수 — 다음 요소부터 새 쪽이다 */
   trailing: number
-  /** 그림(a:blip·v:imagedata) → 그 앞 표지 수. 글 뒤 표지 다음의 그림은 문단과 다른 쪽에 있다 */
-  imageBreaks: Map<Element, number>
+  graphicBreaks: Map<Element, number>
   text: boolean
   inside?: boolean
 }
@@ -32,7 +31,7 @@ export interface RenderedPageBreaks {
  */
 export function countRenderedPageBreaks(
   node: Element,
-  acc: RenderedPageBreaks = { leading: 0, trailing: 0, imageBreaks: new Map(), text: false },
+  acc: RenderedPageBreaks = { leading: 0, trailing: 0, graphicBreaks: new Map(), text: false },
   depth = 0,
 ): RenderedPageBreaks {
   if (depth > 40) return acc
@@ -44,8 +43,8 @@ export function countRenderedPageBreaks(
     } else if (matchesLocal(el, "t") && el.textContent) {
       if (acc.trailing) acc.inside = true
       acc.text = true
-    } else if (matchesLocal(el, "blip") || matchesLocal(el, "imagedata")) {
-      acc.imageBreaks.set(el, acc.leading + acc.trailing)
+    } else if (matchesLocal(el, "blip") || matchesLocal(el, "imagedata") || matchesLocal(el, "OLEObject")) {
+      acc.graphicBreaks.set(el, acc.leading + acc.trailing)
     } else {
       countRenderedPageBreaks(el, acc, depth + 1)
     }

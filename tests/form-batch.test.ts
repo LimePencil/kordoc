@@ -7,11 +7,14 @@ import assert from "node:assert/strict"
 import { mkdtemp, writeFile, rm, readdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Command } from "commander"
+import { registerDocCommands } from "../src/cli/commands-docs.js"
 import { parseCsv, readRoster, rosterFileNames, fillRoster } from "../src/form/batch.js"
 import { registerFormTools } from "../src/mcp/tools-form.js"
 import { markdownToHwpx, parse } from "../src/index.js"
 import { inlineCell, makeXlsx } from "./review46-ooxml.js"
 import { label, makeXls, rec } from "./review51-xls.js"
+import { labelSst } from "./review56-ooxml-xls.js"
 
 const enc = (s: string): ArrayBuffer => { const b = new TextEncoder().encode(s); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer }
 
@@ -106,6 +109,106 @@ test("fillRoster: 열 이름의 ㎡·m²·위첨자 2·m2 는 서식 이름표�
   }
 })
 
+test("readRoster: 직접 쓴 링크 문법과 같은 모양의 HYPERLINK 수식을 구별한다", async () => {
+  const literal = "[과정](https://example.org/x)"
+  const rows = `<row r="1">${inlineCell("A1", "비고")}</row>
+    <row r="2">${inlineCell("A2", literal)}</row>
+    <row r="3"><c r="A3" t="str"><f>HYPERLINK("https://example.org/x","과정")</f><v>과정</v></c></row>`
+  const file = Uint8Array.from(await makeXlsx([{ name: "명단", rows }])).buffer
+  const parsed = await parse(file)
+  assert.ok(parsed.success && parsed.markdown.split(literal).length === 3)
+  assert.deepEqual((await readRoster(file, ".cell")).rows, [[literal], ["과정"]])
+})
+
+test("readRoster: 위첨자 지수는 첨자 문자로 표시하고 직접 쓴 태그와 유니코드 첨자는 보존한다", async () => {
+  const sup = (ref: string, base: string, exp: number) => `<c r="${ref}" t="inlineStr"><is><r><t>${base}</t></r>
+    <r><rPr><vertAlign val="superscript"/></rPr><t>${exp}</t></r></is></c>`
+  const rows = `<row r="1">${inlineCell("A1", "값")}</row>
+    <row r="2">${sup("A2", "10m", 2)}</row>
+    <row r="3">${sup("A3", "10", 4)}</row>
+    <row r="4">${inlineCell("A4", "10&lt;sup&gt;4&lt;/sup&gt;")}</row>
+    <row r="5">${inlineCell("A5", "10m²")}</row>`
+  const file = Uint8Array.from(await makeXlsx([{ name: "명단", rows }])).buffer
+  assert.deepEqual((await readRoster(file, ".nxl")).rows, [["10m²"], ["10⁴"], ["10<sup>4</sup>"], ["10m²"]])
+})
+
+const areaHeader = `<c r="B1" t="inlineStr"><is><r><t>면적(m</t></r>
+  <r><rPr><vertAlign val="superscript"/></rPr><t>2</t></r><r><t>)</t></r></is></c>`
+
+for (const field of ["면적(m2)", "면적(m<sup>2</sup>)"]) {
+  test(`fillRoster: 위첨자가 있는 열로 HWPX의 ${field} 칸을 채운다`, async () => {
+    const rows = `<row r="1">${inlineCell("A1", "성명")}${areaHeader}</row>
+      <row r="2">${inlineCell("A2", "김하늘")}${inlineCell("B2", "55")}</row>`
+    const roster = await readRoster(Uint8Array.from(await makeXlsx([{ name: "명단", rows }])).buffer, ".cell")
+    const form = await markdownToHwpx(`| 성명 |  |\n|---|---|\n| ${field} |  |\n`)
+    const values: string[] = []
+    await fillRoster(form, roster, {}, async ({ result }) => {
+      const p = await parse(result.buffer)
+      assert.ok(p.success)
+      const table = p.blocks.find(b => b.table)?.table
+      assert.ok(table)
+      values.push(table.cells[1][1].text)
+    })
+    assert.deepEqual(values, ["55"])
+  })
+}
+
+for (const script of ["superscript", "subscript"]) {
+  test(`fillRoster: ${script} 열은 파일명에 원값을, 서식 칸에 표시 형식을 쓴다`, async () => {
+    const rows = `<row r="1">${inlineCell("A1", "성명")}${areaHeader.replace("superscript", script)}</row>
+      <row r="2">${inlineCell("A2", "김하늘")}${inlineCell("B2", "1234")}</row>`
+    const roster = await readRoster(Uint8Array.from(await makeXlsx([{ name: "명단", rows }])).buffer, ".cell")
+    const form = await markdownToHwpx("| 성명 |  |\n|---|---|\n| 면적(m2) |  |\n")
+    const opts = { fileName: "{성명}_{면적(m2)}", formats: { "면적(m2)": "mask:###-#" } }
+    const got: string[][] = []
+    await fillRoster(form, roster, opts, async ({ name, result }) => {
+      const p = await parse(result.buffer)
+      assert.ok(p.success)
+      const table = p.blocks.find(b => b.table)?.table
+      assert.ok(table)
+      got.push([name, table.cells[1][1].text])
+    })
+    assert.deepEqual(got, [["김하늘_1234", "123-4"]])
+  })
+}
+
+test("readRoster: 면적(m2) 열과 2만 위첨자로 꾸민 열은 중복으로 거절한다", async () => {
+  const rows = `<row r="1">${inlineCell("A1", "면적(m2)")}${areaHeader}</row>
+    <row r="2">${inlineCell("A2", "30")}${inlineCell("B2", "55")}</row>`
+  const file = Uint8Array.from(await makeXlsx([{ name: "명단", rows }])).buffer
+  await assert.rejects(readRoster(file, ".nxl"), /열 이름.*중복/)
+})
+
+test("readRoster: 시트 번호가 없는 부분 읽기 경고도 앞 시트의 열 이름 확인에 쓴다", async () => {
+  const ns = "urn:schemas-microsoft-com:office:spreadsheet"
+  const xml = (first: string) => enc(`<Workbook xmlns="${ns}" xmlns:ss="${ns}">${first}
+    <Worksheet ss:Name="명단"><Table><Row><Cell><Data>성명</Data></Cell></Row>
+      <Row><Cell><Data>이바다</Data></Cell></Row></Table></Worksheet></Workbook>`)
+  const roster = await readRoster(xml(""), ".cell")
+  assert.deepEqual(roster.rows, [["이바다"]])
+  assert.match(roster.warning ?? "", /일부/)
+  const first = '<Worksheet ss:Name="첫째"><Table><Row ss:Index="2"><Cell><Data>김하늘</Data></Cell></Row></Table></Worksheet>'
+  await assert.rejects(readRoster(xml(first), ".cell"), /첫 행/)
+})
+
+test("readRoster: BIFF8 첫 시트의 열 이름이 없는 공유 문자열을 가리키면 다음 명단을 쓰지 않는다", async () => {
+  const file = makeXls([
+    { name: "A", records: [labelSst(0, 0, 0), label(1, 0, "FIRST")] },
+    { name: "B", records: [label(0, 0, "성명"), label(1, 0, "SECOND")] },
+  ])
+  await assert.rejects(readRoster(file, ".cell"), /첫 행/)
+})
+
+test("readRoster: 표로 펴지 못한 시트가 앞에 있으면 뒤 명단을 쓰지 않고, 뒤에 있으면 앞 명단을 읽는다", async () => {
+  const sparse = { name: "이번", records: [label(0, 0, "성명"),
+    ...Array.from({ length: 128 }, (_, i) => label(0, i + 1, "선택" + i)),
+    ...Array.from({ length: 128 }, (_, i) => label(i + 1, 0, "첫째" + i)),
+  ] }
+  const other = { name: "이전", records: [label(1, 0, "성명"), label(2, 0, "이바다")] }
+  assert.deepEqual(await readRoster(makeXls([other, sparse]), ".cell"), { columns: ["성명"], rows: [["이바다"]] })
+  await assert.rejects(readRoster(makeXls([sparse, other]), ".cell"), /첫 행/)
+})
+
 test("rosterFileNames: 기본은 성명 열, 틀의 {열}, 못 쓰는 글자 · 빈 이름 · 겹치는 이름", () => {
   const roster = { columns: ["번호", "성명"], rows: [["1", "김하늘"], ["2", "a/b:c"], ["3", ""], ["4", "김하늘"]] }
   assert.deepEqual(rosterFileNames(roster), ["김하늘", "a_b_c", "003", "김하늘_2"])
@@ -143,6 +246,52 @@ async function fixture(run: (root: string, fill: (args: Record<string, unknown>)
     else process.env.KORDOC_ROOT = previousRoot
     await rm(root, { recursive: true, force: true })
   }
+}
+
+for (const tool of ["CLI", "MCP"]) {
+  test(`${tool} 명단: 중복 방지를 켜면 성명 두 곳만 거부하고 과정은 채운다`, async t => {
+    await fixture(async (root, fill) => {
+      const file_path = join(root, "중복.hwpx"), rows_file = join(root, "명단.nxl")
+      await writeFile(file_path, Buffer.from(await markdownToHwpx("| 성명 |  |\n|---|---|\n| 과정 |  |\n| 성명 |  |\n")))
+      await writeFile(rows_file, new Uint8Array(await xlsxRoster([["성명", "과정"], ["김하늘", "회계"]], {})))
+      let text = ""
+      if (tool === "CLI") t.mock.method(process.stderr, "write", (s: string) => { text += s; return true })
+      for (const guard of [false, true]) {
+        const output_dir = join(root, guard ? "중복방지" : "기본")
+        text = ""
+        if (tool === "CLI") {
+          const cli = new Command()
+          registerDocCommands(cli)
+          await cli.parseAsync(["fill", file_path, "--rows", rows_file, "--out-dir", output_dir, ...(guard ? ["--require-unique"] : [])], { from: "user" })
+        } else {
+          const r = await fill({ file_path, rows_file, output_dir, require_unique: guard })
+          assert.ok(!r.isError, r.text)
+          text = r.text
+        }
+        const p = await parse(join(output_dir, "김하늘.hwpx"), { layoutTables: "keep", keepTrailingEmptyCols: true })
+        assert.ok(p.success)
+        const values = p.blocks.find(b => b.table)?.table?.cells.map(row => row[1].text)
+        assert.deepEqual(values, guard ? ["", "회계", ""] : ["김하늘", "회계", "김하늘"])
+        assert.equal(/거부.*성명/.test(text), guard, text)
+        assert.doesNotMatch(text, /김하늘|회계/)
+        if (tool === "MCP" && guard) assert.match(text, /성명 0\/1, 과정 1\/1/)
+      }
+    })
+  })
+}
+
+for (const second of ["성명", "성 명"]) {
+  test(`fill_form rows_file: 성명과 "${second}" 열이 겹치면 파일을 만들기 전에 거절한다`, async () => {
+    await fixture(async (root, fill) => {
+      const rows_file = join(root, "명단.nxl"), output_dir = join(root, "out")
+      await writeFile(rows_file, new Uint8Array(await xlsxRoster([["성명", second], ["김하늘", "이바다"]], {})))
+      const r = await fill({ file_path: join(root, "form.hwpx"), rows_file, output_dir })
+      assert.ok(r.isError, r.text)
+      assert.match(r.text, /열 이름.*중복/)
+      assert.doesNotMatch(r.text, /김하늘|이바다/)
+      await assert.rejects(readdir(output_dir), { code: "ENOENT" })
+    })
+  })
 }
 
 test("fill_form rows_file: 명단 한 줄마다 파일 하나, 응답에는 값 대신 열마다 채운 수", async () => {

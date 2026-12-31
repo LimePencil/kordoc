@@ -14,9 +14,10 @@ import type { PatchSkip } from "../types.js"
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { assertWithinRoot } from "../shared/offline.js"
 import { patchImageLoader } from "../shared/generate-images.js"
-import { IMAGE_EXTENSIONS, FIELDS_FILE_EXTENSIONS, safePath, safeOutputPath, writeOutputFile, describeError, capResponseText, MAX_RESPONSE_CHARS, readValidatedFile, isSameFile, assertNotInput, SAME_AS_INPUT, withPasswordHints, assertNotLockedHwpx } from "./shared.js"
+import { ALLOWED_EXTENSIONS, IMAGE_EXTENSIONS, FIELDS_FILE_EXTENSIONS, safePath, safeOutputPath, writeOutputFile, describeError, capResponseText, MAX_RESPONSE_CHARS, readValidatedFile, isSameFile, assertNotInput, SAME_AS_INPUT, withPasswordHints, assertNotLockedHwpx } from "./shared.js"
 import { heavyTool } from "./limits.js"
 import { jsonPage } from "./json-page.js"
+import { partialWarnings } from "../shared/parse-warnings.js"
 
 /** fields + formats 를 FillInput 맵으로 결합 (formats의 라벨은 fields와 동일 표기 기준) */
 export function buildFillInputs(fields: Record<string, FillValue>, formats?: Record<string, string>): Record<string, FillInput> {
@@ -70,8 +71,9 @@ async function toPreserveHwpx(buffer: ArrayBuffer): Promise<{ buffer: ArrayBuffe
   return { buffer, fromHwp: false, convertWarnings: [] }
 }
 
-/** 명단 파일(rows_file) 허용 확장자 */
-const ROSTER_EXTENSIONS = new Set([".xlsx", ".xls", ".csv"])
+const WORKBOOK_ALIASES = [".cell", ".nxl"]
+const FORM_READ_EXTENSIONS = new Set([...ALLOWED_EXTENSIONS, ...WORKBOOK_ALIASES])
+const ROSTER_EXTENSIONS = new Set([".xlsx", ".xls", ".csv", ...WORKBOOK_ALIASES])
 
 type ToolReply = { content: Array<{ type: "text"; text: string }>; isError?: boolean }
 const fail = (text: string): ToolReply => ({ content: [{ type: "text", text }], isError: true })
@@ -82,7 +84,7 @@ const fail = (text: string): ToolReply => ({ content: [{ type: "text", text }], 
  */
 async function fillRosterTool(a: {
   file_path?: string; template?: string; rows_file: string; output_dir?: string; file_name?: string
-  formats?: Record<string, string>; output_format: string; others: boolean
+  formats?: Record<string, string>; require_unique?: boolean; output_format: string; others: boolean
 }, signal: AbortSignal): Promise<ToolReply> {
   if (a.others) return fail("rows_file 은 fields·fields_file·output_path 와 같이 쓸 수 없습니다 (명단이 값, output_dir 이 저장 폴더)")
   if (!a.output_dir) return fail("rows_file 을 쓰면 output_dir(결과를 저장할 폴더)을 지정해주세요")
@@ -99,7 +101,8 @@ async function fillRosterTool(a: {
     buffer = got.buffer; formPath = got.resolved
   } else return fail("file_path 또는 template 중 하나를 지정해주세요")
   const rosterFile = await readValidatedFile(a.rows_file, 50 * 1024 * 1024, ROSTER_EXTENSIONS)
-  const roster = await readRoster(rosterFile.buffer, extname(rosterFile.resolved))
+  const rowNumbers: number[] = []
+  const roster = await readRoster(rosterFile.buffer, extname(rosterFile.resolved), rowNumbers)
   const pre = await toPreserveHwpx(buffer)
   if ("error" in pre) return fail(pre.error)
 
@@ -116,7 +119,10 @@ async function fillRosterTool(a: {
   const unmatchedCols = new Set<string>()
   const emptyRows: number[] = []
   const warnSet = new Set<string>()
-  await fillRoster(pre.buffer, roster, { formats: a.formats, fileName: a.file_name, signal }, async ({ name, result }, i) => {
+  if (roster.warning) warnSet.add(roster.warning)
+  const { rejected } = await fillRoster(pre.buffer, roster, {
+    formats: a.formats, fileName: a.file_name, requireUnique: a.require_unique, signal,
+  }, async ({ name, result }, i) => {
     const out = safeOutputPath(join(dir, `${name}.hwpx`), new Set([".hwpx"]))
     for (const src of [formPath, rosterFile.resolved]) if (src && await isSameFile(out, src)) throw new KordocError(SAME_AS_INPUT)
     await writeOutputFile(out, Buffer.from(result.buffer))
@@ -124,13 +130,14 @@ async function fillRosterTool(a: {
     const keys = new Set(result.filled.map(f => f.key))
     for (const k of keys) if (k !== undefined) colFilled.set(k, (colFilled.get(k) ?? 0) + 1)
     for (const u of result.unmatched) unmatchedCols.add(u)
-    if (result.filled.length === 0) emptyRows.push(i + 2) // 엑셀 행 번호(1행이 열 이름)
+    if (result.filled.length === 0) emptyRows.push(rowNumbers[i])
     for (const w of [...pre.convertWarnings, ...result.warnings ?? []]) warnSet.add(w.replace(/(?<=[ (])글 ".*"(?=\)는 )/s, "글 [가림]"))
   })
   const cols = roster.columns.filter(Boolean)
   const lines = [
     `명단 ${roster.rows.length}줄 → HWPX ${outs.size}개 저장 (원본 서식 유지${pre.fromHwp ? ", HWP 를 HWPX 로 바꿔 채움" : ""}): ${dir}`,
     `열마다 채운 사람 수: ${cols.map(c => `${c} ${colFilled.get(normalizeLabel(c)) ?? 0}/${roster.rows.length}`).join(", ")}`,
+    rejected.length > 0 ? `모호 라벨 거부(2곳+ 매칭): ${rejected.join(", ")}` : null,
     unmatchedCols.size > 0 ? `서식에서 칸을 찾지 못한 열: ${[...unmatchedCols].join(", ")} (parse_form 으로 칸 이름을 보고 명단 열 이름을 그대로 맞추세요)` : null,
     emptyRows.length > 0 ? `한 칸도 채우지 못한 줄(엑셀 행 번호): ${emptyRows.slice(0, 20).join(", ")}${emptyRows.length > 20 ? " …" : ""}` : null,
     ...[...warnSet].slice(0, 10).map(w => `⚠️ ${w}`),
@@ -170,12 +177,12 @@ export function registerFormTools(mcp: McpServer): void {
     "parse_form",
     "한국 서식 문서에서 레이블-값 쌍을 구조화된 JSON으로 추출합니다. 양식/서식 문서에 최적화. 누름틀(CLICK_HERE)이 있으면 clickHereFields 에 이름·안내문·현재 값을 함께 냅니다: fill_form 에는 그 이름을 그대로 쓰세요. 응답이 200,000자를 넘거나 field_offset 을 주면 필드 경계에서 끊은 { total, offset, next_offset, confidence, fields } 로 답합니다(누름틀은 fields 뒤 순번): next_offset 을 field_offset 에 넣어 이어 받으세요.",
     {
-      file_path: z.string().min(1).describe("서식 문서 파일의 절대 경로"),
+      file_path: z.string().min(1).describe("서식 문서 파일의 절대 경로 (.cell·.nxl 읽기 포함, 0x1001 제외)"),
       field_offset: z.number().int().min(0).optional().describe("이 순번(0부터) 필드부터 답합니다. 앞 응답의 next_offset 을 넣어 이어 받기"),
     },
     async ({ file_path, field_offset }, extra) => heavyTool(extra, async (signal) => {
       try {
-        const { buffer } = await readValidatedFile(file_path)
+        const { buffer } = await readValidatedFile(file_path, undefined, FORM_READ_EXTENSIONS)
         // 서식 입력란(빈 후행 열)이 필드로 잡히도록 보존 (#47)
         const result = await parse(buffer, { keepTrailingEmptyCols: true, layoutTables: "keep", reflowPages: false, signal })
 
@@ -187,14 +194,15 @@ export function registerFormTools(mcp: McpServer): void {
         }
 
         const form = await listFormFields(buffer, result.blocks)
+        const warnings = partialWarnings(result.warnings, "detail", result.fileType)
         const clickHere = form.clickHereFields
         type Item = (typeof form.fields)[number] | NonNullable<typeof clickHere>[number]
         return {
           content: [{ type: "text", text: jsonPage<Item>(
-            JSON.stringify(form, null, 2),
+            JSON.stringify({ ...form, warnings }, null, 2),
             // 누름틀도 같은 순번으로 나눠 담는다. 쪽마다 통째로 실으면 누름틀이 많은 서식은 응답 상한을 넘는다
             clickHere ? list => ({ fields: (list as Item[]).filter(f => "label" in f), clickHereFields: (list as Item[]).filter(f => "name" in f) }) : "fields",
-            [...form.fields, ...clickHere ?? []], { confidence: form.confidence }, field_offset,
+            [...form.fields, ...clickHere ?? []], { confidence: form.confidence, warnings }, field_offset,
             (f, keep) => ({ ...f, value: f.value.slice(0, cutIndex(f.value, Math.floor(f.value.length * keep))), value_truncated: true }), MAX_RESPONSE_CHARS) }],
         }
       } catch (err) {
@@ -234,13 +242,13 @@ export function registerFormTools(mcp: McpServer): void {
       mask_values: z.boolean().optional().describe("응답에 값 대신 글자수만 표시 — 개인정보 채움 시 값이 대화 로그에 남지 않게 (fields_file 이면 기본 켬)"),
       output_format: z.enum(["markdown", "hwpx", "hwpx-preserve"]).default("hwpx-preserve").describe("출력 포맷: hwpx-preserve (원본 스타일 보존, HWPX·HWP 5.x — HWP 는 서식 그대로 HWPX 로 바꿔 채움), hwpx (새 HWPX 생성), markdown"),
       output_path: z.string().optional().describe("출력 파일 저장 경로 (선택). 지정 시 파일로 저장, 미지정 시 텍스트로 반환"),
-      rows_file: z.string().min(1).optional().describe("명단 파일(XLSX·XLS·CSV)의 절대 경로. fields·fields_file·output_path 대신 쓴다. 첫 행은 열 이름(서식 칸 이름과 같게), 그 아래 한 줄이 한 사람. 한 줄마다 서식을 채워 output_dir 에 사람마다 HWPX 하나씩 저장한다. 값은 응답에 싣지 않는다"),
+      rows_file: z.string().min(1).optional().describe("명단 파일(XLSX·XLS·.cell·.nxl·CSV, 0x1001 제외)의 절대 경로. fields·fields_file·output_path 대신 쓴다. 첫 행은 열 이름(서식 칸 이름과 같게), 그 아래 한 줄이 한 사람. 한 줄마다 서식을 채워 output_dir 에 사람마다 HWPX 하나씩 저장한다. 값은 응답에 싣지 않는다"),
       output_dir: z.string().min(1).optional().describe("rows_file 결과를 저장할 폴더의 절대 경로 (없으면 만든다)"),
       file_name: z.string().min(1).optional().describe("rows_file 결과 파일 이름 틀: {열 이름} 을 그 줄 값으로 바꾼다. 예: \"{성명}_수료증\". 생략하면 성명·이름 열, 없으면 첫 열"),
     },
     async ({ file_path, template, fields: fieldArgs, fields_file, formats, require_unique, mask_values: maskArg, output_format, output_path, rows_file, output_dir, file_name }, extra) => heavyTool(extra, async (signal) => {
       try {
-        if (rows_file) return await fillRosterTool({ file_path, template, rows_file, output_dir, file_name, formats, output_format, others: !!(fieldArgs || fields_file || output_path) }, signal)
+        if (rows_file) return await fillRosterTool({ file_path, template, rows_file, output_dir, file_name, formats, require_unique, output_format, others: !!(fieldArgs || fields_file || output_path) }, signal)
         if (!fieldArgs === !fields_file) {
           return {
             content: [{ type: "text", text: "fields 또는 fields_file 중 하나만 지정해주세요" }],

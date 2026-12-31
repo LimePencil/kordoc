@@ -1,12 +1,12 @@
 /**
- * xlsxPercent 옵션: 백분율 서식 칸(XLSX·XLS)을 엑셀 화면 글로. 서식 코드 규칙은 ECMA-376 Part 1 §18.8.31(numFmts)과 엑셀 숫자 서식 도움말을 따른다.
- * 판정은 첫 구역에 따옴표·역슬래시 밖 % 가 있는 서식(내장 9 "0%"·10 "0.00%" 포함). 값은 고른 구역의 자리·글자로 짓는다.
+ * xlsxFormat·xlsxPercent 공용 숫자 서식. xlsxPercent 옵션: 백분율 서식 칸(XLSX·XLS)을 엑셀 화면 글로. 서식 코드 규칙은 ECMA-376 Part 1 §18.8.31(numFmts)과 엑셀 숫자 서식 도움말을 따른다.
+ * 숫자 구역에 따옴표·역슬래시 밖 % 가 있는 서식(내장 9 "0%"·10 "0.00%" 포함). 값은 고른 구역의 자리·글자로 짓는다.
  */
 
 /** 서식 낱말: lit 이면 화면에 그대로 찍히는 글, 아니면 서식 글자 한 자(자리 0·#·?, 소수점, 쉼표, %, - ( △ 등) */
 interface FmtToken { s: string; lit: boolean }
 /** 서식 구역 하나: 낱말과 조건([<0]·[>=100] 등) */
-interface FmtSection { tokens: FmtToken[]; cond?: { op: string; n: number } }
+interface FmtSection { code: string; tokens: FmtToken[]; cond?: { op: string; n: number } }
 
 /** 백분율 칸의 화면 꼴. 서식 코드는 구역(sections), min~max 는 "0.00%" 꼴 소수 자리만 줄 때(min 을 넘는 끝 0 은 뺀다) */
 export type PercentDigits = { sections: FmtSection[] } | { min: number; max: number }
@@ -15,27 +15,43 @@ export type PercentDigits = { sections: FmtSection[] } | { min: number; max: num
  * 서식 코드 → 구역. 따옴표 글·역슬래시 글자는 그 글, [$₩-412] 는 기호, [<0] 같은 조건은 구역 조건, 다른 대괄호([Red]·[DBNum1]·[$-412])는 없음,
  * 빈칸 너비 _x 는 빈칸 하나, 채움 *x 는 없음. 따옴표 안 ; 은 구역을 나누지 않는다
  */
-function formatSections(code: string): FmtSection[] {
-  const sections: FmtSection[] = [{ tokens: [] }]
+export function numericSections(code: string, strict = false): FmtSection[] {
+  const sections: FmtSection[] = [{ code: "", tokens: [] }]
+  let start = 0
   for (const m of code.matchAll(/"([^"]*)"?|\\([\s\S])|\[\$([^\]-]*)[^\]]*\]|\[(<>|<=|>=|<|>|=)([^\]]*)\]|\[[^\]]*\]?|_[\s\S]?|\*[\s\S]?|[\s\S]/g)) {
     const t = m[0], section = sections[sections.length - 1]
-    if (t === ";") { sections.push({ tokens: [] }); continue }
+    if (strict) {
+      if (t[0] === '"' && (t.length < 2 || !t.endsWith('"'))) return []
+      if (t === "\\" || t === "_" || t === "*" || t === "]") return []
+      if (m[4]) {
+        if (section.cond || sections.length > 2 || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(m[5].trim())) return []
+      } else if (t[0] === "[" && m[3] === undefined && !/^\[(?:black|blue|cyan|green|magenta|red|white|yellow|color\s*\d+|h{1,2}|m{1,2}|s{1,2})\]$/i.test(t)) return []
+      if (t === ";" && sections.length >= 4) return []
+    }
+    if (t === ";") {
+      section.code = code.slice(start, m.index)
+      start = m.index + 1
+      sections.push({ code: "", tokens: [] })
+      continue
+    }
     if (m[4] && m[5].trim() && Number.isFinite(Number(m[5]))) { section.cond = { op: m[4], n: Number(m[5]) }; continue }
     const lit = m[1] ?? m[2] ?? m[3] ?? (t[0] === "_" ? " " : t[0] === "[" || t[0] === "*" ? "" : null)
     section.tokens.push(lit === null ? { s: t, lit: false } : { s: lit, lit: true })
   }
-  return sections
+  sections[sections.length - 1].code = code.slice(start)
+  return sections.slice(0, 4).filter(s => !chars(s).includes("@")).slice(0, 3)
 }
 
 const chars = (s: FmtSection) => s.tokens.filter(t => !t.lit).map(t => t.s).join("")
+export const hasPercent = (s: FmtSection) => chars(s).includes("%") && !/[ymdhs]/i.test(chars(s))
 
 /** 백분율 서식이면 그 꼴, 아니면 null. 텍스트 구역(@ 가 든 구역)은 숫자에 쓰지 않는다 */
 export function percentDecimals(fmtId: number, custom: Map<number, string>): PercentDigits | null {
   const code = fmtId === 9 ? "0%" : fmtId === 10 ? "0.00%" : custom.get(fmtId)
   if (!code) return null
-  const sections = formatSections(code).slice(0, 4).filter(s => !chars(s).includes("@")).slice(0, 3)
+  const sections = numericSections(code)
   // 대괄호·따옴표를 서식 글자로 보면 [Red] 의 d·[Magenta] 의 M 을 날짜 글자로, "_%" 의 % 를 백분율로 봤다
-  if (!sections.length || !chars(sections[0]).includes("%") || /[yYmMdDhHsS]/.test(chars(sections[0]))) return null
+  if (!sections.some(hasPercent)) return null
   return { sections }
 }
 
@@ -50,7 +66,7 @@ const negativeOnly = (c: Cond) => (c.op === "<" || c.op === "<=" || c.op === "="
  * 조건이 있으면 왼쪽부터 맞는 구역: 조건 없는 첫 구역은 [>0], 셋째 구역이 있을 때 조건 없는 둘째 구역은 [<0], 셋째(두 구역이면 둘째)는 나머지.
  * 음수만 받는 조건의 구역은 부호를 찍지 않고, 나머지 구역에 든 음수는 "-" 를 찍는다(셋째 구역이 "-" 면 "--")
  */
-function pickSection(n: number, sections: FmtSection[]): { section: FmtSection; sign: boolean } | null {
+export function pickSection<T extends FmtSection>(n: number, sections: T[]): { section: T; sign: boolean } | null {
   const [s1, s2, s3] = sections
   if (!s1.cond && !s2?.cond) {
     if (n < 0 && s2) return { section: s2, sign: false }
@@ -107,7 +123,7 @@ function sectionText(v: number, section: FmtSection): string | null {
     else if (isPh(t)) out += i < intEnd ? put((k === 0 ? over : "") + slots[k++]) : frac[j++] ?? ""
     else if (t.lit || t.s !== ",") out += t.s
   }
-  return (out + shown(ts.slice(last + 1))).trim()
+  return (out + shown(ts.slice(last + 1))).trim() || null
 }
 
 /**
@@ -119,8 +135,13 @@ export function percentText(raw: string, digits: PercentDigits): string | null {
   const n = Number(raw.trim())
   if (!raw.trim() || !Number.isFinite(n)) return null
   const sections = "sections" in digits ? digits.sections
-    : formatSections(`0${digits.max ? "." + "0".repeat(digits.min) + "#".repeat(digits.max - digits.min) : ""}%`)
+    : numericSections(`0${digits.max ? "." + "0".repeat(digits.min) + "#".repeat(digits.max - digits.min) : ""}%`)
   const pick = pickSection(n, sections)
-  const text = pick && sectionText(Math.abs(n), pick.section)
-  return text == null ? null : `${n < 0 && pick!.sign ? "-" : ""}${text}`
+  if (!pick || (!hasPercent(sections[0]) && !hasPercent(pick.section))) return null
+  return numericSectionText(n, pick.section, pick.sign)
+}
+
+export function numericSectionText(n: number, section: FmtSection, sign: boolean): string | null {
+  const text = sectionText(Math.abs(n), section)
+  return text == null ? null : `${n < 0 && sign ? "-" : ""}${text}`
 }

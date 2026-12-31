@@ -15,6 +15,7 @@ const URL = "https://example.com/a?x=1&amp;y=2"
 const RELS = `<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/hyperlink" Target="${URL}" TargetMode="External"/>`
   + `<Relationship Id="rId2" Type="${REL}/comments" Target="../comments1.xml"/><Relationship Id="rId3" Type="${REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`
 const LINKS = `<hyperlinks><hyperlink ref="A1" r:id="rId1" location="sec"/></hyperlinks>`
+const WITH_OLD = RELS.replace("</Relationships>", `<Relationship Id="old" Type="${REL}/hyperlink" Target="https://example.com/old" TargetMode="External"/></Relationships>`)
 const singleQuotes = (xml: string) => xml.replace(/"/g, "'")
 
 async function read(rels: string, tail = LINKS) {
@@ -53,6 +54,43 @@ describe("XLSX 관계·링크의 XML 표기", () => {
     const got = await read(RELS, `<hyperlinks><!-- <hyperlink ref="B1" r:id="rId1"/> --><hyperlink tooltip="가 > 나" ref="A1" r:id="rId1"/></hyperlinks>`)
     assert.ok(got.markdown.includes("[누리집](https://example.com/a?x=1&y=2)"), got.markdown)
     assert.equal(got.markdown.split("](").length - 1, 1)
+  })
+
+  it("확장 요소에 든 같은 이름의 링크는 시트 링크가 아니다", async () => {
+    const tail = `<e:hyperlinks xmlns:e="urn:ext"><hyperlink ref="A1" r:id="old"/></e:hyperlinks>
+      <x:hyperlinks xmlns:x="${MAIN}" xmlns:e="urn:ext">
+        <e:hyperlink ref="A1" r:id="old"/><hyperlink ref="A1" r:id="rId1" location="sec"/>
+      </x:hyperlinks>`
+    assert.deepEqual(await read(WITH_OLD, tail), await read(RELS))
+  })
+
+  it("링크의 관계 ID와 일반 속성을 이름공간으로 구별한다", async () => {
+    for (const ns of [REL, "http://purl.oclc.org/ooxml/officeDocument/relationships"]) {
+      const tail = `<hyperlinks xmlns:e="urn:ext" xmlns:h="${ns}">
+        <hyperlink e:id="old" h:id="rId1" e:ref="B1" ref="A1" e:location="old" location="sec"/>
+        <hyperlink xmlns:r="urn:ext" ref="B1" r:id="old"/>
+      </hyperlinks>`
+      assert.deepEqual(await read(WITH_OLD, tail), await read(RELS))
+    }
+  })
+
+  it("mc:Choice를 지원하지 않으면 mc:Fallback의 링크를 읽는다", async () => {
+    const tail = `<hyperlinks xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:e="urn:ext">
+      <mc:AlternateContent>
+        <mc:Choice Requires="e"><hyperlink ref="A1" r:id="old"/></mc:Choice>
+        <mc:Fallback><hyperlink ref="A1" r:id="rId1" location="sec"/></mc:Fallback>
+      </mc:AlternateContent>
+    </hyperlinks>`
+    assert.deepEqual(await read(WITH_OLD, tail), await read(RELS))
+  })
+
+  it("이름공간 선언이 빠진 시트도 r:id와 id로 링크를 읽는다", async () => {
+    const sheet = `<worksheet><sheetData><row>${inlineCell("A1", "가")}${inlineCell("B1", "나")}</row></sheetData>
+      <hyperlinks><hyperlink ref="A1" r:id="rId1"/><hyperlink ref="B1" id="rId1"/></hyperlinks></worksheet>`
+    const files = { "xl/worksheets/sheet1.xml": sheet, "xl/worksheets/_rels/sheet1.xml.rels": RELS }
+    const result = await parse(await makeXlsx([{ name: "S", rows: "" }], { files }))
+    assert.ok(result.success)
+    assert.deepEqual(result.blocks[1].table?.cells[0].map(c => c.text), ["[가](https://example.com/a?x=1&y=2)", "[나](https://example.com/a?x=1&y=2)"])
   })
 
   it("닫는 태그가 없는 <hyperlinks> 의 링크도 읽고, 빈 <hyperlinks /> 뒤의 시트는 그대로다", async () => {

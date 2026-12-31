@@ -5,15 +5,16 @@ import { lookup } from "dns/promises"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 import { basename, dirname, resolve, extname, sep } from "path"
-import { parse, detectFormat } from "./index.js"
+import { parse } from "./index.js"
 import { blocksToChunks } from "./chunks.js"
 import { KordocError, cutIndex, toArrayBuffer } from "./utils.js"
 import { assertNetworkAllowed } from "./shared/offline.js"
 import { stringifyWithBase64 } from "./shared/bytes-json.js"
 import { linkSavedImages, saveImageFiles, writeResult } from "./shared/write-result.js"
-import type { WatchOptions, ParseOptions } from "./types.js"
+import { writeWarningLines } from "./shared/parse-warnings.js"
+import type { WatchOptions, ParseOptions, ParseResult } from "./types.js"
 
-export const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".hml", ".pdf", ".xls", ".xlsx", ".docx", ".pptx", ".ppt", ".odt"])
+export const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".hml", ".pdf", ".xls", ".nxl", ".xlsx", ".cell", ".docx", ".pptx", ".ppt", ".odt"])
 const DEBOUNCE_MS = 1000
 /** 파일 쓰기 완료 판정: 연속 2회 동일 크기 확인 간격 */
 const STABLE_CHECK_MS = 300
@@ -187,6 +188,15 @@ export function createOutputNamer(dir: string, outDir: string, outExt: string): 
   }
 }
 
+/** @internal 경고 원문에는 문서 글이 들어갈 수 있어 웹훅에는 부분 읽기 여부만 담는다 */
+export function watchWebhookBody(file: string, format: WatchOptions["format"], result: ParseResult): string {
+  const detail = result.success ? {
+    markdown: format === "markdown" ? result.markdown.slice(0, cutIndex(result.markdown, 1000)) : undefined,
+    partial: result.warnings?.some(w => w.code === "PARTIAL_PARSE") || undefined,
+  } : { error: result.error }
+  return JSON.stringify({ file, format: result.fileType, success: result.success, ...detail, timestamp: new Date().toISOString() })
+}
+
 /**
  * 디렉토리를 감시하여 새 문서 파일을 자동 변환.
  *
@@ -239,7 +249,6 @@ export async function watchDirectory(options: WatchOptions): Promise<void> {
     if (!SUPPORTED_EXTENSIONS.has(ext)) return
 
     const fileName = basename(filePath)
-    const body = (payload: Record<string, unknown>) => webhook ? JSON.stringify({ ...payload, timestamp: new Date().toISOString() }) : undefined
     const opened = openWatchedFile(dir, filePath)
     if (typeof opened === "string") log(`[kordoc watch] 건너뜀: ${fileName} (${opened})`)
     if (typeof opened !== "object") return
@@ -255,10 +264,14 @@ export async function watchDirectory(options: WatchOptions): Promise<void> {
       const parseOptions: ParseOptions = { filePath: opened.real }
       if (pages) parseOptions.pages = pages
       const result = await parse(arrayBuffer, parseOptions)
+      const body = () => webhook ? watchWebhookBody(fileName, format, result) : undefined
 
       if (!result.success) {
         log(`[kordoc watch] 실패: ${fileName} — ${result.error}`)
-        return body({ file: fileName, format: detectFormat(arrayBuffer), success: false, error: result.error })
+        return body()
+      }
+      if (!silent && format !== "json") {
+        writeWarningLines(fileName, result.warnings?.filter(w => w.code === "PARTIAL_PARSE"), line => log(`[kordoc watch] ${line}`))
       }
 
       // 그림 바이트는 base64 로 (CLI --format json 과 같은 직렬화) — 그대로 두면 Uint8Array 가 {"0":137,…} 색인 객체가 된다
@@ -278,12 +291,7 @@ export async function watchDirectory(options: WatchOptions): Promise<void> {
         process.stdout.write(output() + "\n")
       }
 
-      return body({
-        file: fileName,
-        format: result.fileType,
-        success: true,
-        markdown: format === "markdown" ? result.markdown.slice(0, cutIndex(result.markdown, 1000)) : undefined,
-      })
+      return body()
     } catch (err) {
       log(`[kordoc watch] 에러: ${fileName} — ${err instanceof Error ? err.message : err}`)
     } finally {

@@ -3,6 +3,8 @@
  * 표기법은 늘 켜고, 문체·윤문·구성·수치 대조·예산 검수는 옵트인(게이트는 프리셋에 맞춰 문체·구성을 켬).
  */
 
+import type { ParseSuccess } from "../types.js"
+import { isSpreadsheet, partialWarnings } from "../shared/parse-warnings.js"
 import { lintGongmunText, type GongmunLintFinding } from "./gongmun-lint.js"
 import { lintMuncheText, usesGaejosikMunche, type MuncheLintFinding } from "./munche-lint.js"
 import { lintSlopText } from "./slop-lint.js"
@@ -47,6 +49,22 @@ export interface LintSuiteResult {
 }
 
 export function runLintSuite(text: string, opts: LintSuiteOptions = {}): LintSuiteResult {
+  return lint(text, opts, false)
+}
+
+/** 파일 검수는 읽지 못한 칸을 지적 건수에 넣지 않고 게이트에만 반영한다. */
+export function lintDocument(input: string | ParseSuccess, opts: LintSuiteOptions) {
+  if (typeof input === "string") return { suite: runLintSuite(input, opts) }
+  const warnings = partialWarnings(input.warnings, "summary", input.fileType)
+  const partialSpreadsheet = !!warnings && isSpreadsheet(input.fileType)
+  const suite = lint(input.markdown, {
+    ...opts, parsed: true, irBlocks: input.blocks,
+    pages: input.metadata?.pageMode === "section" ? undefined : input.metadata?.pageCount,
+  }, partialSpreadsheet)
+  return { suite, warnings, partialSpreadsheet }
+}
+
+function lint(text: string, opts: LintSuiteOptions, partialSpreadsheet: boolean): LintSuiteResult {
   const { preset } = opts
   // ※ 줄의 「 – 」: 광진구 프리셋이거나 견본(글쓰기 프로필) 2건 이상이 그렇게 쓰면 AI 줄표로 보지 않는다
   // JS 호출자는 타입과 달리 별칭("광진구")을 넘긴다: 문체·구성 판정과 같게 정규화해 본다
@@ -64,7 +82,7 @@ export function runLintSuite(text: string, opts: LintSuiteOptions = {}): LintSui
   const err = (l: { severity: string }[]) => l.filter((f) => f.severity === "error").length
   const errors = err(findings) + err(munche) + err(slop) + err(logic) + err(budget)
   // 게이트는 윤문·구성 지적을 경고까지 막는다 (gongmun-gate.ts 와 같은 기준)
-  const failed = errors > 0 || (!!opts.gate && slop.length + logic.length > 0)
+  const failed = errors > 0 || (!!opts.gate && (partialSpreadsheet || slop.length + logic.length > 0))
   return {
     findings,
     ...(munche.length || opts.munche ? { munche } : {}),

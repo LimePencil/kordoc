@@ -49,10 +49,14 @@ stdout 이 닫히면(EPIPE) 남은 요청을 버리고, stdin EOF 를 기다리�
 | 표·구조 | `tableFormat`(`"gfm"`), `htmlTables`, `htmlCellLinks`, `layoutTables`(`"visual"`·`"keep"`), `classifyTables`, `rowPages`, `tables` |
 | 텍스트·서식 | `plain`, `scriptTags`, `removeHeaderFooter`, `dedupeRunningHeaders` |
 | 빈 내용·입력란·메모 | `keepTrailingEmptyCols`, `keepEmptyParagraphs`, `includeFieldPlaceholders`, `memos` |
-| 범위·이미지 | `pages`(문자열 또는 양의 정수 배열), `reflowPages`, `images`, `inlineImages`, `qrCodes`, `imageAlt`, `xlsxPercent`, `xlsxImages`, `pptxOrder`(`"xml"`·`"position"`), `charts`, `chartImages`, `imageFormat`(`"png"`·`"webp"`), `imagePlacement`(`"page-end"`·`"flow"`), `dropBlankImages`, `maxImages`·`maxImageBytes`(양의 정수) |
+| 시트 | `allSheets`, `xlsxPercent`, `xlsxFormat`, `sheetCells`, `xlsxImages` |
+| 범위·이미지 | `pages`(문자열 또는 양의 정수 배열), `reflowPages`, `images`, `inlineImages`, `qrCodes`, `imageAlt`, `pptxOrder`(`"xml"`·`"position"`), `charts`, `chartImages`, `imageFormat`(`"png"`·`"webp"`), `imagePlacement`(`"page-end"`·`"flow"`), `dropBlankImages`, `maxImages`·`maxImageBytes`(양의 정수) |
 | OCR·암호 | `ocr`(`true`·`false`·`"force"`), `ocrWatermark`(실험적 스캔 전처리, 기본 꺼짐), `ocrLines`(`true`·`false`·`"all"`), `ocrLineCandidates`(0~5 정수, `ocrLines` 와 함께), `ocrChars`(`true`·`false` 또는 0~5 정수, `ocrLines` 와 함께), `ocrDet`(`"mobile"`·`"server"`·`"medium"`·`{path, sha256}`), `ocrDetLongSide`(32~4096 정수), `ocrRec`(`"handwriting"`·`"auto"`·`"printed"`·`{path, sha256}`), `ocrRecDict`(`{path, sha256}`), `pageImages`(`true`·`false`·`"png"`·`"webp"`·`"watermark-reduced"`, 마지막 값은 OCR과 별개로 워터마크를 완화한 PNG), `formulaOcr`, `password` |
 
 - 키를 빼면 엔진 기본값입니다. `false` 를 주면 실제로 `false` 를 넘깁니다(예: `ocr: false` 는 OCR 끔).
+- `xlsxFormat: true` 는 시트의 날짜·금액·백분율 등 지원하는 숫자 서식을 표시값에 적용합니다.
+- `allSheets: true`를 지정하면 시트를 최대 1,000개 읽습니다. `pages`와 함께 지정하면 `INVALID_OPTIONS`로 답합니다. 상한에 걸리면 `sheet-limit` 경고의 `nextPage`부터 `pages`로 이어 읽으세요. Python에서는 `all_sheets=True`, Java에서는 `allSheets(true)`를 사용합니다.
+- `sheetCells: true` 는 `result.sheetCells` 에 칸별 원래 값과 수식을 담습니다. 숨긴 값도 포함할 수 있습니다. `transport.result` 를 함께 지정하면 `INVALID_REQUEST` 로 답합니다.
 - 목록에 없는 키, 잘못된 타입, `htmlTables: true` 와 `tableFormat` 동시 지정은 `INVALID_OPTIONS` 입니다. `htmlTables: false` 는 `tableFormat` 과 함께 줘도 됩니다.
 - 함수 값(`ocr` 프로바이더, `onProgress`)은 받지 않습니다. `filePath` 는 워커가 `file` 로 정하며 요청으로 바꿀 수 없습니다.
 - `{path, sha256}` 의 `path` 는 절대 경로, `sha256` 은 16진 64자입니다. 다른 키·상대 경로·URL 은 `INVALID_OPTIONS` 입니다. 파일이 없거나 SHA-256 이 다른 것은 파싱 때 알립니다(이미지는 `success: false`, PDF 는 `OCR_FAILED` 경고).

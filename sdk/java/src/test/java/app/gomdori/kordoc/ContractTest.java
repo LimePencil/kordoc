@@ -38,6 +38,7 @@ class ContractTest {
         assertEquals(reqs.get(7).get("options"), ParseOptions.builder().ocr(true).ocrLinesAll().ocrLineCandidates(3).build().wireOptions());
         assertEquals(reqs.get(8).get("options"), ParseOptions.builder().ocr(true).ocrLinesAll().ocrChars(2).build().wireOptions());
         assertEquals(reqs.get(9).get("options"), ParseOptions.builder().ocr(false).pageImages("watermark-reduced").build().wireOptions());
+        assertEquals(reqs.get(10).get("options"), ParseOptions.builder().xlsxFormat(false).sheetCells(true).allSheets(true).build().wireOptions());
         assertTrue(ParseOptions.builder().ocrChars(true).build().wireOptions().get("ocrChars").isBoolean());
     }
 
@@ -64,8 +65,8 @@ class ContractTest {
     void allAllowlistOptionsHaveBuilders() throws IOException {
         ObjectNode all = ParseOptions.builder().tableFormat("gfm").htmlTables(false).htmlCellLinks(true).layoutTables("keep").classifyTables(true)
                 .rowPages(true).tables(false).plain(true).scriptTags(false).removeHeaderFooter(false).dedupeRunningHeaders(true)
-                .keepTrailingEmptyCols(true).keepEmptyParagraphs(true).includeFieldPlaceholders(true).memos(true).pages("1-2").reflowPages(true)
-                .images(false).inlineImages(true).qrCodes(true).imageAlt(true).xlsxPercent(true).xlsxImages(true).pptxOrder("position")
+                .keepTrailingEmptyCols(true).keepEmptyParagraphs(true).includeFieldPlaceholders(true).memos(true).pages("1-2").allSheets(false).reflowPages(true)
+                .images(false).inlineImages(true).qrCodes(true).imageAlt(true).xlsxPercent(true).xlsxFormat(true).sheetCells(true).xlsxImages(true).pptxOrder("position")
                 .charts(true).chartImages(true).imageFormat("webp").imagePlacement("flow").dropBlankImages(true)
                 .maxImages(3).maxImageBytes(5_000_000_000L).ocr(true).formulaOcr(false).password("pw")
                 .ocrWatermark(true).ocrLines(true).ocrDet("server").ocrDetLongSide(1920).ocrRec(new OcrModelFile(Path.of("/m/rec.onnx"), "a".repeat(64)))
