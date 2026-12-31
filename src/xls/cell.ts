@@ -252,7 +252,8 @@ export function extractSheetCells(
         // 공유 표시가 남아 있어도 PtgExp 대신 식을 직접 저장한 칸이 있다.
         const tokens = rec.data.subarray(22, end)
         cell.formula = formulaText(tokens) ?? true
-        if (cell.formula === true) {
+        if (cell.formula === true && capture.sheetNames) expanded = formulaText(tokens, undefined, capture.sheetNames)
+        if (cell.formula === true && !expanded) {
           const { sheetNames, ifError, blankNames } = capture
           if (blankNames?.size) nameIndices = []
           expanded = formulaText(tokens, undefined, sheetNames, {

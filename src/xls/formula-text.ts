@@ -66,7 +66,7 @@ type Expression = {
   text: string
   precedence: number
   depth: number
-  branch?: { kind: "if" | "goto"; after: number; target: number }
+  branch?: { kind: "if" | "goto" | "nxlGoto"; after: number; target: number }
 }
 
 type Position = { row: number; col: number }
@@ -96,10 +96,12 @@ function call(stack: Expression[], name: string, count: number, end: number): Ex
   // PtgAttrIf는 첫 PtgAttrGoto 직후를, 각 PtgAttrGoto는 IF 함수 끝을 가리켜야 한다.
   if (args.some(arg => arg.branch)) {
     const first = args[0].branch
-    if (name !== "IF" || first?.kind !== "if" || first.target !== args[1].branch?.after) return
+    if (name !== "IF" || count < 2 || first?.kind !== "if" || first.target !== args[1].branch?.after) return
     if (args.at(-1)?.branch?.after !== end - 4) return
+    const jump = args[1].branch?.kind
+    if (jump !== "goto" && (jump !== "nxlGoto" || count !== 3 || !args[0].text)) return
     for (const arg of args.slice(1)) {
-      if (arg.branch?.kind !== "goto" || arg.branch.target !== end) return
+      if (arg.branch?.kind !== jump || arg.branch.target !== end) return
     }
   }
   const depth = 1 + Math.max(0, ...args.map(arg => arg.depth))
@@ -120,8 +122,11 @@ export function formulaText(
   let size = tokens.length
   if (size > 1800) return
   const stack: Expression[] = []
-  const literal = (text: string) => stack.push({ text, precedence: 8, depth: 0 })
   let literalNameError = false
+  let hasLegacy = false
+  let spaces = 0
+  let space = ""
+  const literal = (text: string) => stack.push({ text: text && space + text, precedence: 8, depth: 0 })
   let at = 0
   while (at < tokens.length) {
     const ptg = tokens[at++]
@@ -133,13 +138,14 @@ export function formulaText(
       const [op, precedence] = BINARY[kind - 3]
       const a = left.precedence < precedence ? "(" + left.text + ")" : left.text
       const b = right.precedence <= precedence ? "(" + right.text + ")" : right.text
-      stack.push({ text: a + op + b, precedence, depth: Math.max(left.depth, right.depth) })
+      stack.push({ text: a + space + op + b, precedence, depth: Math.max(left.depth, right.depth) })
     } else if (kind >= 0x12 && kind <= 0x15) {
       const arg = stack.pop()
       if (!arg?.text || arg.branch) return
       const precedence = kind === 0x15 ? 8 : kind === 0x14 ? 6 : 7
       const inner = kind === 0x15 || arg.precedence < precedence ? "(" + arg.text + ")" : arg.text
-      const text = kind === 0x12 ? "+" + inner : kind === 0x13 ? "-" + inner : kind === 0x14 ? inner + "%" : inner
+      const sign = kind === 0x12 ? "+" : kind === 0x13 ? "-" : ""
+      const text = kind === 0x14 ? inner + space + "%" : space + sign + inner
       stack.push({ text, precedence, depth: arg.depth })
     } else if (kind === 0x16) {
       literal("") // PtgMissArg
@@ -160,15 +166,25 @@ export function formulaText(
       if (attr === 0x10) {
         const sum = call(stack, "SUM", 1, at)
         if (!sum) return
+        sum.text = space + sum.text
         stack.push(sum)
-      } else if (attr === 0x02 || attr === 0x08) {
+      } else if (attr === 0x02 || attr === 0x08 || (attr === 0 && hasLegacy)) {
         const arg = stack.at(-1)
         if (!arg || arg.branch) return
-        const target = at + data + (attr === 0x08 ? 1 : 0)
+        const target = at + data + (attr === 0x02 ? 0 : 1)
+        // 구형 NXL은 식 끝의 세 인자 IF에서 두 PtgAttrGoto의 플래그만 0으로 저장하기도 한다.
+        if (attr === 0 && (!arg.text || target !== tokens.length)) return
         if (target > tokens.length) return
-        arg.branch = { kind: attr === 0x02 ? "if" : "goto", after: at, target }
+        arg.branch = { kind: attr === 0x02 ? "if" : attr === 0 ? "nxlGoto" : "goto", after: at, target }
       } else if (attr === 0x40 || attr === 0x41) {
         if ((data & 0xff) > 6 || at === tokens.length || (attr === 0x41 && at !== 4)) return
+        if (context?.legacy && attr === 0x40 && (data & 0xff) === 0 && data > 0) {
+          const count = data >>> 8
+          spaces += count
+          if (spaces > 1800) return
+          space += " ".repeat(count)
+          continue
+        }
       } else if (attr !== 0x01 || at !== 4) return
     } else if (kind === 0x1c || kind === 0x1d) {
       if (at >= tokens.length) return
@@ -200,6 +216,7 @@ export function formulaText(
         const result = call(stack, name, argc, at)
         if (!result) return
         context.onBlock(name)
+        result.text = space + result.text
         stack.push(result)
         continue
       }
@@ -213,6 +230,8 @@ export function formulaText(
       if (count === undefined ? max !== undefined : max === undefined || count < min || count > max) return
       const result = call(stack, name, count ?? min, at)
       if (!result) return
+      if (LEGACY_FUNCTIONS[id]) hasLegacy = true
+      result.text = space + result.text
       stack.push(result)
     } else if (kind === 0x23) { // PtgName
       if (at + 4 > tokens.length || !context?.nameIndices) return
@@ -247,6 +266,7 @@ export function formulaText(
       at += area ? 8 : 4
       size += area ? 4 : 2
     } else return
+    space = ""
     if (size > 1800 || stack.length > 40) return
   }
   // PtgErr와 빈 PtgName을 섞으면 어느 #NAME?가 어느 번호인지 구별할 수 없다.
