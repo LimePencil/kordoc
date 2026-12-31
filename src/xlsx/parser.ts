@@ -21,6 +21,7 @@ import { XlsxImages } from "./sheet-pictures.js"
 import { sheetComments } from "./sheet-comments.js"
 import { applySheetLinks, hyperlinkFormula, MAX_RANGE_CHARS, type SheetLink } from "./sheet-links.js"
 import { SheetCells } from "./sheet-cells.js"
+import { FormulaGroups } from "./formula-groups.js"
 import { addXmlCell, type SourceCell } from "./xml-cell.js"
 import { decodeXstring } from "./xstring.js"
 import { NS_REL, NS_REL_STRICT, selectAlternates, sheetChildren, sheetElements, styleItems } from "./markup.js"
@@ -830,7 +831,7 @@ function* sheetXmlChunks(xml: string): Generator<string> {
   yield root[0] + head + xml.slice(bodyEnd + sdClose.length)
 }
 
-function sourceFormula(cell: SourceCell, f: Element, formula: string): void {
+function sourceFormula(cell: SourceCell, f: Element, formula: string, groups: FormulaGroups): void {
   cell.formula = formula.trim() ? formula : true
   const kind = f.getAttribute("t")
   if (kind !== "shared" && kind !== "array") return
@@ -839,10 +840,10 @@ function sourceFormula(cell: SourceCell, f: Element, formula: string): void {
   const index = unsignedId(f.getAttribute("si") ?? "")
   if (kind === "shared" && index >= 0) info.index = index
   const ref = f.getAttribute("ref")
-  if (!ref) return
-  const m = parseMergeRef(ref)
-  if (m && m.r1 >= 0 && m.r1 <= cell.row && cell.row <= m.r2 && m.r2 < MAX_SHEET_ROWS
+  const m = ref && /^[A-Z]{1,3}[1-9]\d{0,6}(?::[A-Z]{1,3}[1-9]\d{0,6})?$/.test(ref) ? parseMergeRef(ref) : null
+  if (ref && m && m.r1 <= cell.row && cell.row <= m.r2 && m.r2 < MAX_SHEET_ROWS
       && m.c1 <= cell.col && cell.col <= m.c2 && m.c2 < MAX_SHEET_COLS) info.ref = ref
+  groups.record(cell, m, ref !== null)
 }
 
 /** 워크시트 XML → 행별 칸 글(희소, 행 번호 → 열별 글) + 병합. 표로 펼치는 건 sheet-blocks. 글을 안 보이게 하는 것은 hides 에 모은다 */
@@ -863,6 +864,8 @@ async function parseWorksheet(
   const lost = { count: 0, row: MAX_SHEET_ROWS, errors }
   const links: SheetLink[] = [] // HYPERLINK 수식 칸의 주소
   const sharedLinks = new Map<number, { range: SheetMerge; target: string; label?: string }>()
+  const formulas = collector && !collector.full ? new FormulaGroups() : undefined
+  const firstCell = collector?.cells.length ?? 0
   let sharedChars = MAX_RANGE_CHARS
   let maxCol = -1
   let prevRow = -1 // 직전 행 번호 — r 부재 행의 순차 유도용 (ECMA-376: r은 optional)
@@ -976,7 +979,7 @@ async function parseWorksheet(
           const cell: SourceCell = { pageNumber, row: pos.row, col: pos.col }
           const format = styles.originals?.get(sAttr === null ? 0 : unsignedId(sAttr))
           if (format) cell.numberFormat = format
-          if (fElements.length) sourceFormula(cell, fElements[0], expression)
+          if (fElements.length && formulas) sourceFormula(cell, fElements[0], expression, formulas)
           addXmlCell(target, cell, type ?? "n", source)
         }
         const formula = expression.trim()
@@ -999,6 +1002,7 @@ async function parseWorksheet(
     }
   }
 
+  if (collector) formulas?.expand(collector, firstCell)
   if (lastChunkRoot) readSheetHides(lastChunkRoot, hiding.dxfs, hides)
 
   // 병합 셀 파싱

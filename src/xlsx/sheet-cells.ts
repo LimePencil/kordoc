@@ -5,9 +5,43 @@ import { MAX_SHEET_TEXT } from "./sheet-blocks.js"
 export class SheetCells {
   readonly cells: SheetCell[] = []
   private left = MAX_SHEET_TEXT
+  // 칸마다 참조를 최대 두 개만 보관한다. 뒤 시트의 원본 값이 들어오면 추가한 식부터 거둔다.
+  private readonly expanded: SheetCell[] = []
+  private readonly inferredInfo: SheetCell[] = []
+  private formulaLimit?: ParseWarning
   full = false
 
   constructor(private readonly warnings: ParseWarning[]) {}
+
+  private warnFormulaLimit(cell: SheetCell): void {
+    if (this.formulaLimit) return
+    this.formulaLimit = {
+      code: "PARTIAL_PARSE", page: cell.pageNumber, row: cell.row + 1, sheetIssue: "metadata-limit",
+      message: "통합 문서 원본 값의 글자 수 상한을 넘어 일부 공유·배열 수식을 풀어 쓰지 않았습니다",
+    }
+    this.warnings.push(this.formulaLimit)
+  }
+
+  /** 이미 수집한 칸의 식을 채운다. 식을 더 담지 못해도 저장한 값은 유지한다. */
+  expandFormula(cell: SheetCell, formula: string, info?: NonNullable<SheetCell["formulaInfo"]>): boolean {
+    if (typeof cell.formula === "string") return true
+    cell.formula ??= true
+    if (this.full || this.formulaLimit) return false
+    const extra = cell.formulaInfo ? undefined : info
+    const length = formula.length + (extra?.ref?.length ?? 0)
+    if (length > this.left) {
+      this.warnFormulaLimit(cell)
+      return false
+    }
+    this.left -= length
+    this.expanded.push(cell)
+    cell.formula = formula
+    if (extra) {
+      this.inferredInfo.push(cell)
+      cell.formulaInfo = extra
+    }
+    return true
+  }
 
   add(cell: SheetCell): void {
     if (this.full) return
@@ -16,12 +50,26 @@ export class SheetCells {
       + (cell.type === "nonfinite" ? cell.bits.length : 0)
       + (typeof cell.formula === "string" ? cell.formula.length : 0)
       + (cell.formulaInfo?.ref?.length ?? 0) + (cell.numberFormat?.code?.length ?? 0)
+    while (length > this.left && this.cells.length < MAX_TABLE_CELLS) {
+      const prior = this.expanded.pop()
+      if (!prior || typeof prior.formula !== "string") break
+      this.warnFormulaLimit(prior)
+      this.left += prior.formula.length
+      prior.formula = true
+      if (this.inferredInfo.at(-1) === prior) {
+        this.inferredInfo.pop()
+        this.left += prior.formulaInfo?.ref?.length ?? 0
+        delete prior.formulaInfo
+      }
+    }
     if (this.cells.length >= MAX_TABLE_CELLS || length > this.left) {
       this.full = true
-      this.warnings.push({
+      const warning: ParseWarning = {
         code: "PARTIAL_PARSE", page: cell.pageNumber, row: cell.row + 1, sheetIssue: "metadata-limit",
         message: "통합 문서 원본 값의 칸 수 또는 글자 수 상한을 넘어 뒤 칸은 sheetCells에 담지 않았습니다",
-      })
+      }
+      if (this.formulaLimit) Object.assign(this.formulaLimit, warning)
+      else this.warnings.push(warning)
       return
     }
     this.left -= length

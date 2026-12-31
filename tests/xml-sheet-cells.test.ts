@@ -50,7 +50,7 @@ it("XLSX 공유·배열 수식은 빈 글, 결과 없음, 원본 범위를 구�
   assert.ok(result.success)
   assert.deepEqual(result.sheetCells, [
     { pageNumber: 1, row: 0, col: 0, type: "string", raw: "", formula: 'IF(C1<2,"",C1)', formulaInfo: { kind: "shared", index: 3, ref: "A1:B1" } },
-    { pageNumber: 1, row: 0, col: 1, type: "uncached", raw: null, formula: true, formulaInfo: { kind: "shared", index: 3 } },
+    { pageNumber: 1, row: 0, col: 1, type: "uncached", raw: null, formula: 'IF(D1<2,"",D1)', formulaInfo: { kind: "shared", index: 3 } },
     { pageNumber: 1, row: 0, col: 2, type: "uncached", raw: null, formula: "ROW(A1:A2)", formulaInfo: { kind: "array", ref: "C1:C2" } },
     { pageNumber: 1, row: 0, col: 3, type: "number", raw: 2, formula: true, formulaInfo: { kind: "shared" } },
     { pageNumber: 1, row: 0, col: 4, type: "string", raw: "  $1  ", formula: ' "  $1  " ' },
