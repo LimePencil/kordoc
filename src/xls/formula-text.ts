@@ -203,6 +203,7 @@ export function formulaText(
     ifError?: boolean; blankNames?: ReadonlySet<number>; definedName?: DefinedName; nameIndices?: number[]
     macroLabel?: (name: string) => boolean
     legacy?: boolean; onBlock?: (name: "IF" | "END.IF") => void
+    linkUsage?: { used: boolean }
   },
   extra?: Buffer,
 ): string | undefined {
@@ -212,6 +213,7 @@ export function formulaText(
   const stack: Expression[] = []
   let literalNameError = false
   let hasLegacy = false
+  let usedLinks = false
   let spaces = 0
   let space = ""
   let extraAt = 0
@@ -395,6 +397,7 @@ export function formulaText(
         if (at + 2 > tokens.length) return
         const sheet = sheetNames?.get(tokens.readUInt16LE(at))
         if (!sheet) return
+        usedLinks = true
         prefix = sheet
         at += 2
       }
@@ -416,6 +419,7 @@ export function formulaText(
         if (name.kind === "item") literal(name.text, true)
         else stack.push({ text: space + name.text, precedence: 11, depth: 0, callable: true })
       }
+      usedLinks = true
       at += 6
     } else if (kind === 0x24 || kind === 0x25 || kind === 0x2c || kind === 0x2d || kind === 0x3a || kind === 0x3b) {
       let prefix = ""
@@ -423,6 +427,7 @@ export function formulaText(
         if (at + 2 > tokens.length) return
         const sheet = sheetNames?.get(tokens.readUInt16LE(at))
         if (!sheet) return
+        usedLinks = true
         prefix = sheet
         at += 2
       }
@@ -455,5 +460,8 @@ export function formulaText(
   }
   const ambiguousNameError = literalNameError && context?.nameIndices?.length
   if (ambiguousNameError || memory || extraAt !== (extra?.length ?? 0)) return
-  if (stack.length === 1 && stack[0].text && !stack[0].branch && !stack[0].callable) return stack[0].text
+  if (stack.length === 1 && stack[0].text && !stack[0].branch && !stack[0].callable) {
+    if (context?.linkUsage) context.linkUsage.used = usedLinks
+    return stack[0].text
+  }
 }

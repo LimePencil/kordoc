@@ -219,6 +219,7 @@ export function extractSheetCells(
   const bofOffset = records[bofIndex].offset
   const macro = decodeBof(records[bofIndex].data)?.dt === DT_MACRO
   const groups = capture && !macro ? new FormulaGroups() : undefined
+  const standardFormula = { linkUsage: { used: false } }
   const pendingIf = new Map<number, { cell: SheetCell; text: string; nameIndices?: number[] }[]>()
   // 이스케이프한 SST 글: 같은 문자열을 가리키는 칸은 한 글을 같이 쓴다($·< 가 든 문자열을 칸마다 새로 만들면 칸 수만큼 곱으로 커졌다)
   const escapedSst = new Map<number, string>()
@@ -258,9 +259,11 @@ export function extractSheetCells(
         // 공유 표시가 남아 있어도 PtgExp 대신 식을 직접 저장한 칸이 있다.
         const tokens = rec.data.subarray(22, end)
         const extra = end < rec.data.length ? rec.data.subarray(end) : undefined
-        cell.formula = formulaText(tokens, undefined, undefined, undefined, extra) ?? true
-        if (cell.formula === true && capture.sheetNames) expanded = formulaText(tokens, undefined, capture.sheetNames, undefined, extra)
-        if (cell.formula === true && !expanded) {
+        const text = formulaText(tokens, undefined, capture.sheetNames, standardFormula, extra)
+        if (text) {
+          if (standardFormula.linkUsage.used) expanded = text
+          else cell.formula = text
+        } else {
           const { sheetNames, ifError, blankNames } = capture
           if (blankNames?.size) nameIndices = []
           expanded = formulaText(tokens, undefined, sheetNames, {
