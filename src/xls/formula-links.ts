@@ -4,7 +4,10 @@ type ExternalBook = { kind: "book"; index: number; sheets: string[] }
 type Source = ExternalBook | { kind: "addin" } | { kind: "dde"; index: number }
 type LinkedName = { kind: "function" | "item"; text: string }
 type Names = (LinkedName | undefined)[]
-export type FormulaSheets = ReadonlyMap<number, string> & { linkedNames?: ReadonlyMap<number, Names> }
+export type FormulaSheets = ReadonlyMap<number, string> & {
+  linkedNames?: ReadonlyMap<number, Names>
+  selfNames?: ReadonlySet<number>
+}
 
 export function validSheetName(name: string): boolean {
   return !!name && name.length <= 31 && !/^'|'$|[\u0000-\u001f\ud800-\udfff\\/:?*[\]]/u.test(name)
@@ -62,14 +65,23 @@ function linkedName(data: Buffer, source: Source): LinkedName | undefined {
   if (end + 2 > data.length || end + 2 + data.readUInt16LE(end) !== data.length) return
   const scope = data.readUInt16LE(2)
   if (source.kind === "addin") return scope ? undefined : { kind: "function", text: name }
-  if (scope > source.sheets.length || data.readUInt16LE(end)) return
+  if (scope > source.sheets.length) return
+  // ExtNameParsedFormula의 ExtPtgRef3D·ExtPtgArea3D는 XTI 대신 시트 번호 두 개를 갖는다.
+  const size = data.readUInt16LE(end)
+  if (size) {
+    const type = data[end + 2]
+    if (!((type === 0x3a && size === 9) || (type === 0x3b && size === 13))) return
+    const first = data.readInt16LE(end + 3), last = data.readInt16LE(end + 5)
+    if (first < 0 || last < first || last >= source.sheets.length) return
+  }
   const sheet = scope ? source.sheets[scope - 1] : ""
-  return { kind: "function", text: "'[" + source.index + "]" + sheet + "'!" + name }
+  return { kind: size ? "item" : "function", text: "'[" + source.index + "]" + sheet + "'!" + name }
 }
 
 // [MS-XLS] ExternSheet의 XTI는 SupBook을 0부터 센다. 외부 문서 번호는 외부 문서와 데이터 원본끼리만 1부터 센다.
 export function formulaSheets(records: BiffRecord[], end: number, localSheets?: ReadonlyMap<number, string>): FormulaSheets | undefined {
   let table: Buffer | undefined
+  let selfExternNames = false
   let book = -1, self = -1, external = 0
   const books = new Map<number, ExternalBook>()
   const bookNames = new Map<number, Names>()
@@ -86,6 +98,7 @@ export function formulaSheets(records: BiffRecord[], end: number, localSheets?: 
       if (type === 0x0401 && data.length === 4) {
         if (self !== -1) return
         self = book
+        selfExternNames = records[i + 1]?.opcode === 0x0023
       } else if (type === 0x3a01 && count === 1 && data.length === 4) {
         source = { kind: "addin" }
       } else if (type >= 1 && type <= 255) {
@@ -110,6 +123,7 @@ export function formulaSheets(records: BiffRecord[], end: number, localSheets?: 
   if (!table) return
   const sheets = new Map<number, string>()
   const linkedNames = new Map<number, Names>()
+  const selfNames = new Set<number>()
   // 연속한 선택 구간의 시작을 미리 구해 긴 구간이 여러 번 나와도 한 번만 훑는다.
   const starts = new Map<number, number>()
   if (localSheets) for (const page of localSheets.keys()) starts.set(page, starts.get(page - 1) ?? page)
@@ -117,20 +131,24 @@ export function formulaSheets(records: BiffRecord[], end: number, localSheets?: 
     const ixti = (at - 2) / 6
     const id = table.readUInt16LE(at), first = table.readInt16LE(at + 2), last = table.readInt16LE(at + 4)
     const names = bookNames.get(id)
-    if (names && first === -2 && last === -2) linkedNames.set(ixti, names)
+    if (first === -2 && last === -2) {
+      if (names) linkedNames.set(ixti, names)
+      else if (id === self && !selfExternNames) selfNames.add(ixti)
+    }
     // XTI의 -1은 찾을 수 없는 시트다. 양 끝이 같으면 남아 있는 셀 좌표를 보존한다.
     if (id === self && first === -1 && last === -1) sheets.set(ixti, "#REF!")
-    if (first < 0 || last < first) continue
+    if (first < 0 || last < 0) continue
     if (id === self) {
       const a = localSheets?.get(first + 1), b = localSheets?.get(last + 1)
       if (!a || !b || starts.get(first + 1) !== starts.get(last + 1)) continue
       sheets.set(ixti, first === last ? a : a.slice(0, -2) + ":" + b.slice(1))
     } else {
       const source = books.get(id)
-      if (!source || last >= source.sheets.length) continue
+      if (!source || Math.max(first, last) >= source.sheets.length) continue
       const name = source.sheets[first] + (first === last ? "" : ":" + source.sheets[last])
       sheets.set(ixti, "'[" + source.index + "]" + name + "'!")
     }
   }
-  return linkedNames.size ? Object.assign(sheets, { linkedNames }) : sheets.size ? sheets : undefined
+  if (linkedNames.size || selfNames.size) return Object.assign(sheets, { linkedNames, selfNames })
+  return sheets.size ? sheets : undefined
 }

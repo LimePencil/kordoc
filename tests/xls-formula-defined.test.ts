@@ -72,3 +72,21 @@ test("BIFF8 잘린 이름·잘못된 식별자·특수 이름·같은 범위의 
   assert.ok(r.success)
   assert.deepEqual(r.sheetCells?.map(c => c.formula), [...Array(12).fill(true), "valid", true])
 })
+
+test("BIFF8 자기 문서의 전역 XTI를 가리키는 PtgNameX는 유효한 Lbl만 연결한다", async () => {
+  const globals = [
+    rec(0x01ae, hex("0200 0104")), rec(0x01ae, hex("0100 013a")),
+    rec(0x17, hex("0300 0000 feff feff 0000 0100 0100 0100 feff feff")),
+    rec(0x18, label("Price")), rec(0x18, label("세율", 2)),
+  ]
+  const records = [
+    "59000001000000 39000002000000 03", "59000000000000", "59000003000000",
+    "59010001000000", "59020001000000", "59030001000000", "59000001000100",
+  ].map((tokens, i) => formula(i, tokens))
+  const file = makeXls([{ name: "계산", records }, { name: "기준", records: [] }], globals)
+  const all = await parse(file, { sheetCells: true })
+  const selected = await parse(file, { sheetCells: true, pages: 1 })
+  assert.ok(all.success && selected.success)
+  assert.deepEqual(all.sheetCells?.map(c => c.formula), ["Price+'기준'!세율", ...Array(6).fill(true)])
+  assert.deepEqual(selected.sheetCells?.map(c => c.formula), Array(7).fill(true))
+})

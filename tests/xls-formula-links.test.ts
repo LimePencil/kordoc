@@ -37,7 +37,7 @@ test("BIFF8 단일 시트와 연속 시트의 영역은 선택한 시트 전체�
   const globals = [self, table([0, 2, 2], [0, 0, 2], [0, 2, 0])]
   const cells = [area(0), area(1), ref(1), ref(2), area(1).subarray(0, 10)].map((t, i) => formula(i, t))
   const one = "SUM('가''을'!B$2:$C7)"
-  assert.deepEqual(await read(cells, globals), [one, "SUM('봄:가''을'!B$2:$C7)", "'봄:가''을'!A5", true, true])
+  assert.deepEqual(await read(cells, globals), [one, "SUM('봄:가''을'!B$2:$C7)", "'봄:가''을'!A5", "'가''을:봄'!A5", true])
   assert.deepEqual(await read(cells, globals, [1, 3]), [one, true, true, true, true])
 })
 
@@ -95,4 +95,16 @@ test("BIFF8 자기 문서의 XTI 양 끝이 모두 삭제된 경우에만 #REF! 
   const globals = [self, table([0, -1, -1], [0, -1, 1], [0, 1, -1], [0, -2, -2], [1, -1, -1])]
   const cells = [ref(0), area(0), ref(1), area(2), ref(3), ref(4)].map((t, i) => formula(i, t))
   assert.deepEqual(await read(cells, globals), ["#REF!A5", "SUM(#REF!B$2:$C7)", true, true, true, true])
+})
+
+test("BIFF8 외부 이름은 전역과 시트 범위를 구별하고 잘린 정의는 제외한다", async () => {
+  const source = rec(0x01ae, Buffer.concat([words(1, 5), Buffer.of(0), Buffer.from("a.xls"), words(3), Buffer.of(0), Buffer.from("A'B")]))
+  const name = (scope: number, definition: Buffer) => rec(0x23, Buffer.concat([
+    words(0, scope, 0), Buffer.of(4, 0), Buffer.from("Rate"), words(definition.length), definition,
+  ]))
+  const one = Buffer.concat([Buffer.of(0x3a), words(0, 0, 0, 0)])
+  const range = Buffer.concat([Buffer.of(0x3b), words(0, 0, 0, 1, 0, 2)])
+  const globals = [source, name(0, range), name(1, one), name(2, one), name(0, range.subarray(0, 9)), table([0, -2, -2])]
+  const records = [1, 2, 3, 4].map((index, row) => formula(row, Buffer.concat([Buffer.of(0x59), words(0, index, 0)])))
+  assert.deepEqual(await read(records, globals), ["'[1]'!Rate", "'[1]A''B'!Rate", true, true])
 })

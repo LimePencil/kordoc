@@ -378,11 +378,18 @@ export function formulaText(
       literal(prefix + "#REF!")
     } else if (kind === 0x39) { // PtgNameX
       if (at + 6 > tokens.length) return
-      const names = sheetNames?.linkedNames?.get(tokens.readUInt16LE(at))
-      const name = names?.[tokens.readUInt32LE(at + 2) - 1]
-      if (!name) return
-      if (name.kind === "item") literal(name.text, true)
-      else stack.push({ text: space + name.text, precedence: 11, depth: 0, callable: true })
+      const ixti = tokens.readUInt16LE(at), index = tokens.readUInt32LE(at + 2)
+      if (sheetNames?.selfNames?.has(ixti)) {
+        // 일부 구형 문서는 자기 문서의 전역 XTI와 Lbl 서수를 PtgNameX에 담는다.
+        const entry = context?.definedName?.(index)
+        if (!entry || entry.callable) return
+        literal(entry.name, true)
+      } else {
+        const name = sheetNames?.linkedNames?.get(ixti)?.[index - 1]
+        if (!name) return
+        if (name.kind === "item") literal(name.text, true)
+        else stack.push({ text: space + name.text, precedence: 11, depth: 0, callable: true })
+      }
       at += 6
     } else if (kind === 0x24 || kind === 0x25 || kind === 0x2c || kind === 0x2d || kind === 0x3a || kind === 0x3b) {
       let prefix = ""
