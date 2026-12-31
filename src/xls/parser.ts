@@ -426,7 +426,6 @@ export function parseXlsDocumentSync(
     try {
       const addDrawings = () => {
         const cut = textBudget.shapeCut ?? 0
-        // 도형 글, 차트, 그림 설명 순으로 기존 예산을 쓰되, 출력은 원본 레코드 순서로 합친다.
         const items: Array<DrawingText | { record: number; block: IRBlock }> = chartSheet ? [] : drawingTexts(records, bofIdx, textBudget)
         if (charts) for (const item of sheetChartTexts(records, bofIdx, textBudget)) items.push(item)
         if (store && !chartSheet) {

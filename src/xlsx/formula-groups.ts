@@ -7,7 +7,6 @@ type Master = { range: SheetMerge; formula: string }
 type SharedMaster = Master & { followers?: SheetCell[] }
 type ArrayMaster = Master & { ref: string }
 
-// 원본의 글 조각 사이에 상대 축만 끼운다. 범위를 벗어날 칸은 식을 다시 훑지 않고 건너뛴다.
 type Axis = { col: number; lower: boolean } | { row: number }
 type Template = { parts: (string | Axis)[]; maxRow: number; maxCol: number }
 
@@ -122,7 +121,6 @@ export class FormulaGroups {
     if (info.kind === "array") {
       if (master && (master.range.r1 !== master.range.r2 || master.range.c1 !== master.range.c2)) this.arrays.push(master)
     } else if (info.index !== undefined) {
-      // 중복 번호나 원본 범위가 불분명한 식은 어느 칸에도 옮기지 않는다.
       this.shared.set(info.index, this.shared.has(info.index) ? null : master)
     }
   }
@@ -140,7 +138,6 @@ export class FormulaGroups {
       master.followers ??= []
       master.followers.push(cell)
     }
-    // 긴 식의 조각을 시트 전체에 쌓지 않는다.
     for (const master of this.shared.values()) {
       if (!master?.followers) continue
       const t = template(master.formula)
@@ -155,8 +152,7 @@ export class FormulaGroups {
   }
 
   private expandArrays(collector: SheetCells, first: number): void {
-    // 배열은 식 하나를 그대로 공유한다. 사각형을 펼치지 않고 실제 칸이 있는 행에서만
-    // 열 구간의 누적 개수와 원본 번호를 구한다. 겹친 칸에는 어느 식도 붙이지 않는다.
+    // 배열은 식 하나를 그대로 공유한다.
     const cells = collector.cells.slice(first).filter(c => c.formula === undefined).sort((a, b) => a.row - b.row)
     const starts = this.arrays.sort((a, b) => a.range.r1 - b.range.r1)
     const ends = starts.map((_, i) => i).sort((a, b) => starts[a].range.r2 - starts[b].range.r2)

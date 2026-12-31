@@ -91,9 +91,7 @@ function call(stack: Expression[], name: string, count: number, end: number): Ex
 }
 
 /**
- * BIFF8 rgce를 등호를 뺀 A1 수식으로 옮긴다. 수식을 계산하지 않는다.
  * [MS-XLS] 2.5.198.104 Rgce의 크기·스택·함수 중첩 한도를 적용한다.
- * 이름·다른 시트 등 별도 정보가 필요하거나 토큰이 불완전하면 식 전체를 생략한다.
  */
 export function formulaText(tokens: Buffer, sharedCell?: Position): string | undefined {
   let size = tokens.length

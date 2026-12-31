@@ -41,7 +41,6 @@ function validSourceMerge({ r1, c1, r2, c2, clipped }: ParsedMerge): boolean {
     && Number.isInteger(c1) && Number.isInteger(c2) && c1 >= 0 && c1 <= c2 && c2 < MAX_SHEET_COLS
 }
 
-/** 기본 및 범위 요청은 100개, 전체 요청도 통합 문서의 칸·글자 예산과 별도로 시트 수를 제한한다. */
 export const MAX_SHEETS = 100
 const MAX_ALL_SHEETS = 1_000
 

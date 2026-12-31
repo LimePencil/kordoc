@@ -91,7 +91,6 @@ function* tableCells(table: Element, hiddenRows?: Map<number, HiddenRun>) {
     }
     nextRow = r + span + 1
     const cells = children(row, "Cell")
-    // 빈 행까지 이어지는 숨김 범위의 끝을 공유한다. 큰 Span을 행 수만큼 펼치지 않는다.
     if (hiddenRows && hidden(row)) {
       if (run?.end === r - 1) run.end = nextRow - 1
       else run = { end: nextRow - 1 }
@@ -128,7 +127,6 @@ function readColumns(table: Element, hides: SheetHides, styles: boolean): string
       start = left + integer(column, "Index", next - left + 1) - 1
       end = start + integer(column, "Span", 0) + 1
     } catch (err) {
-      // 기본 읽기에서는 열 서식의 잘못된 주소 때문에 칸 값을 버리지 않는다.
       if (styles || !(err instanceof KordocError)) throw err
       break
     }
@@ -170,7 +168,6 @@ function readTable(table: Element | undefined, pageNumber: number, hides: SheetH
     maxCol = Math.max(maxCol, c2)
   }
   for (const r of hiddenRows.keys()) hides.rows.add(r)
-  // 전부 숨긴 행 안에서 끝나는 병합은 머리 칸만으로 판정한다. 원본 병합 범위는 그대로 둔다.
   const visibleMerges = hiddenRows.size ? merges.filter(m => (hiddenRows.get(m.r1)?.end ?? -1) < m.r2) : merges
   return { rows, merges, maxCol, unseen: invisibleCells(rows, visibleMerges, hides) }
 }

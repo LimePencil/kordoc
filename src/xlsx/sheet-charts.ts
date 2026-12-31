@@ -66,7 +66,6 @@ export interface SheetPartReads {
 
 export const sheetPartReads = (): SheetPartReads => ({ seen: new Set(), repeats: 0 })
 
-/** 한 파트를 가리키는 중복 관계는 한 번만 읽는다. */
 export function firstRead(reads: SheetPartReads | undefined, kind: string, path: string): boolean {
   if (!reads) return true
   const key = `${kind}:${path}`
@@ -104,7 +103,6 @@ export type SheetDrawingItem =
   | { kind: "picture"; part?: string; alt?: string }
   | { kind: "chart"; blocks: IRBlock[] }
 
-/** 도형이 깊게 중첩된 문서도 한 번만 걷는다. mc:Fallback 은 선택한 개체의 사본이나 옛 버전용 안내문이다. */
 function* drawingObjects(doc: Document): Generator<Element> {
   const stack: Array<{ list: ArrayLike<Node>; i: number }> = [{ list: doc.childNodes, i: 0 }]
   while (stack.length) {
@@ -133,7 +131,6 @@ export async function sheetShapeTexts(zip: JSZip, sheetPath: string, reads?: She
   return out
 }
 
-/** 같은 시트의 도형 글, 그림과 차트를 그리기 파트에 놓인 차례대로 읽는다. */
 export async function sheetDrawingItems(
   zip: JSZip, sheetPath: string, reads?: SheetPartReads, budget?: SheetTextBudget,
   { pictures, alt, charts }: { pictures?: boolean; alt?: boolean; charts?: ChartOptions } = {},
@@ -145,7 +142,6 @@ export async function sheetDrawingItems(
     const file = zip.file(drawingPath)
     if (!file || !firstRead(reads, "shapes", drawingPath)) continue
     const doc = new DOMParser().parseFromString(stripDtd(await readZipEntry(file, "xml")), "text/xml")
-    // 그림·차트가 있을 때만 관계를 읽는다. 외부 관계는 대상 경로를 만들지 않는다.
     let rels: Map<string, string | null> | undefined
     for (const sp of drawingObjects(doc as unknown as Document)) {
       const name = localName(sp)

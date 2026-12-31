@@ -5,7 +5,6 @@ import { MAX_SHEET_TEXT } from "./sheet-blocks.js"
 export class SheetCells {
   readonly cells: SheetCell[] = []
   private left = MAX_SHEET_TEXT
-  // 칸마다 참조를 최대 두 개만 보관한다. 뒤 시트의 원본 값이 들어오면 추가한 식부터 거둔다.
   private readonly expanded: SheetCell[] = []
   private readonly inferredInfo: SheetCell[] = []
   private formulaLimit?: ParseWarning
@@ -22,7 +21,6 @@ export class SheetCells {
     this.warnings.push(this.formulaLimit)
   }
 
-  /** 이미 수집한 칸의 식을 채운다. 식을 더 담지 못해도 저장한 값은 유지한다. */
   expandFormula(cell: SheetCell, formula: string, info?: NonNullable<SheetCell["formulaInfo"]>): boolean {
     if (typeof cell.formula === "string") return true
     cell.formula ??= true
