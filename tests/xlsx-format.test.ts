@@ -39,8 +39,48 @@ test("BIFF8 XF·FORMAT의 통화 기호·조건·단위와 날짜를 구역별�
   ])
 })
 
+test("XLSX 지수 서식은 내장 11과 48의 지수 간격과 반올림을 구분하고 원본을 보존한다", async () => {
+  const styles = `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+    <numFmts><numFmt numFmtId="164" formatCode="0.000E-00"/></numFmts>
+    <cellXfs><xf numFmtId="0"/><xf numFmtId="11"/><xf numFmtId="48"/><xf numFmtId="164"/>
+      <xf numFmtId="11" applyNumberFormat="0"/></cellXfs>
+  </styleSheet>`
+  const rows = `<row><c s="1"><v>1.2340e-8</v></c><c s="2"><v>1.234e-8</v></c>
+    <c s="1"><v>9.995</v></c><c s="2"><v>999.95</v></c><c s="1"><v>0</v></c>
+    <c s="3"><f>-125</f><v>-125</v></c><c s="4"><v>125</v></c>
+    <c s="1" t="str"><v>1.234e-8</v></c><c s="1"><v>1000000000000001</v></c></row>`
+  const input = await makeXlsx([{ name: "시트", rows }], { files: { "xl/styles.xml": styles } })
+  const raw = ["1.234e-8", "1.234e-8", "9.995", "999.95", "0", "-125", "125", "1.234e-8", "1000000000000001"]
+  assert.deepEqual(await texts(input), raw)
+  assert.deepEqual(await texts(input, { xlsxPercent: true }), raw)
+  const result = await parse(input, { xlsxFormat: true, sheetCells: true })
+  assert.ok(result.success, result.error)
+  assert.deepEqual(result.sheetCells?.[0], {
+    pageNumber: 1, row: 0, col: 0, type: "number", raw: 1.234e-8, literal: "1.2340e-8", numberFormat: { id: 11 },
+  })
+  assert.deepEqual(result.blocks[1].table?.cells[0].map(c => c.text),
+    ["1.23E-08", "12.3E-9", "1.00E+01", "1.0E+3", "0.00E+00", "-1.250E02", ...raw.slice(6)])
+})
+
+test("BIFF8의 내장·사용자 지수 서식은 구역별 부호와 단위를 살리고 잘못된 꼴은 건너뛴다", async () => {
+  const codes = [
+    "0.00E+00", '0.0E+0;[Red](0.0##E+0)"원";"-"', "0E-0", "0E00", "0.0E+", "0.0E+0E+0", '0.0"E+00"', '0.0"원"E+00', "0.0e+00",
+  ]
+  const builtins = [11, 48].map(id => rec(0x00e0, Buffer.concat([Buffer.of(0, 0, id, 0), Buffer.alloc(16)])))
+  const values = [
+    [1, 125], [2, -250], [2, -251.1], [2, 0], [3, 0.002], [4, 125], [5, 125], [6, 125], [7, 125], [8, 125], [9, 125],
+    [codes.length + 1, -125], [codes.length + 2, 12500],
+  ]
+  const records = values.map(([xf, n], i) => number(0, i, n, xf))
+  const input = makeXls([{ name: "시트", records }], [...formats(codes), ...builtins])
+  assert.deepEqual(await texts(input), values.map(([, n]) => String(n)))
+  assert.deepEqual(await texts(input, { xlsxFormat: true }), [
+    "1.25E+02", "(2.5E+2)원", "(2.511E+2)원", "-", "2E-3", "125", "125", "125", "125.0E+00", "125", "125", "-1.25E+02", "12.5E+3",
+  ])
+})
+
 test("미지원 숫자 서식은 원래 값을 유지하고 1904 기준일은 통합 문서에서 읽는다", async () => {
-  const codes = ["0.00E+00", "# ?/?", "[DBNum1]0.00", "General", "0.0.0", "0\"미완성", "yyyy.mm.dd", "000-0000"]
+  const codes = ["0.00E++00", "# ?/?", "[DBNum1]0.00", "General", "0.0.0", "0\"미완성", "yyyy.mm.dd", "000-0000"]
   const values = [125, 1.25, 12, 12, 12.3, 10, 0, 123456]
   const records = values.map((n, i) => number(0, i, n, i + 1))
   const input = makeXls([{ name: "시트", records }], [rec(0x0022, Buffer.from([1, 0])), ...formats(codes)])

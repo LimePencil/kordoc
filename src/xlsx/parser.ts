@@ -622,19 +622,45 @@ export type NumberFormat = (raw: string, cleaned?: string) => string | null
 // ECMA-376 §18.8.30. 통화 기호가 로캘에 따라 달라지는 내장 서식은 기호를 추측하지 않는다.
 const BUILTIN_DISPLAY = new Map<number, string>([
   [1, "0"], [2, "0.00"], [3, "#,##0"], [4, "#,##0.00"], [9, "0%"], [10, "0.00%"],
-  [31, 'yyyy"년" mm"월" dd"일"'],
+  [11, "0.00E+00"], [31, 'yyyy"년" mm"월" dd"일"'],
   [37, "#,##0;(#,##0)"], [38, "#,##0;(#,##0)"], [39, "#,##0.00;(#,##0.00)"], [40, "#,##0.00;(#,##0.00)"],
+  [48, "##0.0E+0"],
 ])
+
+// 지수 앞 정수 자리가 0이면 과학 표기, ##0이면 지수가 3의 배수인 공학 표기다.
+// 리터럴은 한 자리로 가려 앞뒤 글만 살린다. 따옴표 안의 E나 중간에 글이 낀 꼴은 지수로 읽지 않는다.
+function scientificFormat({ tokens }: ReturnType<typeof numericSections>[number]) {
+  const mask = tokens.map(t => t.lit ? "_" : t.s).join("")
+  const match = /^([_(+ -]*)(0|##0)(?:\.(0+#*))?E([+-])(0{1,3})([_) -]*)$/.exec(mask)
+  if (!match) return null
+  const [, before, integer, fraction = "", plus, exponent, after] = match
+  if (fraction.length > 14 || before.includes("(") !== after.includes(")")) return null
+  const prefix = tokens.slice(0, before.length).map(t => t.s).join("")
+  const suffix = tokens.slice(tokens.length - after.length).map(t => t.s).join("")
+  let formatter: Intl.NumberFormat | undefined
+  return (n: number, sign: boolean) => {
+    formatter ??= new Intl.NumberFormat("en-US", {
+      notation: integer === "0" ? "scientific" : "engineering",
+      minimumFractionDigits: fraction.replace(/#+$/, "").length, maximumFractionDigits: fraction.length,
+    })
+    const [mantissa, power] = formatter.format(Number(Math.abs(n).toPrecision(15))).split("E")
+    const expSign = power.startsWith("-") ? "-" : plus === "+" ? "+" : ""
+    const digits = power.replace(/^-/, "").padStart(exponent.length, "0")
+    return (n < 0 && sign ? "-" : "") + (prefix + mantissa + "E" + expSign + digits + suffix).trim()
+  }
+}
 
 export function displayNumberFormat(code: string, date1904: boolean): NumberFormat | null {
   if (!code || code.length > 255) return null
   const sections = numericSections(code, true).map(section => {
     const kind = classifyDateFormat(section.code)
     const visible = section.tokens.filter(t => !t.lit).map(t => t.s).join("")
+    const scientific = !kind && visible.includes("E") ? scientificFormat(section) : null
     const supported = kind
       ? !/[a-z0-9#?%]/i.test(visible.replace(/AM\/PM|A\/P|a{3,4}|s{1,2}(?:\.0+)?|h{1,2}|m{1,2}|d{1,4}|y{1,4}/gi, "")) && !/m{3}/i.test(visible)
       : !/[a-z1-9/]|\..*\./i.test(visible) && (/[0#?]/.test(visible) || /["\\]/.test(section.code) || visible.trim() === "-")
-    return { ...section, kind, supported, pattern: kind ? null : sectionDigitPattern(section.code) }
+    const pattern = kind || scientific ? null : sectionDigitPattern(section.code)
+    return { ...section, kind, scientific, supported: supported || !!scientific, pattern }
   })
   if (!sections.some(s => s.supported)) return null
   return raw => {
@@ -652,7 +678,7 @@ export function displayNumberFormat(code: string, date1904: boolean): NumberForm
       if (Number.isInteger(n) && Math.abs(n) >= 1e15) return null
       const pattern = section.pattern
       if (pattern?.includes("#") && Number.isInteger(n) && hasEmptyGroup(String(Math.abs(n)).length, pattern)) return null
-      text = numericSectionText(n, section, sign)
+      text = section.scientific ? section.scientific(n, sign) : numericSectionText(n, section, sign)
     }
     return text ? escapeLiteralTags(escapeLiteralDollar(text)) : null
   }
